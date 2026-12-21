@@ -1,0 +1,51 @@
+{
+  "$schema": "../../packages/plugin-sdk/manifest.schema.json",
+  "schemaVersion": 1,
+  "id": "com.uoffice.pomodoro",
+  "name": "番茄专注钟",
+  "version": "1.0.0",
+  "minHostVersion": "0.1.0",
+  "description": "简洁无打扰的本地番茄专注计时器，支持自定义专注标签、今日与累计统计，并向 AI 助手注册专注复盘工具与技能。",
+  "icon": "assets/icon.svg",
+  "category": "效率工具",
+  "author": {
+    "name": "Universal Office",
+    "url": "https://github.com/linyanyuan/universal-office-registry"
+  },
+  "platforms": ["windows", "macos", "android"],
+  "entry": {
+    "module": "ui/index.js",
+    "style": "ui/style.css"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "pomodoro.workspace",
+        "title": "番茄专注钟",
+        "icon": "assets/icon.svg",
+        "location": "sidebar",
+        "mobileTab": true
+      }
+    ],
+    "commands": [
+      {
+        "id": "pomodoro.toggle",
+        "title": "开始 / 暂停番茄专注钟"
+      }
+    ],
+    "skills": [
+      {
+        "id": "pomodoro-coach",
+        "path": "skills/pomodoro-coach/SKILL.md",
+        "name": "番茄专注复盘助手",
+        "description": "查询用户今日与历史番茄专注统计，或在用户口述完成一段专注后补录专注记录。"
+      }
+    ]
+  },
+  "permissions": [
+    "storage:self",
+    "ai:register-tools",
+    "ai:register-skills",
+    "ai:read-active-context"
+  ]
+}
