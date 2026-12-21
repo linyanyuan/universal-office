@@ -181,6 +181,8 @@ pub struct SyncRunResult {
     pub timestamp: i64,
     pub message: String,
     pub conflict_titles: Vec<String>,
+    #[serde(default)]
+    pub local_changed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -634,6 +636,7 @@ impl SyncEngine {
                         .map(ToString::to_string)
                         .unwrap_or_else(|| err.to_string()),
                     conflict_titles: Vec::new(),
+                    local_changed: false,
                 };
                 let _ = self.record_sync_log(&fail_result);
                 Err(err)
@@ -1289,6 +1292,7 @@ impl SyncEngine {
             timestamp: Utc::now().timestamp_millis(),
             message,
             conflict_titles,
+            local_changed: local_state_dirty,
         })
     }
 

@@ -52,6 +52,7 @@ impl WebDavAdapter {
         let remote_root = normalize_rel_path(&config.remote_path);
 
         let client = reqwest::Client::builder()
+            .user_agent("UniversalOffice/1.0")
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .build()?;
@@ -176,7 +177,7 @@ impl WebDavAdapter {
                     cache.insert(key);
                 }
             } else {
-                return Err(map_webdav_status(status, "创建远端目录"));
+                return Err(error_from_response(resp, "创建远端目录").await);
             }
         }
 
@@ -225,7 +226,7 @@ impl WebDavAdapter {
             });
         }
 
-        let err = map_webdav_status(status, "连接测试");
+        let err = error_from_response(resp, "连接测试").await;
         Ok(SyncTestResult {
             ok: false,
             latency_ms,
@@ -254,7 +255,7 @@ impl WebDavAdapter {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(map_webdav_status(status, &format!("下载 {rel_path}")));
+            return Err(error_from_response(resp, &format!("下载 {rel_path}")).await);
         }
 
         let bytes = resp
@@ -284,7 +285,7 @@ impl WebDavAdapter {
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_webdav_status(status, &format!("上传 {rel_path}")));
+            return Err(error_from_response(resp, &format!("上传 {rel_path}")).await);
         }
 
         let etag = resp
@@ -315,7 +316,7 @@ impl WebDavAdapter {
         if status == StatusCode::NOT_FOUND || status.is_success() {
             return Ok(());
         }
-        Err(map_webdav_status(status, &format!("删除 {rel_path}")))
+        Err(error_from_response(resp, &format!("删除 {rel_path}")).await)
     }
 }
 
@@ -326,19 +327,377 @@ fn normalize_rel_path(path: &str) -> String {
         .to_string()
 }
 
-fn map_webdav_status(status: StatusCode, op: &str) -> AppError {
+async fn error_from_response(resp: reqwest::Response, op: &str) -> AppError {
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    let summary = extract_error_summary(&body);
+    map_webdav_status(status, op, summary.as_deref())
+}
+
+fn map_webdav_status(status: StatusCode, op: &str, detail: Option<&str>) -> AppError {
+    let suffix = detail
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("（服务端返回：{s}）"))
+        .unwrap_or_default();
+
     match status.as_u16() {
-        401 => AppError::PermissionDenied(
-            "WebDAV 认证失败 (401)：请检查用户名与应用专用密码（坚果云需使用应用密码）".into(),
-        ),
-        403 => AppError::PermissionDenied(
-            "WebDAV 访问被拒绝 (403)：请检查目录读写权限或服务端安全策略".into(),
-        ),
-        404 => AppError::NotFound(format!("WebDAV 远端路径不存在 (404)：{op}")),
-        429 => AppError::Network(
-            "WebDAV 请求过于频繁 (429)：请降低并发数或稍后重试".into(),
-        ),
-        507 => AppError::Network("WebDAV 远端存储空间不足 (507)".into()),
-        code => AppError::Network(format!("WebDAV {op}失败 (HTTP {code})")),
+        401 => AppError::PermissionDenied(format!(
+            "WebDAV 认证失败 (401)：请核对 ① 用户名是否为完整注册邮箱（非昵称/手机号）；② 密码是否为「应用专用密码」（坚果云不可使用登录密码）；③ 若刚重置密码，请重新粘贴并避免多余空格{suffix}"
+        )),
+        403 => AppError::PermissionDenied(format!(
+            "WebDAV 访问被拒绝 (403)：请检查目录读写权限、安全策略或是否触发频控{suffix}"
+        )),
+        404 => AppError::NotFound(format!("WebDAV 远端路径不存在 (404)：{op}{suffix}")),
+        429 => AppError::Network(format!(
+            "WebDAV 请求过于频繁 (429)：请降低并发数或稍后重试{suffix}"
+        )),
+        507 => AppError::Network(format!("WebDAV 远端存储空间不足 (507){suffix}")),
+        code => AppError::Network(format!("WebDAV {op}失败 (HTTP {code}){suffix}")),
+    }
+}
+
+fn extract_error_summary(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let candidate = extract_xml_message_tag(trimmed).unwrap_or_else(|| strip_markup_tags(trimmed));
+    let decoded = decode_basic_xml_entities(&candidate);
+    let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = collapsed.trim();
+    if clean.is_empty() {
+        return None;
+    }
+
+    let truncated: String = clean.chars().take(140).collect();
+    Some(if clean.chars().count() > 140 {
+        format!("{truncated}…")
+    } else {
+        truncated
+    })
+}
+
+fn extract_xml_message_tag(input: &str) -> Option<String> {
+    let lower = input.to_ascii_lowercase();
+    for tag in ["d:message", "s:message", "message"] {
+        let open_needle = format!("<{tag}");
+        let mut search_from = 0;
+        while let Some(rel_start) = lower[search_from..].find(&open_needle) {
+            let start = search_from + rel_start;
+            let after_name = start + open_needle.len();
+            let valid_boundary = lower
+                .as_bytes()
+                .get(after_name)
+                .map(|b| matches!(*b, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/'))
+                .unwrap_or(false);
+            if !valid_boundary {
+                search_from = after_name;
+                continue;
+            }
+            let Some(rel_gt) = lower[after_name..].find('>') else {
+                break;
+            };
+            let gt_pos = after_name + rel_gt;
+            if lower.as_bytes().get(gt_pos.saturating_sub(1)) == Some(&b'/') {
+                search_from = gt_pos + 1;
+                continue;
+            }
+            let close_needle = format!("</{tag}>");
+            let content_start = gt_pos + 1;
+            if let Some(rel_end) = lower[content_start..].find(&close_needle) {
+                let text = input[content_start..content_start + rel_end].trim();
+                if !text.is_empty() {
+                    return Some(text.to_string());
+                }
+            }
+            break;
+        }
+    }
+    None
+}
+
+fn strip_markup_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_basic_xml_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex as TokioMutex;
+
+    #[derive(Debug, Clone)]
+    struct RecordedRequest {
+        method: String,
+        path: String,
+        auth: Option<String>,
+        depth: Option<String>,
+        body: Vec<u8>,
+    }
+
+    async fn spawn_mock_webdav(
+        handler: impl Fn(&RecordedRequest) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static,
+    ) -> (String, Arc<TokioMutex<Vec<RecordedRequest>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let addr = listener.local_addr().expect("local addr");
+        let recorded = Arc::new(TokioMutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded);
+        let handler = Arc::new(handler);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let recorded = Arc::clone(&recorded_clone);
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let Ok(n) = socket.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let mut lines = header_text.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+
+                    let mut auth = None;
+                    let mut depth = None;
+                    let mut content_len = 0usize;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let key = k.trim().to_ascii_lowercase();
+                            let val = v.trim().to_string();
+                            if key == "authorization" {
+                                auth = Some(val);
+                            } else if key == "depth" {
+                                depth = Some(val);
+                            } else if key == "content-length" {
+                                content_len = val.parse().unwrap_or(0);
+                            }
+                        }
+                    }
+
+                    let mut body = buf[header_end + 4..].to_vec();
+                    while body.len() < content_len {
+                        let Ok(n) = socket.read(&mut tmp).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&tmp[..n]);
+                    }
+                    body.truncate(content_len);
+
+                    let req = RecordedRequest {
+                        method,
+                        path,
+                        auth,
+                        depth,
+                        body,
+                    };
+                    recorded.lock().await.push(req.clone());
+
+                    let (status, reason, resp_body) = handler(&req);
+                    let resp_head = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = socket.write_all(resp_head.as_bytes()).await;
+                    let _ = socket.write_all(&resp_body).await;
+                });
+            }
+        });
+
+        (format!("http://{addr}/dav/"), recorded)
+    }
+
+    #[test]
+    fn extract_error_summary_parses_xml_and_plain_text() {
+        let sabre_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">
+  <s:exception>Sabre\DAV\Exception\NotAuthenticated</s:exception>
+  <s:message>Username or password was incorrect &amp; rejected</s:message>
+</d:error>"#;
+        assert_eq!(
+            extract_error_summary(sabre_xml).as_deref(),
+            Some("Username or password was incorrect & rejected")
+        );
+
+        let html = "<html><body><h1>401 Unauthorized</h1><p>Use app password</p></body></html>";
+        assert_eq!(
+            extract_error_summary(html).as_deref(),
+            Some("401 Unauthorized Use app password")
+        );
+        assert_eq!(extract_error_summary("   \n  "), None);
+    }
+
+    #[tokio::test]
+    async fn webdav_test_connection_sends_basic_auth_and_surfaces_401_detail() {
+        let (base_url, recorded) = spawn_mock_webdav(|req| {
+            if req.auth.as_deref()
+                == Some(&format!("Basic {}", BASE64.encode("alice@example.com:app-pw-123")))
+            {
+                (207, "Multi-Status", b"<d:multistatus/>".to_vec())
+            } else {
+                (
+                    401,
+                    "Unauthorized",
+                    br#"<d:error><s:message>Invalid app password</s:message></d:error>"#.to_vec(),
+                )
+            }
+        })
+        .await;
+
+        let ok_adapter = WebDavAdapter::new(
+            &WebDavSyncConfig {
+                url: base_url.clone(),
+                username: "alice@example.com".into(),
+                remote_path: "/UniversalOffice/".into(),
+                concurrency: 2,
+            },
+            "app-pw-123".into(),
+        )
+        .unwrap();
+        let ok_res = ok_adapter.test_connection().await.unwrap();
+        assert!(ok_res.ok);
+
+        let bad_adapter = WebDavAdapter::new(
+            &WebDavSyncConfig {
+                url: base_url,
+                username: "alice@example.com".into(),
+                remote_path: "/UniversalOffice/".into(),
+                concurrency: 2,
+            },
+            "login-pw".into(),
+        )
+        .unwrap();
+        let bad_res = bad_adapter.test_connection().await.unwrap();
+        assert!(!bad_res.ok);
+        assert!(bad_res.message.contains("401"));
+        assert!(bad_res.message.contains("应用专用密码"));
+        assert!(bad_res.message.contains("Invalid app password"));
+
+        let reqs = recorded.lock().await;
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].method, "PROPFIND");
+        assert_eq!(reqs[0].path, "/dav/UniversalOffice/");
+        assert_eq!(reqs[0].depth.as_deref(), Some("0"));
+    }
+
+    #[tokio::test]
+    async fn webdav_auto_mkcol_and_put_get_delete_roundtrip() {
+        let store: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let store_clone = Arc::clone(&store);
+        let dir_exists = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dir_exists_clone = Arc::clone(&dir_exists);
+
+        let (base_url, recorded) = spawn_mock_webdav(move |req| match req.method.as_str() {
+            "PROPFIND" => {
+                if dir_exists_clone.load(std::sync::atomic::Ordering::SeqCst) {
+                    (207, "Multi-Status", Vec::new())
+                } else {
+                    (404, "Not Found", Vec::new())
+                }
+            }
+            "MKCOL" => {
+                let already = dir_exists_clone.swap(true, std::sync::atomic::Ordering::SeqCst);
+                if already {
+                    (405, "Method Not Allowed", Vec::new())
+                } else {
+                    (201, "Created", Vec::new())
+                }
+            }
+            "PUT" => {
+                store_clone
+                    .lock()
+                    .unwrap()
+                    .insert(req.path.clone(), req.body.clone());
+                (201, "Created", Vec::new())
+            }
+            "GET" => match store_clone.lock().unwrap().get(&req.path) {
+                Some(data) => (200, "OK", data.clone()),
+                None => (404, "Not Found", Vec::new()),
+            },
+            "DELETE" => {
+                store_clone.lock().unwrap().remove(&req.path);
+                (204, "No Content", Vec::new())
+            }
+            _ => (405, "Method Not Allowed", Vec::new()),
+        })
+        .await;
+
+        let adapter = WebDavAdapter::new(
+            &WebDavSyncConfig {
+                url: base_url,
+                username: "u@example.com".into(),
+                remote_path: "/UniversalOffice/".into(),
+                concurrency: 2,
+            },
+            "pw".into(),
+        )
+        .unwrap();
+
+        let test_res = adapter.test_connection().await.unwrap();
+        assert!(test_res.ok);
+
+        adapter
+            .put_bytes("meta/manifest.json", br#"{"ok":true}"#)
+            .await
+            .unwrap();
+        let fetched = adapter.get_bytes("meta/manifest.json").await.unwrap();
+        assert_eq!(fetched.as_deref(), Some(&br#"{"ok":true}"#[..]));
+
+        adapter.delete("meta/manifest.json").await.unwrap();
+        assert_eq!(adapter.get_bytes("meta/manifest.json").await.unwrap(), None);
+
+        let reqs = recorded.lock().await;
+        assert!(reqs
+            .iter()
+            .any(|r| r.method == "MKCOL" && r.path == "/dav/UniversalOffice/"));
+        assert!(reqs
+            .iter()
+            .any(|r| r.method == "PUT" && r.path == "/dav/UniversalOffice/meta/manifest.json"));
     }
 }

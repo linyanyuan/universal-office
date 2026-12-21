@@ -3,6 +3,7 @@ pub mod error;
 pub mod files;
 pub mod llm_proxy;
 pub mod plugin_mgr;
+pub mod plugin_publish;
 mod secret_vault;
 pub mod storage;
 pub mod sync;
@@ -26,8 +27,12 @@ pub use llm_proxy::{
     TestConnectionRequest, TestConnectionResult,
 };
 pub use plugin_mgr::{
-    PluginEntry, PluginInstallPreview, PluginManager, PluginManifest, PluginRecord, ResolvedAsset,
-    SkillIndexItem,
+    PluginEntry, PluginInstallPreview, PluginManager, PluginManifest, PluginRecord,
+    RegistryFetchResult, ResolvedAsset, SkillIndexItem,
+};
+pub use plugin_publish::{
+    GithubTokenStatus, PluginPublisher, PreparedPublishPackage, PublishMetadataInput,
+    PublishPreflightCheck, PublishSubmitResult, DEFAULT_UPSTREAM_REGISTRY_REPO,
 };
 pub use secret_vault::SecretVault;
 pub use storage::{
@@ -113,6 +118,7 @@ pub struct OfficeCore {
     pending_data_dir: Arc<Mutex<Option<String>>>,
     storage: Arc<Storage>,
     plugins: Arc<PluginManager>,
+    publisher: Arc<PluginPublisher>,
     llm: Arc<LlmProxy>,
     files: Arc<FileRegistry>,
     sync: Arc<SyncEngine>,
@@ -140,6 +146,11 @@ impl OfficeCore {
         let secret_vault = Arc::new(SecretVault::new(default_data_dir.clone()));
         let files = Arc::new(FileRegistry::new());
         let plugins = Arc::new(PluginManager::new(Arc::clone(&storage), Arc::clone(&files)));
+        let publisher = Arc::new(PluginPublisher::new(
+            Arc::clone(&storage),
+            Arc::clone(&secret_vault),
+            use_os_keyring,
+        ));
         let llm = Arc::new(LlmProxy::with_secret_vault(
             Arc::clone(&storage),
             Arc::clone(&secret_vault),
@@ -158,6 +169,7 @@ impl OfficeCore {
             pending_data_dir: Arc::new(Mutex::new(None)),
             storage,
             plugins,
+            publisher,
             llm,
             files,
             sync,
@@ -174,6 +186,64 @@ impl OfficeCore {
 
     pub fn plugins(&self) -> &PluginManager {
         &self.plugins
+    }
+
+    pub fn publisher(&self) -> &PluginPublisher {
+        &self.publisher
+    }
+
+    // -------------------------------------------------------------------------
+    // Plugin Publish Facade
+    // -------------------------------------------------------------------------
+
+    pub fn plugin_publish_prepare(
+        &self,
+        source_path: &Path,
+        is_dir: bool,
+    ) -> AppResult<PreparedPublishPackage> {
+        self.publisher.prepare_package(source_path, is_dir)
+    }
+
+    pub fn plugin_publish_staged_file_name(&self, staging_id: &str) -> AppResult<String> {
+        self.publisher.staged_file_name(staging_id)
+    }
+
+    pub fn plugin_publish_export_uop(
+        &self,
+        staging_id: &str,
+        dest_path: &Path,
+    ) -> AppResult<String> {
+        self.publisher.export_staged_uop(staging_id, dest_path)
+    }
+
+    pub async fn plugin_publish_github_token_status(
+        &self,
+        verify: bool,
+    ) -> AppResult<GithubTokenStatus> {
+        self.publisher.github_token_status(verify).await
+    }
+
+    pub async fn plugin_publish_set_github_token(
+        &self,
+        token: &str,
+    ) -> AppResult<GithubTokenStatus> {
+        self.publisher.set_github_token(token).await
+    }
+
+    pub async fn plugin_publish_via_gateway(
+        &self,
+        gateway_url: &str,
+        meta: &PublishMetadataInput,
+    ) -> AppResult<PublishSubmitResult> {
+        self.publisher.publish_via_gateway(gateway_url, meta).await
+    }
+
+    pub async fn plugin_publish_via_github(
+        &self,
+        meta: &PublishMetadataInput,
+        target_repo: Option<&str>,
+    ) -> AppResult<PublishSubmitResult> {
+        self.publisher.publish_via_github(meta, target_repo).await
     }
 
     pub fn llm(&self) -> &LlmProxy {
@@ -262,6 +332,29 @@ impl OfficeCore {
 
     pub fn plugin_install_local(&self, file_path: &Path) -> AppResult<PluginInstallPreview> {
         self.plugins.install_local_preview(file_path)
+    }
+
+    pub fn plugin_install_dir_preview(&self, dir_path: &Path) -> AppResult<PluginInstallPreview> {
+        self.plugins.install_dir_preview(dir_path)
+    }
+
+    pub async fn plugin_fetch_registry(&self, url: &str) -> AppResult<RegistryFetchResult> {
+        self.plugins.fetch_registry(url).await
+    }
+
+    pub async fn plugin_download_and_preview(
+        &self,
+        url: &str,
+        expected_sha256: Option<&str>,
+        source_label: Option<&str>,
+    ) -> AppResult<PluginInstallPreview> {
+        self.plugins
+            .download_and_preview(url, expected_sha256, source_label)
+            .await
+    }
+
+    pub fn plugin_cancel_staging(&self, staging_id: &str) -> AppResult<()> {
+        self.plugins.cancel_staging(staging_id)
     }
 
     pub fn plugin_confirm_install(

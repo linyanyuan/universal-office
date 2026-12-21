@@ -172,6 +172,7 @@ class PluginRuntime {
   private hostCallbacks: HostContextCallbacks | null = null;
   private injectedFonts = new Set<string>();
   private injectedStyles = new Set<string>();
+  private pluginLoadErrors = new Map<string, string>();
   private bootstrapped = false;
 
   setHostCallbacks(callbacks: Omit<
@@ -266,9 +267,9 @@ class PluginRuntime {
       return d;
     };
 
-    // 1. Inject declared fonts & optional stylesheet
+    // 1. Inject declared fonts & optional stylesheet (tracked for clean removal on deactivate/reload)
     await this.injectPluginFonts(entry.manifest);
-    this.injectPluginStyle(entry.manifest);
+    this.injectPluginStyle(entry.manifest, track);
 
     // 2. Build sandboxed HostContext
     const ctx = createHostContext(entry.manifest, this.hostCallbacks, track);
@@ -322,7 +323,10 @@ class PluginRuntime {
     try {
       await entry.module.activate(ctx);
       entry.active = true;
+      this.pluginLoadErrors.delete(pluginId);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.pluginLoadErrors.set(pluginId, msg);
       console.error(`[pluginRuntime] Failed to activate plugin "${pluginId}":`, err);
       disposables.forEach((d) => {
         try {
@@ -369,6 +373,7 @@ class PluginRuntime {
   async unregisterPlugin(pluginId: string): Promise<void> {
     await this.deactivatePlugin(pluginId);
     this.plugins.delete(pluginId);
+    this.pluginLoadErrors.delete(pluginId);
     this.notify();
   }
 
@@ -382,6 +387,15 @@ class PluginRuntime {
     if (declaredSkills.length > 0) {
       for (const s of declaredSkills) {
         let content = entry.bundledSkillMd ?? "";
+        if (!content && entry.devUrl) {
+          try {
+            const devOriginUrl = new URL(s.path.replace(/^\/+/, ""), new URL("../", entry.devUrl));
+            const res = await fetch(`${devOriginUrl.href}?_t=${Date.now()}`, { cache: "no-store" });
+            if (res.ok) content = await res.text();
+          } catch {
+            content = "";
+          }
+        }
         if (!content && isTauriRuntime()) {
           try {
             content = await tauriBridge.pluginReadSkill(pluginId, s.path);
@@ -460,17 +474,32 @@ class PluginRuntime {
     }
   }
 
-  private injectPluginStyle(manifest: PluginManifest): void {
+  private injectPluginStyle(
+    manifest: PluginManifest,
+    track: (d: Disposable) => Disposable
+  ): void {
     if (typeof document === "undefined" || !manifest.entry.style) return;
     if (!isTauriRuntime()) return;
     const key = `${manifest.id}:${manifest.entry.style}`;
-    if (this.injectedStyles.has(key)) return;
+    if (this.injectedStyles.has(key)) {
+      document
+        .querySelectorAll(`link[data-plugin-id="${manifest.id}"]`)
+        .forEach((node) => node.remove());
+      this.injectedStyles.delete(key);
+    }
     this.injectedStyles.add(key);
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = resolveUpluginUrl(manifest.id, manifest.entry.style);
+    const baseHref = resolveUpluginUrl(manifest.id, manifest.entry.style);
+    link.href = `${baseHref}${baseHref.includes("?") ? "&" : "?"}_v=${Date.now()}`;
     link.dataset.pluginId = manifest.id;
     document.head.appendChild(link);
+    track({
+      dispose: () => {
+        link.remove();
+        this.injectedStyles.delete(key);
+      },
+    });
   }
 
   private async importRawPluginModule(
@@ -744,6 +773,21 @@ class PluginRuntime {
     return Array.from(this.plugins.values());
   }
 
+  getPluginLoadErrors(): Record<string, string> {
+    return Object.fromEntries(this.pluginLoadErrors.entries());
+  }
+
+  recordPluginLoadError(pluginId: string, message: string): void {
+    this.pluginLoadErrors.set(pluginId, message);
+    this.notify();
+  }
+
+  clearPluginLoadError(pluginId: string): void {
+    if (this.pluginLoadErrors.delete(pluginId)) {
+      this.notify();
+    }
+  }
+
   getEnabledPluginIds(): string[] {
     return Array.from(this.plugins.values())
       .filter((entry) => entry.enabled)
@@ -914,6 +958,8 @@ class PluginRuntime {
             await this.activatePlugin(rec.pluginId);
           }
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.pluginLoadErrors.set(rec.pluginId, msg);
           console.warn(`[pluginRuntime] Skipped external plugin ${rec.pluginId}:`, err);
         }
       }

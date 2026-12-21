@@ -119,6 +119,8 @@ export function MobileShell({ children }: MobileShellProps) {
               <span className="w-7 h-7 rounded-lg bg-[#F3F5F8] dark:bg-[#1D2026] text-[#1A56DB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
                 <PluginIcon
                   name={activePlugin?.icon ?? "file-text"}
+                  pluginId={activePlugin?.id}
+                  iconUrl={activePlugin?.iconUrl}
                   className="w-4 h-4"
                 />
               </span>
@@ -188,6 +190,8 @@ export function MobileShell({ children }: MobileShellProps) {
                 >
                   <PluginIcon
                     name={item.icon}
+                    pluginId={item.id}
+                    iconUrl={item.iconUrl}
                     className={`w-[20px] h-[20px] ${
                       active ? "stroke-[2.1]" : "stroke-[1.75]"
                     }`}

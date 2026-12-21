@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Blocks, Settings } from "lucide-react";
+import { Blocks, Search, Settings } from "lucide-react";
 import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useT } from "@/i18n";
 import { usePluginStore } from "@/stores/pluginStore";
@@ -35,6 +35,8 @@ export function ActivityRail() {
   const activePluginId = useWorkspaceStore((s) => s.activePluginId);
   const openPluginView = useWorkspaceStore((s) => s.openPluginView);
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
+  const commandPaletteOpen = useWorkspaceStore((s) => s.commandPaletteOpen);
+  const setCommandPaletteOpen = useWorkspaceStore((s) => s.setCommandPaletteOpen);
   const addToast = useWorkspaceStore((s) => s.addToast);
 
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
@@ -210,12 +212,31 @@ export function ActivityRail() {
       : null;
 
   return (
-    <aside className="w-[48px] shrink-0 flex flex-col items-center justify-between py-gutter-sm border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-lowest select-none">
-      {/* Top: Dynamic Enabled Plugins (Pointer Events Drag-to-Reorder) */}
-      <nav
-        className="flex flex-col items-center gap-1.5 w-full px-1.5"
-        aria-label={t("rail.ariaLabel")}
-      >
+    <aside className="w-[48px] shrink-0 flex flex-col items-center justify-between py-gutter-sm border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container/60 dark:bg-dark-surface-container-lowest select-none">
+      {/* Top: Global Search Trigger + Dynamic Enabled Plugins (Pointer Events Drag-to-Reorder) */}
+      <div className="flex flex-col items-center gap-1.5 w-full">
+        <div className="w-full px-1.5 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title={t("rail.globalSearch")}
+            aria-label={t("rail.globalSearch")}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors duration-state-change ${
+              commandPaletteOpen
+                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                : "bg-black/[0.055] dark:bg-white/[0.08] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.10] dark:hover:bg-white/[0.14] hover:text-light-on-surface dark:hover:text-dark-on-surface"
+            }`}
+          >
+            <Search className="w-[17px] h-[17px]" />
+          </button>
+        </div>
+
+        <div className="w-6 h-px bg-light-outline-variant dark:bg-dark-outline-variant my-0.5 shrink-0" />
+
+        <nav
+          className="flex flex-col items-center gap-1.5 w-full px-1.5"
+          aria-label={t("rail.ariaLabel")}
+        >
         {railPlugins.map((item, index) => {
           const active = activeView === "plugin" && activePluginId === item.id;
           const isBeingDragged = dragState?.fromIndex === index;
@@ -273,7 +294,16 @@ export function ActivityRail() {
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
-                <PluginIcon name={item.icon} className="w-[18px] h-[18px]" />
+                <PluginIcon
+                  name={item.icon}
+                  iconUrl={item.iconUrl}
+                  pluginId={item.id}
+                  className={`w-[18px] h-[18px] ${
+                    active
+                      ? ""
+                      : "grayscale opacity-75 group-hover:grayscale-0 group-hover:opacity-100"
+                  }`}
+                />
               </button>
               <span className="pointer-events-none opacity-0 group-hover:opacity-60 absolute -bottom-0.5 text-[8px] leading-none text-light-outline dark:text-dark-outline">
                 •••
@@ -281,7 +311,8 @@ export function ActivityRail() {
             </div>
           );
         })}
-      </nav>
+        </nav>
+      </div>
 
       {/* Bottom: Fixed Core Entries */}
       <div className="flex flex-col items-center gap-1.5 w-full px-1.5">

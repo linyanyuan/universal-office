@@ -46,7 +46,8 @@ export interface PluginManifest {
   version: string;
   minHostVersion: string;
   description: string;
-  category?: "文档办公" | "财务效率" | "思维工具" | "其他";
+  icon?: string;
+  category?: "文档办公" | "财务效率" | "思维工具" | "效率工具" | "其他";
   sizeLabel?: string;
   author?: {
     name: string;

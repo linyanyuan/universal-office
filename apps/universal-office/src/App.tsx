@@ -499,7 +499,7 @@ export function App() {
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
-      {/* ZONE 1: Top Custom Window Titlebar (38px) */}
+      {/* ZONE 1: Top Custom Window Titlebar (44px) */}
       <TitleBar />
 
       {/* MAIN BODY: Activity Rail + Center Dynamic Workspace + AI Copilot */}

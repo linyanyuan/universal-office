@@ -212,7 +212,10 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
 
       if (
         result.ok &&
-        (result.downloaded > 0 || result.deleted > 0 || result.conflicts > 0)
+        (result.localChanged ||
+          result.downloaded > 0 ||
+          result.deleted > 0 ||
+          result.conflicts > 0)
       ) {
         pluginRuntime.emitEvent("sync:completed", result);
       }

@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   Files,
-  FileText,
   FileUp,
   Folder,
   FolderOpen,
@@ -61,22 +60,42 @@ export interface NotesSidebarProps {
 }
 
 const MAX_INDENT_LEVEL = 4;
-const BASE_INDENT_PX = 6;
-const STEP_INDENT_PX = 12;
+const BASE_INDENT_PX = 8;
+const STEP_INDENT_PX = 20;
+const CHEVRON_SLOT_PX = 20; // 15px chevron + 5px gap
+const FOLDER_ICON_SLOT_PX = 20; // 15px folder icon + 5px gap
 
 function getIndentPx(depth: number): number {
   return BASE_INDENT_PX + Math.min(depth, MAX_INDENT_LEVEL) * STEP_INDENT_PX;
 }
 
-function renderIndentGuides(depth: number): React.ReactNode {
+// Clean Editorial (Option A) harmonic alignment:
+// A note at noteDepth (= parentDepth + 1) omits the repetitive FileText icon and aligns
+// its title on the exact vertical rail shared by its parent folder's text and sibling subfolder's icon:
+// BASE + (noteDepth - 1) * STEP + CHEVRON_SLOT + FOLDER_ICON_SLOT
+function getNoteTextIndentPx(noteDepth: number): number {
+  const clamped = Math.max(1, Math.min(noteDepth, MAX_INDENT_LEVEL + 1));
+  return (
+    BASE_INDENT_PX +
+    (clamped - 1) * STEP_INDENT_PX +
+    CHEVRON_SLOT_PX +
+    FOLDER_ICON_SLOT_PX
+  );
+}
+
+function renderIndentGuides(depth: number, muted = false): React.ReactNode {
   const levels = Math.min(depth, MAX_INDENT_LEVEL);
   if (levels <= 0) return null;
   return Array.from({ length: levels }, (_, i) => (
     <span
       key={i}
       aria-hidden="true"
-      style={{ left: `${BASE_INDENT_PX + i * STEP_INDENT_PX + 7}px` }}
-      className="absolute top-0 bottom-0 w-px bg-light-outline-variant/65 dark:bg-dark-outline-variant/55 pointer-events-none"
+      style={{ left: `${BASE_INDENT_PX + i * STEP_INDENT_PX + 7.5}px` }}
+      className={`absolute top-0 bottom-0 w-px pointer-events-none transition-colors duration-150 ${
+        muted
+          ? "bg-black/[0.05] dark:bg-white/[0.06]"
+          : "bg-black/[0.09] dark:bg-white/[0.09] group-hover/tree:bg-black/[0.17] dark:group-hover/tree:bg-white/[0.18]"
+      }`}
     />
   ));
 }
@@ -612,7 +631,6 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
       const childFolders = childrenByParent.get(folder.id) ?? [];
       const folderNotes = notesByFolder.get(folder.id) ?? [];
       const hasContent = childFolders.length > 0 || folderNotes.length > 0;
-      const isSelected = state.activeFolderId === folder.id;
       const isRenaming = renamingFolderId === folder.id;
       const isDraggingThisFolder =
         activeDrag?.item.kind === "folder" && activeDrag.item.id === folder.id;
@@ -630,7 +648,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 handleCommitRename(folder.id);
               }}
               style={{ paddingLeft: `${indentPx}px` }}
-              className="relative pr-1 py-0.5 flex items-center gap-1"
+              className="relative pr-1.5 py-0.5 flex items-center gap-1"
             >
               {renderIndentGuides(depth)}
               <input
@@ -676,19 +694,17 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 }
               }}
               style={{ paddingLeft: `${indentPx}px` }}
-              className={`relative group flex items-center justify-between gap-1 pr-1.5 py-1 rounded-sm cursor-pointer text-body-sm select-none transition-colors duration-150 ${
+              className={`relative group flex items-center justify-between gap-1.5 min-h-[30px] pr-2 py-1 rounded-[6px] cursor-pointer text-body-sm font-medium select-none transition-colors duration-150 ${
                 isDraggingThisFolder ? "opacity-45" : ""
               } ${
                 isDragOver
-                  ? "ring-2 ring-inset ring-office-blue dark:ring-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
-                  : isSelected
-                    ? "bg-light-secondary-container/80 dark:bg-dark-secondary-container/80 text-office-blue dark:text-dark-primary font-medium"
-                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  ? "ring-2 ring-inset ring-office-blue dark:ring-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                  : "text-light-on-surface/85 dark:text-dark-on-surface/85 hover:bg-black/[0.045] dark:hover:bg-white/[0.06] hover:text-light-on-surface dark:hover:text-dark-on-surface"
               }`}
             >
               {renderIndentGuides(depth)}
-              <span className="flex items-center gap-1 min-w-0">
-                <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-light-outline dark:text-dark-outline">
+              <span className="flex items-center min-w-0">
+                <span className="w-[15px] h-[15px] mr-[5px] flex items-center justify-center shrink-0 text-light-outline dark:text-dark-outline">
                   {hasContent ? (
                     folder.expanded ? (
                       <ChevronDown className="w-3 h-3" />
@@ -697,17 +713,29 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     )
                   ) : null}
                 </span>
-                {folder.expanded && hasContent ? (
-                  <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-85 mr-0.5" />
-                ) : (
-                  <Folder className="w-3.5 h-3.5 shrink-0 opacity-80 mr-0.5" />
-                )}
+                <span className="w-[15px] h-[15px] mr-[5px] flex items-center justify-center shrink-0 text-light-on-surface-variant/85 dark:text-dark-on-surface-variant/85">
+                  {folder.expanded && hasContent ? (
+                    <FolderOpen
+                      className="w-3.5 h-3.5 shrink-0"
+                      fill="currentColor"
+                      fillOpacity={0.12}
+                      strokeWidth={1.65}
+                    />
+                  ) : (
+                    <Folder
+                      className="w-3.5 h-3.5 shrink-0"
+                      fill="currentColor"
+                      fillOpacity={0.14}
+                      strokeWidth={1.65}
+                    />
+                  )}
+                </span>
                 <span className="truncate">{folder.name}</span>
               </span>
 
               <div className="flex items-center gap-0.5 shrink-0">
                 {!isMobile && (
-                  <span className="font-mono text-[11px] tabular-nums opacity-70 group-hover:hidden">
+                  <span className="font-mono text-[11px] font-normal tabular-nums text-light-outline dark:text-dark-outline group-hover:hidden">
                     {count}
                   </span>
                 )}
@@ -727,8 +755,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       onCreateNote(folder.id);
                     }}
                     className={`${
-                      isMobile ? "w-6 h-6" : "w-4 h-4"
-                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary`}
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary`}
                   >
                     <Plus className="w-3 h-3" />
                   </button>
@@ -738,8 +766,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     aria-label={t("sidebar.newSubfolder")}
                     onClick={(e) => handleStartAddFolder(folder.id, e)}
                     className={`${
-                      isMobile ? "w-6 h-6" : "w-4 h-4"
-                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary`}
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary`}
                   >
                     <FolderPlus className="w-3 h-3" />
                   </button>
@@ -749,8 +777,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     aria-label={t("sidebar.renameFolder")}
                     onClick={(e) => handleStartRename(folder, e)}
                     className={`${
-                      isMobile ? "w-6 h-6" : "w-4 h-4"
-                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary`}
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary`}
                   >
                     <Pencil className="w-3 h-3" />
                   </button>
@@ -761,8 +789,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       aria-label={t("sidebar.deleteFolder")}
                       onClick={(e) => void handleDeleteFolder(folder, e)}
                       className={`${
-                        isMobile ? "w-6 h-6" : "w-4 h-4"
-                      } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error dark:hover:text-dark-error`}
+                        isMobile ? "w-6 h-6" : "w-5 h-5"
+                      } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-error dark:hover:text-dark-error`}
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -787,7 +815,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 const isDraggingThisNote =
                   activeDrag?.item.kind === "note" && activeDrag.item.id === note.id;
                 const noteDepth = depth + 1;
-                const noteIndentPx = getIndentPx(noteDepth);
+                const noteIndentPx = getNoteTextIndentPx(noteDepth);
 
                 return (
                   <div
@@ -826,15 +854,21 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       }
                     }}
                     style={{ paddingLeft: `${noteIndentPx}px` }}
-                    className={`relative group flex items-center justify-between gap-1 pr-1.5 py-1 rounded-sm cursor-pointer text-body-sm select-none transition-colors duration-150 ${
+                    className={`relative group flex items-center justify-between gap-1.5 min-h-[30px] pr-2 py-1 rounded-[6px] cursor-pointer text-body-sm select-none transition-colors duration-150 ${
                       isDraggingThisNote ? "opacity-45" : ""
                     } ${
                       isActive
-                        ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.03)] ring-1 ring-inset ring-office-blue/35 dark:ring-dark-primary/40"
-                        : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high/80 dark:hover:bg-dark-surface-container-high/80"
+                        ? "bg-light-secondary-container/90 dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                        : "text-light-on-surface dark:text-dark-on-surface hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                     }`}
                   >
-                    {renderIndentGuides(noteDepth)}
+                    {renderIndentGuides(noteDepth, isActive)}
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full bg-office-blue dark:bg-dark-primary pointer-events-none"
+                      />
+                    )}
 
                     {isRenamingThisNote ? (
                       <form
@@ -864,36 +898,25 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       </form>
                     ) : (
                       <>
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          {note.isPrivate ? (
-                            isLocked ? (
-                              <Lock
-                                className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary"
-                                aria-label={t("sidebar.lockedAria")}
-                              />
-                            ) : (
-                              <LockOpen
-                                className="w-3.5 h-3.5 shrink-0 text-light-outline dark:text-dark-outline"
-                                aria-label={t("sidebar.unlockedPrivateAria")}
-                              />
-                            )
-                          ) : (
-                            <FileText
-                              className={`w-3.5 h-3.5 shrink-0 ${
-                                isActive
-                                  ? "text-office-blue dark:text-dark-primary"
-                                  : "text-light-outline dark:text-dark-outline"
-                              }`}
-                            />
-                          )}
-                          <span className="truncate">
-                            {note.title || t("common.untitledNote")}
-                          </span>
+                        <span className="truncate min-w-0">
+                          {note.title || t("common.untitledNote")}
                         </span>
 
-                        {/* Static cues (hidden on hover on desktop when actions appear) */}
+                        {/* Static status cues on right so the left text rail stays razor-straight */}
                         {!isMobile && (
                           <div className="flex items-center gap-1 shrink-0 group-hover:hidden">
+                            {note.isPrivate &&
+                              (isLocked ? (
+                                <Lock
+                                  className="w-3 h-3 text-office-blue dark:text-dark-primary"
+                                  aria-label={t("sidebar.lockedAria")}
+                                />
+                              ) : (
+                                <LockOpen
+                                  className="w-3 h-3 text-light-outline dark:text-dark-outline"
+                                  aria-label={t("sidebar.unlockedPrivateAria")}
+                                />
+                              ))}
                             {note.pinned && (
                               <Pin
                                 className="w-2.5 h-2.5 text-office-blue dark:text-dark-primary"
@@ -917,6 +940,19 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               : "hidden group-hover:flex items-center gap-0.5 shrink-0"
                           }
                         >
+                          {isMobile && note.isPrivate && (
+                            isLocked ? (
+                              <Lock
+                                className="w-3 h-3 text-office-blue dark:text-dark-primary shrink-0 mr-0.5"
+                                aria-label={t("sidebar.lockedAria")}
+                              />
+                            ) : (
+                              <LockOpen
+                                className="w-3 h-3 text-light-outline dark:text-dark-outline shrink-0 mr-0.5"
+                                aria-label={t("sidebar.unlockedPrivateAria")}
+                              />
+                            )
+                          )}
                           {isMobile && note.starred && (
                             <Star
                               className="w-2.5 h-2.5 text-light-warning dark:text-dark-warning shrink-0 mr-0.5"
@@ -928,11 +964,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             title={note.pinned ? t("header.unpin") : t("header.pin")}
                             onClick={(e) => handleTogglePinCard(note, e)}
                             className={`${
-                              isMobile ? "w-6 h-6" : "w-4 h-4"
+                              isMobile ? "w-6 h-6" : "w-5 h-5"
                             } rounded-xs flex items-center justify-center transition-colors ${
                               note.pinned
                                 ? "text-office-blue dark:text-dark-primary"
-                                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary"
+                                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary"
                             }`}
                           >
                             <Pin
@@ -946,8 +982,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             aria-label={t("sidebar.moreActions")}
                             onClick={(e) => handleOpenMenuFromButton(note, e)}
                             className={`${
-                              isMobile ? "w-6 h-6" : "w-4 h-4"
-                            } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface dark:hover:bg-dark-surface hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors`}
+                              isMobile ? "w-6 h-6" : "w-5 h-5"
+                            } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors`}
                           >
                             <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
@@ -1039,18 +1075,18 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 }
               }}
               style={{ paddingLeft: `${indentPx}px` }}
-              className={`relative group flex items-center justify-between gap-1 pr-1.5 py-1 rounded-sm cursor-pointer text-body-sm select-none transition-colors duration-150 ${
+              className={`relative group flex items-center justify-between gap-1.5 min-h-[30px] pr-2 py-1 rounded-[6px] cursor-pointer text-body-sm select-none transition-colors duration-150 ${
                 isDraggingThisFolder ? "opacity-45" : ""
               } ${
                 isDragOver
                   ? "ring-2 ring-inset ring-office-blue dark:ring-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
                   : isSelected
                     ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
-                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    : "text-light-on-surface/85 dark:text-dark-on-surface/85 hover:bg-black/[0.045] dark:hover:bg-white/[0.06] hover:text-light-on-surface dark:hover:text-dark-on-surface"
               }`}
             >
-              {renderIndentGuides(depth)}
-              <span className="flex items-center gap-1 min-w-0">
+              {renderIndentGuides(depth, isSelected)}
+              <span className="flex items-center min-w-0">
                 {hasChildren ? (
                   <button
                     type="button"
@@ -1063,7 +1099,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       e.stopPropagation();
                       notesStore.toggleFolderExpanded(folder.id);
                     }}
-                    className="w-3.5 h-3.5 rounded-xs flex items-center justify-center shrink-0 text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    className="w-[15px] h-[15px] mr-[5px] rounded-xs flex items-center justify-center shrink-0 text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface"
                   >
                     {folder.expanded ? (
                       <ChevronDown className="w-3 h-3" />
@@ -1072,9 +1108,16 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     )}
                   </button>
                 ) : (
-                  <span className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="w-[15px] h-[15px] mr-[5px] shrink-0" aria-hidden="true" />
                 )}
-                <Folder className="w-3.5 h-3.5 shrink-0 opacity-80 mr-0.5" />
+                <span className="w-[15px] h-[15px] mr-[5px] flex items-center justify-center shrink-0 opacity-85">
+                  <Folder
+                    className="w-3.5 h-3.5 shrink-0"
+                    fill="currentColor"
+                    fillOpacity={0.14}
+                    strokeWidth={1.65}
+                  />
+                </span>
                 <span className="truncate">{folder.name}</span>
               </span>
 
@@ -1100,8 +1143,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       onCreateNote(folder.id);
                     }}
                     className={`${
-                      isMobile ? "w-6 h-6" : "w-4 h-4"
-                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary`}
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary`}
                   >
                     <Plus className="w-3 h-3" />
                   </button>
@@ -1111,8 +1154,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     aria-label={t("sidebar.newSubfolder")}
                     onClick={(e) => handleStartAddFolder(folder.id, e)}
                     className={`${
-                      isMobile ? "w-6 h-6" : "w-4 h-4"
-                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary`}
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary`}
                   >
                     <FolderPlus className="w-3 h-3" />
                   </button>
@@ -1122,8 +1165,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     aria-label={t("sidebar.renameFolder")}
                     onClick={(e) => handleStartRename(folder, e)}
                     className={`${
-                      isMobile ? "w-6 h-6" : "w-4 h-4"
-                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary`}
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-office-blue dark:hover:text-dark-primary`}
                   >
                     <Pencil className="w-3 h-3" />
                   </button>
@@ -1134,8 +1177,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       aria-label={t("sidebar.deleteFolder")}
                       onClick={(e) => void handleDeleteFolder(folder, e)}
                       className={`${
-                        isMobile ? "w-6 h-6" : "w-4 h-4"
-                      } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error dark:hover:text-dark-error`}
+                        isMobile ? "w-6 h-6" : "w-5 h-5"
+                      } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-error dark:hover:text-dark-error`}
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -1187,7 +1230,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
       className={
         isMobile
           ? "fixed inset-y-0 left-0 z-30 w-[min(84vw,300px)] h-full flex flex-col overflow-hidden border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low shadow-xl"
-          : "w-[240px] shrink-0 h-full flex flex-col overflow-hidden border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
+          : "w-[254px] shrink-0 h-full flex flex-col overflow-hidden border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
       }
     >
       {/* Mobile Drawer Header with explicit Close Button */}
@@ -1210,9 +1253,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
         </div>
       )}
 
-      {/* Top Search Box */}
-      <div className="p-2 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
-        <div className="relative flex items-center">
+      {/* Top Search Box — h-11 (44px) seamlessly aligned with NotesHeader */}
+      <div className="h-11 px-2.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center">
+        <div className="relative flex items-center w-full">
           <Search className="w-3.5 h-3.5 absolute left-2.5 text-light-outline dark:text-dark-outline pointer-events-none" />
           <input
             type="text"
@@ -1220,7 +1263,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
             onChange={(e) => notesStore.setSearchQuery(e.target.value)}
             placeholder={t("sidebar.searchPlaceholder")}
             aria-label={t("sidebar.searchAria")}
-            className="w-full h-8 pl-8 pr-7 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors duration-150"
+            className="w-full h-8 pl-8 pr-7 rounded-[7px] bg-black/[0.045] dark:bg-white/[0.06] border border-transparent text-label-lg text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline hover:bg-black/[0.065] dark:hover:bg-white/[0.08] focus:bg-light-surface dark:focus:bg-dark-surface focus:outline-none focus:border-office-blue/70 dark:focus:border-dark-primary/70 focus:shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition-all duration-150"
           />
           {state.searchQuery && (
             <button
@@ -1236,10 +1279,10 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
         </div>
       </div>
 
-      {/* Compact Top Navigation: Quick Filters + Collapsible Tags (+ Collapsible Folders in Flat List Mode) */}
-      <div className="shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant px-2 py-1.5 flex flex-col gap-1.5">
+      {/* Elevated Top Navigation: Spacious 32px Quick Filters + Collapsible Tags (+ Collapsible Folders in Flat List Mode) */}
+      <div className="shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant px-2.5 py-2 flex flex-col gap-1.5">
         {/* Quick Filters */}
-        <div className="flex flex-col gap-0.5">
+        <div className="flex flex-col gap-1">
           {quickFilters.map((qf) => {
             const Icon = qf.icon;
             const isActive =
@@ -1259,14 +1302,20 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     notesStore.setQuickFilter(qf.id);
                   }
                 }}
-                className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-sm text-body-sm cursor-pointer transition-colors duration-150 ${
+                className={`w-full min-h-[32px] flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] text-body-sm cursor-pointer transition-all duration-150 ${
                   isActive
-                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
-                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06),0_0_0_1px_rgba(15,23,42,0.06)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.34),0_0_0_1px_rgba(255,255,255,0.08)]"
+                    : "text-light-on-surface/80 dark:text-dark-on-surface/80 hover:bg-black/[0.045] dark:hover:bg-white/[0.06] hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive
+                        ? "text-office-blue dark:text-dark-primary"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    }`}
+                  />
                   <span className="truncate">{qf.label}</span>
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0">
@@ -1280,7 +1329,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {t("sidebar.lockAll")}
                     </button>
                   )}
-                  <span className="font-mono text-[11px] tabular-nums opacity-75">
+                  <span
+                    className={`font-mono text-[11.5px] tabular-nums ${
+                      isActive
+                        ? "px-1.5 py-0.5 rounded-[5px] bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary leading-none"
+                        : "text-light-outline dark:text-dark-outline"
+                    }`}
+                  >
                     {qf.count}
                   </span>
                 </span>
@@ -1291,21 +1346,21 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
         {/* Collapsible Tags Section */}
         {allTags.length > 0 && (
-          <div className="flex flex-col gap-1 pt-0.5 border-t border-light-outline-variant/50 dark:border-dark-outline-variant/50">
-            <div className="flex items-center justify-between gap-1 px-1">
+          <div className="flex flex-col gap-1.5 pt-1.5 mt-0.5 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+            <div className="min-h-[26px] flex items-center justify-between gap-1 px-1.5">
               <button
                 type="button"
                 onClick={() => setTagsSectionOpen((v) => !v)}
-                className="flex items-center gap-1 text-[11px] font-medium text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors min-w-0"
+                className="flex items-center gap-1.5 text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors min-w-0"
               >
                 {tagsSectionOpen ? (
-                  <ChevronDown className="w-3 h-3 shrink-0" />
+                  <ChevronDown className="w-3 h-3 shrink-0 text-light-outline dark:text-dark-outline" />
                 ) : (
-                  <ChevronRight className="w-3 h-3 shrink-0" />
+                  <ChevronRight className="w-3 h-3 shrink-0 text-light-outline dark:text-dark-outline" />
                 )}
-                <Hash className="w-3 h-3 shrink-0" />
+                <Hash className="w-3.5 h-3.5 shrink-0 text-light-outline dark:text-dark-outline" />
                 <span>{t("sidebar.tags")}</span>
-                <span className="font-mono text-[10px] tabular-nums opacity-75">
+                <span className="font-mono text-[11px] font-normal tabular-nums text-light-outline dark:text-dark-outline">
                   ({allTags.length})
                 </span>
               </button>
@@ -1353,17 +1408,17 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
         {/* Collapsible Folders Section (Flat List Mode only, so users can still filter or drop notes onto folders) */}
         {!isTreeMode && state.quickFilter !== "trash" && (
-          <div className="flex flex-col gap-1 pt-0.5 border-t border-light-outline-variant/50 dark:border-dark-outline-variant/50">
-            <div className="flex items-center justify-between px-1">
+          <div className="flex flex-col gap-1 pt-1.5 mt-0.5 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+            <div className="min-h-[26px] flex items-center justify-between px-1.5">
               <button
                 type="button"
                 onClick={() => setListFoldersSectionOpen((v) => !v)}
-                className="flex items-center gap-1 text-[11px] font-medium text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                className="flex items-center gap-1.5 text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
               >
                 {listFoldersSectionOpen ? (
-                  <ChevronDown className="w-3 h-3" />
+                  <ChevronDown className="w-3 h-3 text-light-outline dark:text-dark-outline" />
                 ) : (
-                  <ChevronRight className="w-3 h-3" />
+                  <ChevronRight className="w-3 h-3 text-light-outline dark:text-dark-outline" />
                 )}
                 <span>{t("sidebar.folders")}</span>
               </button>
@@ -1372,14 +1427,14 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 title={t("sidebar.newRootFolder")}
                 aria-label={t("sidebar.newRootFolder")}
                 onClick={(e) => handleStartAddFolder(null, e)}
-                className="w-5 h-5 rounded-xs flex items-center justify-center text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-office-blue dark:hover:text-dark-primary transition-colors"
+                className="w-6 h-6 rounded-[6px] flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-office-blue dark:hover:text-dark-primary transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {listFoldersSectionOpen && (
-              <div className="max-h-[144px] overflow-y-auto flex flex-col gap-0.5">
+              <div className="group/tree max-h-[156px] overflow-y-auto flex flex-col gap-0.5">
                 {isDraggingNestedFolder && (
                   <div
                     data-drop-root="true"
@@ -1401,11 +1456,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
         )}
       </div>
 
-      {/* Section Header Bar: Heading + Root Folder Add + Sort Selector + Tree/List View Toggle */}
-      <div className="px-2 py-1.5 shrink-0 flex items-center justify-between gap-1 text-[11px] text-light-outline dark:text-dark-outline border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-        <span className="truncate font-medium min-w-0">
+      {/* Section Header Bar (36px): Heading + 26px Root Folder Add + Sort Selector + Elevated Tree/List Toggle */}
+      <div className="h-[36px] px-2.5 shrink-0 flex items-center justify-between gap-1 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant border-b border-light-outline-variant/65 dark:border-dark-outline-variant/65">
+        <span className="truncate font-semibold tracking-tight min-w-0">
           {isTreeMode ? t("sidebar.treeHeading") : activeListHeading}{" "}
-          <span className="font-mono tabular-nums">
+          <span className="font-mono font-normal tabular-nums text-light-outline dark:text-dark-outline">
             ({isTreeMode ? liveNotes.length : visibleNotes.length})
           </span>
         </span>
@@ -1416,7 +1471,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
               type="button"
               onClick={() => void handleEmptyTrash()}
               title={t("sidebar.emptyTrashTitle")}
-              className="px-1.5 py-0.5 rounded-xs text-[10px] leading-none font-medium text-light-error dark:text-dark-error bg-light-error-container/50 dark:bg-dark-error-container/35 hover:bg-light-error hover:text-white dark:hover:bg-dark-error dark:hover:text-white transition-colors"
+              className="px-2 py-1 rounded-[5px] text-[11px] leading-none font-medium text-light-error dark:text-dark-error bg-light-error-container/50 dark:bg-dark-error-container/35 hover:bg-light-error hover:text-white dark:hover:bg-dark-error dark:hover:text-white transition-colors"
             >
               {t("sidebar.emptyTrashBtn")}
             </button>
@@ -1426,9 +1481,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
               type="button"
               onClick={handleLockAllPrivate}
               title={t("sidebar.lockAllTitle")}
-              className="text-office-blue dark:text-dark-primary hover:underline inline-flex items-center gap-0.5"
+              className="w-[26px] h-[26px] rounded-[6px] text-office-blue dark:text-dark-primary hover:bg-black/[0.05] dark:hover:bg-white/[0.07] inline-flex items-center justify-center"
             >
-              <Lock className="w-2.5 h-2.5" />
+              <Lock className="w-3.5 h-3.5" />
             </button>
           )}
           {!isTreeMode && hasSubFilter && (
@@ -1439,7 +1494,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 notesStore.setActiveFolderId(null);
                 notesStore.setActiveTag(null);
               }}
-              className="text-office-blue dark:text-dark-primary hover:underline"
+              className="text-office-blue dark:text-dark-primary hover:underline text-[11.5px] px-1"
             >
               {t("sidebar.resetFilter")}
             </button>
@@ -1452,7 +1507,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
               title={t("sidebar.newRootFolder")}
               aria-label={t("sidebar.newRootFolder")}
               onClick={(e) => handleStartAddFolder(null, e)}
-              className="w-5 h-5 rounded-xs flex items-center justify-center text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-office-blue dark:hover:text-dark-primary transition-colors"
+              className="w-[26px] h-[26px] rounded-[6px] flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-office-blue dark:hover:text-dark-primary transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -1468,9 +1523,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 aria-label={t("sidebar.sortTooltip", { label: currentSortLabel })}
                 aria-haspopup="menu"
                 aria-expanded={sortMenuOpen}
-                className="w-5 h-5 rounded-xs inline-flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors"
+                className="w-[26px] h-[26px] rounded-[6px] inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
               >
-                <ArrowUpDown className="w-3 h-3 shrink-0" />
+                <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
               </button>
 
               {sortMenuOpen && (
@@ -1490,7 +1545,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           notesStore.setSortBy(opt.value);
                           setSortMenuOpen(false);
                         }}
-                        className={`w-full px-2 py-1 rounded-xs text-left text-[12px] flex items-center justify-between gap-1.5 transition-colors ${
+                        className={`w-full px-2 py-1.5 rounded-xs text-left text-[12px] flex items-center justify-between gap-1.5 transition-colors ${
                           active
                             ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
                             : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
@@ -1506,11 +1561,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
             </div>
           )}
 
-          {/* Compact Tree / List View Mode Toggle */}
+          {/* Elevated Tree / List View Mode Toggle */}
           <div
             role="group"
             aria-label={t("sidebar.viewToggleAria")}
-            className="inline-flex items-center p-0.5 rounded-xs bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant"
+            className="inline-flex items-center p-[2px] rounded-[6px] bg-black/[0.055] dark:bg-white/[0.07]"
           >
             <button
               type="button"
@@ -1518,13 +1573,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
               title={t("sidebar.treeView")}
               aria-label={t("sidebar.treeView")}
               aria-pressed={isTreeMode}
-              className={`w-5 h-4 rounded-[2px] flex items-center justify-center transition-colors ${
+              className={`w-[24px] h-[22px] rounded-[4px] flex items-center justify-center transition-all ${
                 isTreeMode
-                  ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary shadow-[0_1px_1px_rgba(0,0,0,0.06)]"
-                  : "text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary shadow-[0_1px_2px_rgba(15,23,42,0.10)]"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
               }`}
             >
-              <FolderTree className="w-3 h-3" />
+              <FolderTree className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -1532,13 +1587,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
               title={t("sidebar.listView")}
               aria-label={t("sidebar.listView")}
               aria-pressed={!isTreeMode}
-              className={`w-5 h-4 rounded-[2px] flex items-center justify-center transition-colors ${
+              className={`w-[24px] h-[22px] rounded-[4px] flex items-center justify-center transition-all ${
                 !isTreeMode
-                  ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary shadow-[0_1px_1px_rgba(0,0,0,0.06)]"
-                  : "text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary shadow-[0_1px_2px_rgba(15,23,42,0.10)]"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
               }`}
             >
-              <List className="w-3 h-3" />
+              <List className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -1548,7 +1603,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
       <div
         ref={scrollContainerRef}
         className={`flex-1 min-h-0 overflow-y-auto flex flex-col ${
-          isTreeMode ? "px-1.5 py-1.5 gap-0.5" : "px-2 py-1.5 gap-1"
+          isTreeMode ? "group/tree px-1.5 py-2 gap-0.5" : "px-2 py-2 gap-1"
         }`}
       >
         {isTreeMode ? (
@@ -1797,13 +1852,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
       </div>
 
       {/* Fixed Bottom Action Bar */}
-      <div className="p-2 border-t border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center gap-1.5">
+      <div className="p-2.5 border-t border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => onCreateNote()}
-          className="flex-1 min-w-0 h-8 px-2.5 rounded-sm bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors duration-150"
+          className="flex-1 min-w-0 h-[34px] px-3 rounded-[7px] bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shadow-[0_1px_2px_rgba(37,99,235,0.28)] transition-colors duration-150"
         >
-          <Plus className="w-3.5 h-3.5 shrink-0" />
+          <Plus className="w-4 h-4 shrink-0" />
           <span className="truncate">{t("sidebar.newNoteBtn")}</span>
         </button>
         <button
@@ -1811,7 +1866,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
           onClick={onOpenTemplates}
           title={t("view.newFromTemplate")}
           aria-label={t("view.newFromTemplate")}
-          className="h-8 px-2 shrink-0 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors duration-150"
+          className="h-[34px] px-2.5 shrink-0 rounded-[7px] bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface/85 dark:text-dark-on-surface/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors duration-150"
         >
           <LayoutTemplate className="w-3.5 h-3.5 shrink-0" />
           <span>{t("sidebar.templateBtn")}</span>
@@ -1821,7 +1876,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
           onClick={onImportMarkdown}
           title={t("sidebar.importTitle")}
           aria-label={t("sidebar.importAria")}
-          className="w-8 h-8 shrink-0 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary flex items-center justify-center transition-colors duration-150"
+          className="w-[34px] h-[34px] shrink-0 rounded-[7px] bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary flex items-center justify-center transition-colors duration-150"
         >
           <FileUp className="w-4 h-4" />
         </button>

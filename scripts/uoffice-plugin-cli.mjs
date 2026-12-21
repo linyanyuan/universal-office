@@ -27,7 +27,47 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9.-]{1,62}$/;
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const VALID_PLATFORMS = new Set(["windows", "macos", "android"]);
-const VALID_CATEGORIES = new Set(["文档办公", "财务效率", "思维工具", "其他"]);
+const VALID_CATEGORIES = new Set(["文档办公", "财务效率", "思维工具", "效率工具", "其他"]);
+
+const BUILTIN_ICON_NAMES = new Set([
+  "notebook-pen", "file-text", "wallet", "file-check-2", "file-check", "file-badge",
+  "kanban", "folder-kanban", "git-branch", "scan-text", "blocks", "settings",
+  "layers", "bot", "sparkles", "puzzle", "timer", "clock", "calendar",
+  "check-square", "list-todo", "table", "database", "code-2", "globe",
+  "bookmark", "pen-tool", "bar-chart-3", "music", "film", "calculator",
+  "compass", "wrench",
+]);
+
+function validateIconRef(iconValue, fieldLabel, absDir, errors, warnings) {
+  if (typeof iconValue !== "string" || !iconValue.trim()) {
+    errors.push(`${fieldLabel} must be a non-empty string。`);
+    return;
+  }
+  const trimmed = iconValue.trim();
+  const isAssetPath =
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    /\.(svg|png|jpe?g|webp)$/i.test(trimmed);
+  if (isAssetPath) {
+    if (!isSafeRelativePath(trimmed)) {
+      errors.push(`${fieldLabel} "${trimmed}" contains illegal path traversal。`);
+      return;
+    }
+    const absIcon = path.resolve(absDir, trimmed);
+    if (!fs.existsSync(absIcon) || !fs.statSync(absIcon).isFile()) {
+      errors.push(`${fieldLabel} file "${trimmed}" not found in plugin directory — 图标文件不存在。`);
+      return;
+    }
+    const size = fs.statSync(absIcon).size;
+    if (size > 256 * 1024) {
+      warnings.push(`${fieldLabel} "${trimmed}" is ${(size / 1024).toFixed(1)} KB (>256 KB); recommend a lightweight 48x48 SVG.`);
+    }
+  } else if (!BUILTIN_ICON_NAMES.has(trimmed)) {
+    warnings.push(
+      `${fieldLabel} "${trimmed}" is not in built-in host icons and will fall back to default puzzle icon; consider designing a custom "assets/icon.svg".`
+    );
+  }
+}
 
 const STATIC_PERMISSIONS = new Set([
   "storage:self",
@@ -382,6 +422,10 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
     );
   }
 
+  if (manifest.icon !== undefined) {
+    validateIconRef(manifest.icon, "manifest.icon", absDir, errors, warnings);
+  }
+
   // Platforms
   if (!Array.isArray(manifest.platforms) || manifest.platforms.length === 0) {
     errors.push("manifest.platforms must be a non-empty array — 至少声明一个支持平台。");
@@ -462,9 +506,7 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
       if (view.location !== "sidebar") {
         errors.push(`View "${view.id}" location must be "sidebar" (got "${view.location}")。`);
       }
-      if ((view.icon.includes("/") || view.icon.includes("\\")) && !isSafeRelativePath(view.icon)) {
-        errors.push(`View "${view.id}" icon path "${view.icon}" contains illegal path traversal。`);
-      }
+      validateIconRef(view.icon, `View "${view.id}" icon`, absDir, errors, warnings);
       declaredViewIds.add(view.id);
     }
   }

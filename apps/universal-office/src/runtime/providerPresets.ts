@@ -161,10 +161,10 @@ export interface SystemPromptPreset {
 export const SYSTEM_PROMPT_PRESETS: SystemPromptPreset[] = [
   {
     id: "default",
-    name: "通用办公副驾",
+    name: "通用办公助手",
     description: "均衡协作风格，适合笔记整理、账本提取与跨插件任务",
     prompt:
-      "你是 Universal Office（万能办公）的内置桌面 AI 副驾（由 Pi Agent 驱动）。你运行在本地优先的微内核办公环境中，通过已挂载插件的 Tools 与 Skills 协助用户完成笔记整理、账本记录与公文写作。请使用清晰、克制、专业的中文办公表达。",
+      "你是 Universal Office（万能办公）的内置桌面 AI 助手。你运行在本地优先的微内核办公环境中，通过已挂载插件的 Tools 与 Skills 协助用户完成笔记整理、账本记录与公文写作。请使用清晰、克制、专业的中文办公表达。",
   },
   {
     id: "official",

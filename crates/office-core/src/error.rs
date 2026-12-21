@@ -14,6 +14,9 @@ pub enum AppError {
     #[error("Permission denied: {0}")]
     PermissionDenied(String),
 
+    #[error("Authentication error: {0}")]
+    Auth(String),
+
     #[error("Path traversal blocked: {0}")]
     PathTraversal(String),
 
@@ -53,6 +56,7 @@ impl AppError {
             AppError::Validation(_) => "VALIDATION_ERROR",
             AppError::NotFound(_) => "NOT_FOUND",
             AppError::PermissionDenied(_) => "PERMISSION_DENIED",
+            AppError::Auth(_) => "AUTH_ERROR",
             AppError::PathTraversal(_) => "PATH_TRAVERSAL",
             AppError::Database(_) => "DATABASE_ERROR",
             AppError::Io(_) => "IO_ERROR",
@@ -69,6 +73,7 @@ impl AppError {
             AppError::Validation(d)
             | AppError::NotFound(d)
             | AppError::PermissionDenied(d)
+            | AppError::Auth(d)
             | AppError::PathTraversal(d)
             | AppError::Database(d)
             | AppError::Io(d)

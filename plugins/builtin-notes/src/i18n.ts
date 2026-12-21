@@ -320,8 +320,8 @@ const MESSAGES = {
     "en-US": "Failed to restore version",
   },
   "toast.unlockBeforeAi": {
-    "zh-CN": "请先解锁私密笔记后再使用 Pi Agent 协助",
-    "en-US": "Unlock this private note before using Pi Agent",
+    "zh-CN": "请先解锁私密笔记后再使用 AI 助手协助",
+    "en-US": "Unlock this private note before using AI Assistant",
   },
   "toast.trashEmptied": {
     "zh-CN": "已清空回收站（共 {count} 篇笔记）",
@@ -921,8 +921,8 @@ const MESSAGES = {
     "en-US": "Edit selection with Inline AI",
   },
   "bubble.askAi": { "zh-CN": "问 AI", "en-US": "Ask AI" },
-  "bubble.aiQuickActions": { "zh-CN": "Pi Agent 快捷操作", "en-US": "Pi Agent quick actions" },
-  "bubble.aiMenuTitle": { "zh-CN": "Pi Agent 选段快捷操作", "en-US": "Pi Agent Selection Actions" },
+  "bubble.aiQuickActions": { "zh-CN": "AI 助手快捷操作", "en-US": "AI Assistant quick actions" },
+  "bubble.aiMenuTitle": { "zh-CN": "AI 助手选段快捷操作", "en-US": "AI Assistant Selection Actions" },
   "bubble.polishLabel": { "zh-CN": "润色选段", "en-US": "Polish Writing" },
   "bubble.polishDesc": { "zh-CN": "优化措辞与表达流畅度", "en-US": "Improve clarity and flow" },
   "bubble.polishPrompt": {
@@ -964,8 +964,8 @@ const MESSAGES = {
     "en-US": "AI generation failed. Check your model configuration and try again.",
   },
   "inlineAi.errUnavailable": {
-    "zh-CN": "当前宿主环境暂未启用行内 AI 生成，可点击「转到副驾」继续处理。",
-    "en-US": "Inline AI is not enabled in this host. Click \"Continue in Sidebar\" instead.",
+    "zh-CN": "当前宿主环境暂未启用行内 AI 生成，可点击「转到 AI 助手」继续处理。",
+    "en-US": "Inline AI is not enabled in this host. Click \"To Assistant\" instead.",
   },
   "inlineAi.errEmpty": {
     "zh-CN": "模型返回了空内容，请调整指令后重试。",
@@ -1034,7 +1034,7 @@ const MESSAGES = {
   "inlineAi.closeTooltip": { "zh-CN": "关闭 (Esc)", "en-US": "Close (Esc)" },
   "inlineAi.stopTooltip": { "zh-CN": "停止生成", "en-US": "Stop generating" },
   "inlineAi.sendTooltip": { "zh-CN": "发送给 AI (Enter)", "en-US": "Send to AI (Enter)" },
-  "inlineAi.streaming": { "zh-CN": "Pi Agent 正在生成...", "en-US": "Pi Agent is generating..." },
+  "inlineAi.streaming": { "zh-CN": "AI 助手正在生成...", "en-US": "AI Assistant is generating..." },
   "inlineAi.escToAbort": { "zh-CN": "按 Esc 可中止", "en-US": "Press Esc to stop" },
   "inlineAi.stoppedNote": {
     "zh-CN": "已停止生成，可直接使用已生成内容或重试。",
@@ -1042,10 +1042,10 @@ const MESSAGES = {
   },
   "inlineAi.insertBelow": { "zh-CN": "插入下方", "en-US": "Insert Below" },
   "inlineAi.continueSidebarTooltip": {
-    "zh-CN": "在右侧 AI 副驾中继续深入对话",
-    "en-US": "Continue this conversation in AI Copilot",
+    "zh-CN": "在右侧 AI 助手中继续深入对话",
+    "en-US": "Continue this conversation in AI Assistant",
   },
-  "inlineAi.toSidebar": { "zh-CN": "转到副驾", "en-US": "To Copilot" },
+  "inlineAi.toSidebar": { "zh-CN": "转到 AI 助手", "en-US": "To Assistant" },
   "inlineAi.idleHint": {
     "zh-CN": "按 Enter 立即生成，Esc 关闭",
     "en-US": "Enter to generate, Esc to close",
@@ -1068,7 +1068,7 @@ const MESSAGES = {
   "slash.filterHeader": { "zh-CN": "筛选命令: /{query}", "en-US": "Filter: /{query}" },
   "slash.insertHeader": { "zh-CN": "插入内容块", "en-US": "Insert Block" },
   "slash.empty": { "zh-CN": "无匹配命令，按 Esc 关闭", "en-US": "No matching commands (Esc to close)" },
-  "slash.aiHeader": { "zh-CN": "Pi Agent 协助", "en-US": "Pi Agent" },
+  "slash.aiHeader": { "zh-CN": "AI 助手", "en-US": "AI Assistant" },
   "slash.h1.label": { "zh-CN": "一级标题", "en-US": "Heading 1" },
   "slash.h1.desc": { "zh-CN": "大章节标题 (#)", "en-US": "Large section heading (#)" },
   "slash.h2.label": { "zh-CN": "二级标题", "en-US": "Heading 2" },
@@ -1106,25 +1106,25 @@ const MESSAGES = {
   "slash.hr.desc": { "zh-CN": "水平内容分隔线 (---)", "en-US": "Horizontal divider (---)" },
   "slash.image.label": { "zh-CN": "插入图片", "en-US": "Image" },
   "slash.image.desc": { "zh-CN": "从本地选择图片嵌入", "en-US": "Embed a local image" },
-  "slash.aiPolish.label": { "zh-CN": "Pi Agent：润色当前笔记", "en-US": "Pi Agent: Polish Note" },
+  "slash.aiPolish.label": { "zh-CN": "AI 助手：润色当前笔记", "en-US": "AI Assistant: Polish Note" },
   "slash.aiPolish.desc": { "zh-CN": "优化语言表达与段落结构", "en-US": "Refine wording and structure" },
   "slash.aiPolish.prompt": {
     "zh-CN": "请润色当前笔记的语言表达与段落结构，保持原意并使其更加专业流畅。",
     "en-US": "Polish the wording and paragraph structure of the current note while keeping the original meaning.",
   },
-  "slash.aiSummary.label": { "zh-CN": "Pi Agent：提炼核心摘要", "en-US": "Pi Agent: Summarize Note" },
+  "slash.aiSummary.label": { "zh-CN": "AI 助手：提炼核心摘要", "en-US": "AI Assistant: Summarize Note" },
   "slash.aiSummary.desc": { "zh-CN": "提炼关键结论并列出要点", "en-US": "Extract key takeaways as bullets" },
   "slash.aiSummary.prompt": {
     "zh-CN": "请提炼当前笔记的核心摘要与关键结论，并以简洁要点列出。",
     "en-US": "Summarize the current note and list the key takeaways as concise bullet points.",
   },
-  "slash.aiTodos.label": { "zh-CN": "Pi Agent：提取待办事项", "en-US": "Pi Agent: Extract Tasks" },
+  "slash.aiTodos.label": { "zh-CN": "AI 助手：提取待办事项", "en-US": "AI Assistant: Extract Tasks" },
   "slash.aiTodos.desc": { "zh-CN": "整理为 Markdown 任务清单", "en-US": "Build a Markdown task checklist" },
   "slash.aiTodos.prompt": {
     "zh-CN": "请从当前笔记中提取所有可执行待办事项，整理为标准 Markdown 任务清单。",
     "en-US": "Extract all actionable to-dos from the current note as a standard Markdown task list.",
   },
-  "slash.aiContinue.label": { "zh-CN": "Pi Agent：续写当前段落", "en-US": "Pi Agent: Continue Writing" },
+  "slash.aiContinue.label": { "zh-CN": "AI 助手：续写当前段落", "en-US": "AI Assistant: Continue Writing" },
   "slash.aiContinue.desc": { "zh-CN": "结合上下文自然续写下文", "en-US": "Continue naturally from context" },
   "slash.aiContinue.prompt": {
     "zh-CN": "请结合当前笔记的上下文与语气，自然续写下一段内容。",

@@ -436,7 +436,8 @@ function buildSessionMarkdown(session: AiSession, locale: ResolvedLocale): strin
   const lines: string[] = [`# ${title}`, ""];
 
   for (const msg of session.messages) {
-    const roleLabel = msg.role === "user" ? userLabel : "Pi Agent";
+    const roleLabel =
+      msg.role === "user" ? userLabel : isEn ? "AI Assistant" : "AI 助手";
     lines.push(`**${roleLabel}:**`, "", msg.content.trim(), "", "---", "");
   }
 

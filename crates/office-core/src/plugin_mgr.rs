@@ -1,16 +1,22 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use futures_util::StreamExt;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
+use url::Url;
 use uuid::Uuid;
-use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+const MAX_REMOTE_UOP_BYTES: usize = 50 * 1024 * 1024;
+const MAX_REGISTRY_BYTES: usize = 5 * 1024 * 1024;
 
 use crate::error::{AppError, AppResult};
 use crate::files::FileRegistry;
@@ -35,6 +41,8 @@ pub struct PluginManifest {
     pub min_host_version: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
@@ -86,6 +94,23 @@ pub struct PluginInstallPreview {
     pub permissions: Vec<String>,
     pub skills: Vec<SkillIndexItem>,
     pub already_installed_version: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub source_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryFetchResult {
+    pub registry_version: u32,
+    pub registry_name: String,
+    pub updated_at: Option<String>,
+    pub plugins: Vec<JsonValue>,
+    pub source_url: String,
+    pub from_cache: bool,
+    pub fetched_at: i64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +125,7 @@ struct StagedInstall {
     sha256: String,
     manifest: PluginManifest,
     manifest_raw: String,
+    is_temp_file: bool,
 }
 
 #[derive(Debug)]
@@ -159,6 +185,21 @@ impl PluginManager {
     }
 
     pub fn install_local_preview(&self, file_path: &Path) -> AppResult<PluginInstallPreview> {
+        self.install_local_preview_with_meta(
+            file_path,
+            false,
+            Some("local-uop".to_string()),
+            Vec::new(),
+        )
+    }
+
+    fn install_local_preview_with_meta(
+        &self,
+        file_path: &Path,
+        is_temp_file: bool,
+        source_label: Option<String>,
+        mut extra_warnings: Vec<String>,
+    ) -> AppResult<PluginInstallPreview> {
         if !file_path.is_file() {
             return Err(AppError::NotFound(format!(
                 "Plugin package not found: {}",
@@ -201,6 +242,14 @@ impl PluginManager {
         let manifest: PluginManifest = serde_json::from_value(manifest_value.clone())?;
         validate_manifest(&manifest, &entry_paths)?;
 
+        if source_label.as_deref() == Some("local-uop")
+            || source_label.as_deref() == Some("local-dir")
+        {
+            extra_warnings.push(
+                "该插件来自本地未签名安装包，安装前请确认来源可信并核对下方申请的权限。".into(),
+            );
+        }
+
         let already_installed_version = self.storage.with_main_db(|conn| {
             let ver: Option<String> = conn
                 .query_row(
@@ -227,6 +276,7 @@ impl PluginManager {
             sha256: sha256.clone(),
             manifest,
             manifest_raw,
+            is_temp_file,
         };
 
         let mut staged_map = self
@@ -243,7 +293,350 @@ impl PluginManager {
             permissions,
             skills,
             already_installed_version,
+            warnings: extra_warnings,
+            source_label,
         })
+    }
+
+    pub fn install_dir_preview(&self, dir_path: &Path) -> AppResult<PluginInstallPreview> {
+        if !dir_path.is_dir() {
+            return Err(AppError::NotFound(format!(
+                "Plugin directory not found: {}",
+                dir_path.display()
+            )));
+        }
+
+        let manifest_path = dir_path.join("manifest.json");
+        if !manifest_path.is_file() {
+            return Err(AppError::Plugin(
+                "所选目录根目录缺少 manifest.json，请先选择有效的插件项目目录".into(),
+            ));
+        }
+
+        let manifest_raw = fs::read_to_string(&manifest_path)?;
+        let manifest_value: JsonValue = serde_json::from_str(&manifest_raw)?;
+        let manifest: PluginManifest = serde_json::from_value(manifest_value)?;
+
+        let canonical_dir = fs::canonicalize(dir_path)?;
+        let mut files_to_pack: HashMap<String, PathBuf> = HashMap::new();
+        files_to_pack.insert("manifest.json".to_string(), manifest_path);
+
+        for subdir in ["ui", "skills", "assets"] {
+            let sub = dir_path.join(subdir);
+            if sub.is_dir() {
+                collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
+            }
+        }
+
+        let entry_rel = sanitize_relative_asset_path(&manifest.entry.module)?;
+        let entry_abs = dir_path.join(&entry_rel);
+        if !entry_abs.is_file() {
+            return Err(AppError::Plugin(format!(
+                "未找到已构建的入口文件 '{}'，请先在插件目录运行 npm run build",
+                manifest.entry.module
+            )));
+        }
+        let canonical_entry = fs::canonicalize(&entry_abs)?;
+        if !canonical_entry.starts_with(&canonical_dir) {
+            return Err(AppError::PathTraversal(
+                "Manifest entry.module escapes plugin directory".into(),
+            ));
+        }
+        files_to_pack.insert(path_to_slash_string(&entry_rel), canonical_entry);
+
+        if let Some(ref style) = manifest.entry.style {
+            if !style.trim().is_empty() {
+                let style_rel = sanitize_relative_asset_path(style)?;
+                let style_abs = dir_path.join(&style_rel);
+                if style_abs.is_file() {
+                    let canonical_style = fs::canonicalize(&style_abs)?;
+                    if !canonical_style.starts_with(&canonical_dir) {
+                        return Err(AppError::PathTraversal(
+                            "Manifest entry.style escapes plugin directory".into(),
+                        ));
+                    }
+                    files_to_pack.insert(path_to_slash_string(&style_rel), canonical_style);
+                }
+            }
+        }
+
+        let staging_dir = self.storage.app_data_dir().join("staging");
+        fs::create_dir_all(&staging_dir)?;
+        let temp_uop_path = staging_dir.join(format!("dir-{}.uop", Uuid::new_v4()));
+
+        let write_result = (|| -> AppResult<()> {
+            let out_file = fs::File::create(&temp_uop_path)?;
+            let mut zip = ZipWriter::new(out_file);
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated);
+
+            let mut sorted_keys: Vec<String> = files_to_pack.keys().cloned().collect();
+            sorted_keys.sort();
+            for rel_name in sorted_keys {
+                if let Some(abs) = files_to_pack.get(&rel_name) {
+                    let data = fs::read(abs)?;
+                    zip.start_file(&rel_name, options)?;
+                    zip.write_all(&data)?;
+                }
+            }
+            zip.finish()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&temp_uop_path);
+            return Err(err);
+        }
+
+        match self.install_local_preview_with_meta(
+            &temp_uop_path,
+            true,
+            Some("local-dir".to_string()),
+            Vec::new(),
+        ) {
+            Ok(preview) => Ok(preview),
+            Err(err) => {
+                let _ = fs::remove_file(&temp_uop_path);
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn fetch_registry(&self, raw_url: &str) -> AppResult<RegistryFetchResult> {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed)
+            .map_err(|e| AppError::Validation(format!("市场源 URL 格式无效: {e}")))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(AppError::Validation(
+                "市场源仅支持 http:// 或 https:// 协议".into(),
+            ));
+        }
+
+        // Strip only transient cache-busting params (`fresh`, `_t`) for the offline cache key,
+        // preserving legitimate query parameters on custom/private registry URLs.
+        let mut cache_key_url = parsed.clone();
+        let kept_pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| k != "fresh" && k != "_t")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept_pairs.is_empty() {
+            cache_key_url.set_query(None);
+        } else {
+            let mut qp = cache_key_url.query_pairs_mut();
+            qp.clear();
+            for (k, v) in &kept_pairs {
+                qp.append_pair(k, v);
+            }
+        }
+        let is_force_fresh = parsed
+            .query_pairs()
+            .any(|(k, _)| k == "fresh" || k == "_t");
+        let canonical_source_url = cache_key_url.as_str().to_string();
+
+        let cache_dir = self.storage.app_data_dir().join("cache").join("registries");
+        let cache_file = cache_dir.join(format!(
+            "{}.json",
+            compute_sha256_hex(canonical_source_url.as_bytes())
+        ));
+
+        let client = crate::llm_proxy::build_http_client(Some(18), None)?;
+
+        let fetch_attempt: AppResult<RegistryFetchResult> = async {
+            let mut req = client.get(parsed);
+            if is_force_fresh {
+                req = req.header("Cache-Control", "no-cache");
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| AppError::Network(format!("拉取插件市场源失败: {e}")))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(AppError::Network(format!(
+                    "插件市场源返回错误状态 HTTP {}",
+                    status.as_u16()
+                )));
+            }
+
+            let mut buf = Vec::new();
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = chunk_res
+                    .map_err(|e| AppError::Network(format!("读取市场源响应失败: {e}")))?;
+                if buf.len() + chunk.len() > MAX_REGISTRY_BYTES {
+                    return Err(AppError::Validation("市场索引文件超过 5 MB 上限".into()));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+
+            let value: JsonValue = serde_json::from_slice(&buf)
+                .map_err(|e| AppError::Validation(format!("市场索引 JSON 解析失败: {e}")))?;
+            let registry_version = value
+                .get("registryVersion")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1) as u32;
+            if registry_version != 1 {
+                return Err(AppError::Validation(format!(
+                    "不支持的市场索引版本: {registry_version}"
+                )));
+            }
+            let registry_name = value
+                .get("registryName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Universal Office Registry")
+                .to_string();
+            let updated_at = value
+                .get("updatedAt")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let plugins = value
+                .get("plugins")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| AppError::Validation("市场索引缺少 plugins 数组".into()))?
+                .clone();
+
+            let now = Utc::now().timestamp_millis();
+            let result = RegistryFetchResult {
+                registry_version,
+                registry_name,
+                updated_at,
+                plugins,
+                source_url: canonical_source_url,
+                from_cache: false,
+                fetched_at: now,
+                error: None,
+            };
+
+            if fs::create_dir_all(&cache_dir).is_ok() {
+                if let Ok(serialized) = serde_json::to_vec(&result) {
+                    let _ = fs::write(&cache_file, serialized);
+                }
+            }
+
+            Ok(result)
+        }
+        .await;
+
+        match fetch_attempt {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                if cache_file.is_file() {
+                    if let Ok(raw_cache) = fs::read(&cache_file) {
+                        if let Ok(mut cached) =
+                            serde_json::from_slice::<RegistryFetchResult>(&raw_cache)
+                        {
+                            cached.from_cache = true;
+                            cached.error = Some(err.to_string());
+                            return Ok(cached);
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn download_and_preview(
+        &self,
+        raw_url: &str,
+        expected_sha256: Option<&str>,
+        source_label: Option<&str>,
+    ) -> AppResult<PluginInstallPreview> {
+        let trimmed = raw_url.trim();
+        let parsed = Url::parse(trimmed)
+            .map_err(|e| AppError::Validation(format!("插件下载 URL 格式无效: {e}")))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(AppError::Validation(
+                "插件包下载仅支持 http:// 或 https:// 协议".into(),
+            ));
+        }
+
+        let client = crate::llm_proxy::build_http_client(Some(90), None)?;
+
+        let resp = client
+            .get(parsed)
+            .send()
+            .await
+            .map_err(|e| AppError::Network(format!("下载 .uop 插件包失败: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(AppError::Network(format!(
+                "下载插件包失败 (HTTP {})",
+                status.as_u16()
+            )));
+        }
+
+        if let Some(len) = resp.content_length() {
+            if len as usize > MAX_REMOTE_UOP_BYTES {
+                return Err(AppError::Validation(
+                    "插件包体积超过 50 MB 安全限制，已中止下载".into(),
+                ));
+            }
+        }
+
+        let mut bytes = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk =
+                chunk_res.map_err(|e| AppError::Network(format!("接收插件包数据失败: {e}")))?;
+            if bytes.len() + chunk.len() > MAX_REMOTE_UOP_BYTES {
+                return Err(AppError::Validation(
+                    "插件包体积超过 50 MB 安全限制，已中止下载".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
+        let actual_sha = compute_sha256_hex(&bytes);
+        let mut warnings = Vec::new();
+        if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+            if !actual_sha.eq_ignore_ascii_case(expected) {
+                return Err(AppError::Plugin(format!(
+                    "插件包 SHA-256 校验失败：期望 {}，实际 {}，已拒绝安装",
+                    expected, actual_sha
+                )));
+            }
+        } else {
+            warnings.push(
+                "该远程插件链接未提供 SHA-256 校验值，请确保下载来源可信。".into(),
+            );
+        }
+
+        let staging_dir = self.storage.app_data_dir().join("staging");
+        fs::create_dir_all(&staging_dir)?;
+        let temp_uop_path = staging_dir.join(format!("dl-{}.uop", Uuid::new_v4()));
+        fs::write(&temp_uop_path, &bytes)?;
+
+        let label = source_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| Some(format!("url:{trimmed}")));
+
+        match self.install_local_preview_with_meta(&temp_uop_path, true, label, warnings) {
+            Ok(preview) => Ok(preview),
+            Err(err) => {
+                let _ = fs::remove_file(&temp_uop_path);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn cancel_staging(&self, staging_id: &str) -> AppResult<()> {
+        let removed = {
+            let mut staged_map = self
+                .staged
+                .lock()
+                .map_err(|_| AppError::Internal("Plugin staging lock poisoned".into()))?;
+            staged_map.remove(staging_id)
+        };
+        if let Some(staged) = removed {
+            if staged.is_temp_file {
+                let _ = fs::remove_file(&staged.file_path);
+            }
+        }
+        Ok(())
     }
 
     pub fn confirm_install(
@@ -382,6 +775,10 @@ impl PluginManager {
             tx.commit()?;
             Ok(())
         })?;
+
+        if staged.is_temp_file {
+            let _ = fs::remove_file(&staged.file_path);
+        }
 
         self.get_plugin(&staged.manifest.id)?
             .ok_or_else(|| AppError::Internal("Installed plugin could not be reloaded".into()))
@@ -971,5 +1368,211 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
+    }
+}
+
+fn collect_dir_files_safe(
+    canonical_root: &Path,
+    dir: &Path,
+    out: &mut HashMap<String, PathBuf>,
+) -> AppResult<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".DS_Store"
+            || name_str == "Thumbs.db"
+            || name_str == "node_modules"
+            || name_str == ".git"
+        {
+            continue;
+        }
+        let ftype = entry.file_type()?;
+        if ftype.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ftype.is_dir() {
+            collect_dir_files_safe(canonical_root, &path, out)?;
+        } else if ftype.is_file() {
+            let canonical_file = fs::canonicalize(&path)?;
+            if !canonical_file.starts_with(canonical_root) {
+                continue;
+            }
+            let rel = canonical_file
+                .strip_prefix(canonical_root)
+                .map_err(|_| AppError::PathTraversal("File outside plugin directory".into()))?;
+            let rel_str = path_to_slash_string(rel);
+            if !rel_str.is_empty() {
+                out.insert(rel_str, canonical_file);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct TempPluginTestDir(PathBuf);
+    impl TempPluginTestDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join("uoffice-plugin-mgr-tests")
+                .join(format!("{label}-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempPluginTestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn spawn_http_server(
+        routes: HashMap<String, (u16, &'static str, Vec<u8>)>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let routes = Arc::clone(&routes);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, reason, body) = routes
+                        .get(path)
+                        .cloned()
+                        .unwrap_or((404, "Not Found", b"not found".to_vec()));
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn dir_preview_and_remote_registry_download_sha_verification() {
+        let ws = TempPluginTestDir::new("marketplace");
+        let storage = Arc::new(Storage::new(ws.0.join("app-data")).unwrap());
+        let files = Arc::new(FileRegistry::new());
+        let mgr = PluginManager::new(storage, files);
+
+        // 1. Build a sample plugin directory and test install_dir_preview + confirm_install.
+        let src_dir = ws.0.join("sample-plugin");
+        fs::create_dir_all(src_dir.join("ui")).unwrap();
+        fs::create_dir_all(src_dir.join("skills").join("demo")).unwrap();
+        fs::write(
+            src_dir.join("manifest.json"),
+            r#"{
+                "schemaVersion": 1,
+                "id": "com.test.pomodoro",
+                "name": "测试番茄钟",
+                "version": "1.0.0",
+                "minHostVersion": "0.1.0",
+                "description": "测试本地目录打包与远程下载",
+                "platforms": ["windows", "macos", "android"],
+                "entry": { "module": "ui/index.js" },
+                "permissions": ["storage:self"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("ui").join("index.js"),
+            "export default { activate() {} };",
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("skills").join("demo").join("SKILL.md"),
+            "---\nname: 专注助手\ndescription: 统计专注记录\n---\n# Guide",
+        )
+        .unwrap();
+
+        let dir_preview = mgr.install_dir_preview(&src_dir).unwrap();
+        assert_eq!(dir_preview.manifest["id"], "com.test.pomodoro");
+        assert_eq!(dir_preview.skills.len(), 1);
+        assert_eq!(dir_preview.source_label.as_deref(), Some("local-dir"));
+
+        // Capture a real .uop zip buffer for HTTP download test before cancelling.
+        let uop_bytes = {
+            let map = mgr.staged.lock().unwrap();
+            fs::read(&map.get(&dir_preview.staging_id).unwrap().file_path).unwrap()
+        };
+        let uop_sha = compute_sha256_hex(&uop_bytes);
+        mgr.cancel_staging(&dir_preview.staging_id).unwrap();
+
+        // 2. Serve registry.json & .uop over mock HTTP and verify fetch + SHA check.
+        let registry_json = serde_json::json!({
+            "registryVersion": 1,
+            "registryName": "Test Registry",
+            "updatedAt": "2026-12-21T00:00:00Z",
+            "plugins": [{
+                "id": "com.test.pomodoro",
+                "name": "测试番茄钟",
+                "latestVersion": "1.0.0",
+                "sha256": uop_sha
+            }]
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut routes = HashMap::new();
+        routes.insert("/registry.json".to_string(), (200, "OK", registry_json));
+        routes.insert("/pomodoro.uop".to_string(), (200, "OK", uop_bytes));
+        let base = spawn_http_server(routes).await;
+
+        let reg = mgr
+            .fetch_registry(&format!("{base}/registry.json"))
+            .await
+            .unwrap();
+        assert!(!reg.from_cache);
+        assert_eq!(reg.plugins.len(), 1);
+
+        // Wrong SHA-256 must be rejected immediately.
+        let bad_sha = mgr
+            .download_and_preview(
+                &format!("{base}/pomodoro.uop"),
+                Some("0000000000000000000000000000000000000000000000000000000000000000"),
+                Some("official"),
+            )
+            .await;
+        assert!(bad_sha.is_err());
+
+        // Matching SHA-256 succeeds and confirms cleanly.
+        let dl_preview = mgr
+            .download_and_preview(
+                &format!("{base}/pomodoro.uop"),
+                Some(&uop_sha),
+                Some("official"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_preview.sha256, uop_sha);
+        let rec = mgr
+            .confirm_install(&dl_preview.staging_id, vec!["storage:self".into()])
+            .unwrap();
+        assert_eq!(rec.plugin_id, "com.test.pomodoro");
+        assert!(rec.enabled);
     }
 }

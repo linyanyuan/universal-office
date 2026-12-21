@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' blob: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 ws://localhost:1420; script-src 'self' 'unsafe-eval' uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420; style-src 'self' 'unsafe-inline' uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 https://fonts.googleapis.com; font-src 'self' data: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 https://fonts.gstatic.com; img-src 'self' data: blob: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420; connect-src 'self' blob: ipc: http://ipc.localhost https://ipc.localhost uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 ws://localhost:1420"
+      "csp": "default-src 'self' blob: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 ws://localhost:1420; script-src 'self' 'unsafe-eval' uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420; style-src 'self' 'unsafe-inline' uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 https://fonts.googleapis.com; font-src 'self' data: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 https://fonts.gstatic.com; img-src 'self' data: blob: https: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420; connect-src 'self' blob: ipc: http://ipc.localhost https://ipc.localhost uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 ws://localhost:1420"
     }
   },
   "bundle": {
@@ -35,6 +35,8 @@
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico",
       "icons/icon.png"
     ]

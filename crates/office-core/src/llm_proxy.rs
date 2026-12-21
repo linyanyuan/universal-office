@@ -1274,6 +1274,8 @@ pub fn resolve_endpoint_url(base_url: &str, endpoint_path: &str) -> AppResult<Ur
 }
 
 /// Builds a `reqwest::Client` with optional timeout and HTTP/HTTPS/SOCKS5 proxy validation.
+/// When no explicit `proxy_url` or env proxy is set on Windows, automatically respects
+/// the active Windows system proxy (while always bypassing localhost/loopback).
 pub fn build_http_client(
     timeout_secs: Option<u64>,
     proxy_url: Option<&str>,
@@ -1282,11 +1284,14 @@ pub fn build_http_client(
     let connect_secs = total_secs.min(20).max(5);
 
     let mut builder = reqwest::Client::builder()
+        .user_agent("UniversalOffice/1.0")
         .connect_timeout(Duration::from_secs(connect_secs))
         .timeout(Duration::from_secs(total_secs));
 
     if let Some(proxy) = build_validated_proxy(proxy_url)? {
         builder = builder.proxy(proxy);
+    } else if let Some(sys_proxy) = detect_system_proxy() {
+        builder = builder.proxy(sys_proxy);
     }
 
     builder.build().map_err(AppError::from)
@@ -1299,13 +1304,139 @@ fn build_streaming_http_client(
     // Only enforce connect_timeout for streaming requests so long-running generations
     // are not prematurely killed mid-stream.
     let connect_secs = timeout_secs.unwrap_or(20).clamp(5, 60);
-    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(connect_secs));
+    let mut builder = reqwest::Client::builder()
+        .user_agent("UniversalOffice/1.0")
+        .connect_timeout(Duration::from_secs(connect_secs));
 
     if let Some(proxy) = build_validated_proxy(proxy_url)? {
         builder = builder.proxy(proxy);
+    } else if let Some(sys_proxy) = detect_system_proxy() {
+        builder = builder.proxy(sys_proxy);
     }
 
     builder.build().map_err(AppError::from)
+}
+
+fn has_env_proxy() -> bool {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|k| {
+        std::env::var(k)
+            .ok()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn detect_system_proxy() -> Option<reqwest::Proxy> {
+    if has_env_proxy() {
+        return None;
+    }
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+    if enabled == 0 {
+        return None;
+    }
+    let raw_server: String = key.get_value("ProxyServer").ok()?;
+    let proxy_url = parse_windows_proxy_server(&raw_server)?;
+    let raw_override: String = key.get_value("ProxyOverride").unwrap_or_default();
+    let no_proxy_str = build_windows_no_proxy_list(&raw_override);
+
+    let mut proxy = reqwest::Proxy::all(&proxy_url).ok()?;
+    if let Some(no_proxy) = reqwest::NoProxy::from_string(&no_proxy_str) {
+        proxy = proxy.no_proxy(Some(no_proxy));
+    }
+    Some(proxy)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_system_proxy() -> Option<reqwest::Proxy> {
+    let _ = has_env_proxy();
+    None
+}
+
+pub(crate) fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        if trimmed.contains("://") {
+            return Some(trimmed.to_string());
+        }
+        return Some(format!("http://{trimmed}"));
+    }
+
+    let mut https_val: Option<String> = None;
+    let mut http_val: Option<String> = None;
+    let mut socks_val: Option<String> = None;
+    for part in trimmed.split(';') {
+        if let Some((proto, addr)) = part.split_once('=') {
+            let p = proto.trim().to_ascii_lowercase();
+            let a = addr.trim();
+            if a.is_empty() {
+                continue;
+            }
+            match p.as_str() {
+                "https" => {
+                    https_val = Some(if a.contains("://") {
+                        a.to_string()
+                    } else {
+                        format!("http://{a}")
+                    });
+                }
+                "http" => {
+                    http_val = Some(if a.contains("://") {
+                        a.to_string()
+                    } else {
+                        format!("http://{a}")
+                    });
+                }
+                "socks" | "socks5" => {
+                    socks_val = Some(if a.contains("://") {
+                        a.to_string()
+                    } else {
+                        format!("socks5://{a}")
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    https_val.or(http_val).or(socks_val)
+}
+
+pub(crate) fn build_windows_no_proxy_list(raw_override: &str) -> String {
+    let mut items: Vec<String> = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
+    for entry in raw_override.split([';', ',']) {
+        let e = entry.trim();
+        if e.is_empty() || e.eq_ignore_ascii_case("<local>") {
+            continue;
+        }
+        let cleaned = e.trim_start_matches('*');
+        if !cleaned.is_empty() && !items.iter().any(|x| x.eq_ignore_ascii_case(cleaned)) {
+            items.push(cleaned.to_string());
+        }
+    }
+    items.join(",")
 }
 
 fn build_validated_proxy(proxy_url: Option<&str>) -> AppResult<Option<reqwest::Proxy>> {

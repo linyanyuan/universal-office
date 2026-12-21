@@ -3,11 +3,12 @@ use std::path::PathBuf;
 
 use office_core::{
     AiMessageRecord, AiProviderConfig, AiProviderView, AiSessionRecord, AppError, AppResult,
-    AutostartState, DataDirChangeResult, FetchModelsRequest, FetchModelsResult, HttpProxyResponse,
-    LocalContextAttachment, LocalImageFile, OfficeCore, PluginInstallPreview, PluginRecord,
-    SearchDocInput, SearchHit, SkillIndexItem, SqlExecuteResult, StreamEvent, SyncConfigInput,
-    SyncConfigView, SyncRunResult, SyncStatusView, SyncTestResult, SystemFontInfo, SystemInfo,
-    TestConnectionRequest, TestConnectionResult,
+    AutostartState, DataDirChangeResult, FetchModelsRequest, FetchModelsResult, GithubTokenStatus,
+    HttpProxyResponse, LocalContextAttachment, LocalImageFile, OfficeCore, OpenedFileHandle,
+    PluginInstallPreview, PluginRecord, PreparedPublishPackage, PublishMetadataInput,
+    PublishSubmitResult, RegistryFetchResult, SearchDocInput, SearchHit, SkillIndexItem,
+    SqlExecuteResult, StreamEvent, SyncConfigInput, SyncConfigView, SyncRunResult, SyncStatusView,
+    SyncTestResult, SystemFontInfo, SystemInfo, TestConnectionRequest, TestConnectionResult,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
@@ -25,11 +26,63 @@ pub fn plugin_list(core: State<'_, OfficeCore>) -> AppResult<Vec<PluginRecord>> 
 }
 
 #[tauri::command]
+pub async fn plugin_pick_uop_file() -> AppResult<Option<String>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let picked = rfd::AsyncFileDialog::new()
+            .add_filter("Universal Office Plugin (.uop)", &["uop"])
+            .pick_file()
+            .await;
+        Ok(picked.map(|handle| handle.path().to_string_lossy().into_owned()))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
 pub fn plugin_install_local(
     core: State<'_, OfficeCore>,
     file_path: String,
 ) -> AppResult<PluginInstallPreview> {
     core.plugin_install_local(&PathBuf::from(file_path))
+}
+
+#[tauri::command]
+pub fn plugin_install_dir_preview(
+    core: State<'_, OfficeCore>,
+    dir_path: String,
+) -> AppResult<PluginInstallPreview> {
+    core.plugin_install_dir_preview(&PathBuf::from(dir_path))
+}
+
+#[tauri::command]
+pub async fn plugin_fetch_registry(
+    core: State<'_, OfficeCore>,
+    url: String,
+) -> AppResult<RegistryFetchResult> {
+    let core_owned = core.inner().clone();
+    core_owned.plugin_fetch_registry(&url).await
+}
+
+#[tauri::command]
+pub async fn plugin_download_and_preview(
+    core: State<'_, OfficeCore>,
+    url: String,
+    expected_sha256: Option<String>,
+    source_label: Option<String>,
+) -> AppResult<PluginInstallPreview> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_download_and_preview(&url, expected_sha256.as_deref(), source_label.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub fn plugin_cancel_staging(core: State<'_, OfficeCore>, staging_id: String) -> AppResult<()> {
+    core.plugin_cancel_staging(&staging_id)
 }
 
 #[tauri::command]
@@ -76,6 +129,100 @@ pub fn plugin_read_skill(
     skill_path: String,
 ) -> AppResult<String> {
     core.plugin_read_skill(&plugin_id, &skill_path)
+}
+
+#[tauri::command]
+pub async fn plugin_pick_dir() -> AppResult<Option<String>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+        Ok(picked.map(|handle| handle.path().to_string_lossy().into_owned()))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub fn plugin_publish_prepare(
+    core: State<'_, OfficeCore>,
+    source_path: String,
+    is_dir: bool,
+) -> AppResult<PreparedPublishPackage> {
+    core.plugin_publish_prepare(&PathBuf::from(source_path), is_dir)
+}
+
+#[tauri::command]
+pub async fn plugin_publish_export_uop(
+    core: State<'_, OfficeCore>,
+    staging_id: String,
+) -> AppResult<Option<String>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let default_name = core.plugin_publish_staged_file_name(&staging_id)?;
+        let picked = rfd::AsyncFileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("Universal Office Plugin (.uop)", &["uop"])
+            .save_file()
+            .await;
+        let Some(handle) = picked else {
+            return Ok(None);
+        };
+        let saved = core.plugin_publish_export_uop(&staging_id, handle.path())?;
+        Ok(Some(saved))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (core, staging_id);
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn plugin_publish_github_token_status(
+    core: State<'_, OfficeCore>,
+    verify: Option<bool>,
+) -> AppResult<GithubTokenStatus> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_publish_github_token_status(verify.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn plugin_publish_set_github_token(
+    core: State<'_, OfficeCore>,
+    token: String,
+) -> AppResult<GithubTokenStatus> {
+    let core_owned = core.inner().clone();
+    core_owned.plugin_publish_set_github_token(&token).await
+}
+
+#[tauri::command]
+pub async fn plugin_publish_via_gateway(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+    meta: PublishMetadataInput,
+) -> AppResult<PublishSubmitResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_publish_via_gateway(&gateway_url, &meta)
+        .await
+}
+
+#[tauri::command]
+pub async fn plugin_publish_via_github(
+    core: State<'_, OfficeCore>,
+    meta: PublishMetadataInput,
+    target_repo: Option<String>,
+) -> AppResult<PublishSubmitResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_publish_via_github(&meta, target_repo.as_deref())
+        .await
 }
 
 // -----------------------------------------------------------------------------
@@ -277,6 +424,54 @@ pub fn ai_abort_request(core: State<'_, OfficeCore>, request_id: String) -> AppR
 // -----------------------------------------------------------------------------
 // Files, Network Proxy & System Info Commands
 // -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn file_pick_and_register(
+    core: State<'_, OfficeCore>,
+    plugin_id: String,
+    extensions: Vec<String>,
+    multiple: bool,
+) -> AppResult<Vec<OpenedFileHandle>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let mut dialog = rfd::AsyncFileDialog::new();
+        let clean_exts: Vec<String> = extensions
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.').to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !clean_exts.is_empty() {
+            let refs: Vec<&str> = clean_exts.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter("Supported Files", &refs);
+        }
+        let paths: Vec<PathBuf> = if multiple {
+            dialog
+                .pick_files()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| h.path().to_path_buf())
+                .collect()
+        } else {
+            dialog
+                .pick_file()
+                .await
+                .map(|h| vec![h.path().to_path_buf()])
+                .unwrap_or_default()
+        };
+        let mut handles = Vec::with_capacity(paths.len());
+        for path in paths {
+            handles.push(core.file_register(&plugin_id, path)?);
+        }
+        Ok(handles)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (&core, plugin_id, extensions, multiple);
+        Ok(Vec::new())
+    }
+}
 
 #[tauri::command]
 pub fn file_read_binary(

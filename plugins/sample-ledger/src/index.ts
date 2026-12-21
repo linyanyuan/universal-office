@@ -26,7 +26,7 @@ export const SAMPLE_LEDGER_MANIFEST: PluginManifest = {
   version: "2.0.0",
   minHostVersion: "0.1.0",
   description:
-    "本地加密多账本记账，每个账本按需插拔预算/报销/统计模块与专属分类，支持一句话快记、票据识别及 Pi Agent 跨插件报销联动。",
+    "本地加密多账本记账，每个账本按需插拔预算/报销/统计模块与专属分类，支持一句话快记、票据识别及 AI 助手跨插件报销联动。",
   category: "财务效率",
   sizeLabel: "2.1 MB",
   author: {
@@ -420,7 +420,7 @@ export const sampleLedgerPlugin = definePlugin({
               category: item.category ? String(item.category) : undefined,
               type,
               date: item.date ? String(item.date) : undefined,
-              source: item.source ? String(item.source) : "Pi Agent 同步",
+              source: item.source ? String(item.source) : "AI 助手同步",
               reimburseStatus: item.reimburseStatus ?? defaultReimb,
               memo: item.memo ? String(item.memo) : undefined,
               noteRef,

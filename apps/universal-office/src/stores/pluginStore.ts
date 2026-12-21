@@ -1,8 +1,80 @@
-import React from "react";
 import { create } from "zustand";
-import type { Platform, PluginManifest, PluginModule, PluginViewProps } from "@uoffice/plugin-sdk";
+import type { Platform, PluginManifest, PluginModule } from "@uoffice/plugin-sdk";
 import { BUNDLED_PLUGIN_CATALOG, pluginRuntime } from "@/runtime/pluginRuntime";
-import { tauriBridge } from "@/services/tauriBridge";
+import {
+  isTauriRuntime,
+  tauriBridge,
+  type PluginInstallPreview,
+  type RemoteRegistryAuthor,
+  type RemoteRegistryPlugin,
+} from "@/services/tauriBridge";
+
+export interface RegistrySource {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  official?: boolean;
+}
+
+export type PluginTrustTier = "official" | "community" | "local" | "dev";
+
+export interface CatalogPluginItem {
+  id: string;
+  name: string;
+  nameEn?: string;
+  version: string;
+  latestVersion?: string;
+  hasUpdate?: boolean;
+  tagline?: string;
+  description: string;
+  category: string;
+  tags?: string[];
+  sizeLabel: string;
+  sizeBytes?: number;
+  platforms: Platform[];
+  permissions: string[];
+  icon: string;
+  iconUrl?: string;
+  screenshots?: string[];
+  author?: RemoteRegistryAuthor;
+  trustTier: PluginTrustTier;
+  builtin: boolean;
+  installed: boolean;
+  enabled: boolean;
+  hasAiSkill: boolean;
+  hasAiTools: boolean;
+  aiToolsCount: number;
+  aiSkillsCount: number;
+  changelog?: string;
+  releasedAt?: string;
+  minHostVersion?: string;
+  downloadUrl?: string;
+  sha256?: string;
+  repoUrl?: string;
+  issuesUrl?: string;
+  license?: string;
+  sourceId?: string;
+  sourceName?: string;
+  devUrl?: string;
+  loadError?: string;
+  manifest?: PluginManifest;
+}
+
+const HOST_PLUGIN_ID = "com.uoffice.host";
+const SOURCES_KV_KEY = "marketplace.sources.v1";
+const DEV_URLS_KV_KEY = "marketplace.dev_urls.v1";
+
+export const OFFICIAL_REGISTRY_REPO_URL =
+  "https://github.com/linyanyuan/universal-office-registry";
+
+export const OFFICIAL_REGISTRY_SOURCE: RegistrySource = {
+  id: "official-github",
+  name: "Universal Office 官方市场",
+  url: "https://market.moyanlin.cn/mirror/dist/registry.json",
+  enabled: true,
+  official: true,
+};
 
 function persistPluginMeta(
   pluginId: string,
@@ -29,257 +101,44 @@ function persistPluginMeta(
   }
 }
 
-export interface CatalogPluginItem {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  category: "文档办公" | "财务效率" | "思维工具" | "其他";
-  sizeLabel: string;
-  platforms: Platform[];
-  permissions: string[];
-  icon: string;
-  builtin: boolean;
-  installed: boolean;
-  enabled: boolean;
-  hasAiSkill: boolean;
-  aiToolsCount: number;
-  aiSkillsCount: number;
-  isCatalogOnly?: boolean;
-  devUrl?: string;
-  manifest?: PluginManifest;
+export function extractErrorMessage(err: unknown, fallback = "未知错误"): string {
+  if (!err) return fallback;
+  if (typeof err === "string") return err.trim() || fallback;
+  if (err instanceof Error) return err.message || String(err);
+  if (typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.detail === "string" && obj.detail.trim()) return obj.detail.trim();
+    if (typeof obj.message === "string" && obj.message.trim()) return obj.message.trim();
+    if (typeof obj.error === "string" && obj.error.trim()) return obj.error.trim();
+  }
+  return String(err);
 }
 
-const CATALOG_STUB_MANIFESTS: Record<
-  string,
-  { manifest: PluginManifest; skillMd?: string }
-> = {
-  "com.uoffice.kanban": {
-    manifest: {
-      schemaVersion: 1,
-      id: "com.uoffice.kanban",
-      name: "轻量任务看板",
-      version: "1.2.0",
-      minHostVersion: "0.1.0",
-      description: "基于本地 SQLite 的多列看板与冲刺燃尽视图，支持与笔记待办双向同步。",
-      category: "思维工具",
-      sizeLabel: "2.3 MB",
-      platforms: ["windows", "macos"],
-      entry: { module: "ui/index.js" },
-      contributes: {
-        views: [{ id: "kanban", title: "轻量任务看板", icon: "kanban", location: "sidebar" }],
-        skills: [
-          {
-            id: "kanban-sprint",
-            path: "skills/kanban-sprint/SKILL.md",
-            name: "看板任务规划",
-            description: "将会议纪要中的行动项拆解并同步至任务看板。",
-          },
-        ],
-      },
-      permissions: ["storage:self", "ai:register-tools", "notes:read-todos"],
-    },
-    skillMd: `---\nname: 看板任务规划\ndescription: 将会议纪要中的行动项拆解并同步至任务看板\n---\n\n# 看板任务规划技能\n\n从当前笔记提取待办事项并按「待处理 / 进行中 / 已完成」分组。`,
-  },
-  "com.uoffice.mindmap": {
-    manifest: {
-      schemaVersion: 1,
-      id: "com.uoffice.mindmap",
-      name: "结构化思维导图",
-      version: "0.9.8",
-      minHostVersion: "0.1.0",
-      description: "纯本地 Canvas 矢量脑图工具，支持一键将 Markdown 大纲转为层级导图。",
-      category: "思维工具",
-      sizeLabel: "3.1 MB",
-      platforms: ["windows", "macos", "android"],
-      entry: { module: "ui/index.js" },
-      contributes: {
-        views: [{ id: "mindmap", title: "思维导图", icon: "git-branch", location: "sidebar" }],
-      },
-      permissions: ["storage:self", "files:.png,.svg"],
-    },
-  },
-  "com.uoffice.ocr": {
-    manifest: {
-      schemaVersion: 1,
-      id: "com.uoffice.ocr",
-      name: "离线发票识别",
-      version: "1.1.4",
-      minHostVersion: "0.1.0",
-      description: "调用本地轻量视觉模型解析 PDF 与图片发票抬头、税号与金额。",
-      category: "财务效率",
-      sizeLabel: "18.4 MB",
-      platforms: ["windows", "macos"],
-      entry: { module: "ui/index.js" },
-      contributes: {
-        views: [{ id: "ocr", title: "离线发票识别", icon: "scan-text", location: "sidebar" }],
-        skills: [
-          {
-            id: "invoice-ocr",
-            path: "skills/invoice-ocr/SKILL.md",
-            name: "发票结构化提取",
-            description: "解析 PDF / 图片发票并输出记账本标准字段。",
-          },
-        ],
-      },
-      permissions: ["storage:self", "files:.pdf,.png", "ai:register-tools"],
-    },
-    skillMd: `---\nname: 发票结构化提取\ndescription: 解析 PDF 与图片发票抬头、税号与金额并推送至记账本\n---\n\n# 发票识别技能\n\n支持增值税电子普通发票与铁路电子客票的本地结构化识别。`,
-  },
-};
-
-function createCatalogStubModule(manifest: PluginManifest): PluginModule {
-  const viewId = manifest.contributes?.views?.[0]?.id ?? "main";
-
-  const StubView: React.FC<PluginViewProps> = ({ ctx }) => {
-    const [note, setNote] = React.useState("");
-    const [savedItems, setSavedItems] = React.useState<string[]>([]);
-
-    React.useEffect(() => {
-      let mounted = true;
-      ctx.storage.kv.get<string[]>("items").then((data) => {
-        if (mounted && Array.isArray(data)) setSavedItems(data);
-      });
-      return () => {
-        mounted = false;
-      };
-    }, [ctx]);
-
-    const handleAdd = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!note.trim()) return;
-      const next = [note.trim(), ...savedItems];
-      setSavedItems(next);
-      setNote("");
-      await ctx.storage.kv.set("items", next);
-      ctx.ui.toast(`已保存至 ${manifest.name}`);
-    };
-
-    return React.createElement(
-      "div",
-      {
-        className:
-          "flex-1 min-w-0 h-full overflow-y-auto p-6 bg-light-background dark:bg-dark-background",
-      },
-      React.createElement(
-        "div",
-        { className: "max-w-3xl mx-auto flex flex-col gap-4" },
-        React.createElement(
-          "div",
-          {
-            className:
-              "p-5 rounded bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between",
-          },
-          React.createElement(
-            "div",
-            null,
-            React.createElement(
-              "h1",
-              { className: "font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface" },
-              manifest.name
-            ),
-            React.createElement(
-              "p",
-              { className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1" },
-              manifest.description
-            )
-          ),
-          React.createElement(
-            "span",
-            {
-              className:
-                "font-mono text-[11px] px-2 py-1 rounded-xs bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant",
-            },
-            `v${manifest.version}`
-          )
-        ),
-        React.createElement(
-          "form",
-          { onSubmit: handleAdd, className: "flex gap-2" },
-          React.createElement("input", {
-            type: "text",
-            value: note,
-            onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value),
-            placeholder: `在 ${manifest.name} 中新增一条本地记录...`,
-            className:
-              "flex-1 h-9 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-body-sm focus:outline-none focus:border-office-blue",
-          }),
-          React.createElement(
-            "button",
-            {
-              type: "submit",
-              className:
-                "h-9 px-4 rounded-sm bg-office-blue text-white text-label-sm font-medium hover:opacity-90",
-            },
-            "添加记录"
-          )
-        ),
-        React.createElement(
-          "div",
-          {
-            className:
-              "p-4 rounded bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
-          },
-          savedItems.length === 0
-            ? React.createElement(
-                "p",
-                { className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" },
-                "插件已通过微内核激活，所有数据均隔离存储于当前插件私有 KV 空间。"
-              )
-            : savedItems.map((item, idx) =>
-                React.createElement(
-                  "div",
-                  {
-                    key: `${idx}-${item}`,
-                    className:
-                      "px-3 py-2 rounded-xs bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-body-sm",
-                  },
-                  item
-                )
-              )
-        )
-      )
-    );
-  };
-
-  return {
-    manifest,
-    activate(ctx) {
-      if (manifest.permissions.includes("ai:register-tools")) {
-        ctx.ai.registerTool({
-          name: "list_items",
-          description: `列出「${manifest.name}」插件中的本地记录`,
-          parameters: { type: "object", properties: {} },
-          riskLevel: "read",
-          async execute() {
-            const items = (await ctx.storage.kv.get<string[]>("items")) ?? [];
-            return { pluginId: manifest.id, count: items.length, items };
-          },
-        });
-      }
-    },
-    views: {
-      [viewId]: StubView,
-    },
-  };
+export function formatBytesCompact(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-interface PluginStoreState {
-  plugins: CatalogPluginItem[];
-  railOrder: string[];
-  enabledCount: number;
-  skillsCount: number;
-  toolsCount: number;
-
-  syncFromRuntime: () => void;
-  togglePluginEnabled: (pluginId: string) => Promise<boolean>;
-  installCatalogPlugin: (pluginId: string) => Promise<void>;
-  registerImportedPlugin: (manifest: PluginManifest) => Promise<void>;
-  loadDevPluginFromUrl: (baseOrModuleUrl: string) => Promise<PluginManifest>;
-  reloadPlugin: (pluginId: string) => Promise<void>;
-  uninstallPlugin: (pluginId: string, purgeData?: boolean) => Promise<void>;
-  reorderRail: (fromIndex: number, toIndex: number) => Promise<void>;
-  getRailPlugins: () => CatalogPluginItem[];
+export function compareSemver(a: string, b: string): number {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split("-")[0]
+      .split(".")
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = clean(a);
+  const pb = clean(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
 }
 
 const DEFAULT_RAIL_ORDER = [
@@ -304,6 +163,41 @@ function loadSavedRailOrder(): string[] {
   return [...DEFAULT_RAIL_ORDER];
 }
 
+interface PluginStoreState {
+  plugins: CatalogPluginItem[];
+  railOrder: string[];
+  enabledCount: number;
+  skillsCount: number;
+  toolsCount: number;
+
+  sources: RegistrySource[];
+  remotePlugins: RemoteRegistryPlugin[];
+  marketplaceInitialized: boolean;
+  registryLoading: boolean;
+  registryLastSyncAt: number | null;
+  registryFromCache: boolean;
+  registryErrors: Record<string, string>;
+  devHistoryUrls: string[];
+
+  syncFromRuntime: () => void;
+  initMarketplace: () => Promise<void>;
+  refreshMarketplace: (forceFresh?: boolean) => Promise<void>;
+  addRegistrySource: (name: string, url: string) => Promise<void>;
+  removeRegistrySource: (sourceId: string) => Promise<void>;
+  toggleRegistrySource: (sourceId: string) => Promise<void>;
+  prepareRemoteInstall: (plugin: CatalogPluginItem) => Promise<PluginInstallPreview>;
+
+  togglePluginEnabled: (pluginId: string) => Promise<boolean>;
+  installCatalogPlugin: (pluginId: string) => Promise<void>;
+  registerImportedPlugin: (manifest: PluginManifest) => Promise<void>;
+  loadDevPluginFromUrl: (baseOrModuleUrl: string) => Promise<PluginManifest>;
+  removeDevHistoryUrl: (url: string) => Promise<void>;
+  reloadPlugin: (pluginId: string) => Promise<void>;
+  uninstallPlugin: (pluginId: string, purgeData?: boolean) => Promise<void>;
+  reorderRail: (fromIndex: number, toIndex: number) => Promise<void>;
+  getRailPlugins: () => CatalogPluginItem[];
+}
+
 export const usePluginStore = create<PluginStoreState>((set, get) => ({
   plugins: [],
   railOrder: loadSavedRailOrder(),
@@ -311,87 +205,184 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   skillsCount: 0,
   toolsCount: 0,
 
+  sources: [OFFICIAL_REGISTRY_SOURCE],
+  remotePlugins: [],
+  marketplaceInitialized: false,
+  registryLoading: false,
+  registryLastSyncAt: null,
+  registryFromCache: false,
+  registryErrors: {},
+  devHistoryUrls: [],
+
   syncFromRuntime() {
     const runtimeEntries = pluginRuntime.getPlugins();
     const allTools = pluginRuntime.getTools();
     const allSkills = pluginRuntime.getSkills();
+    const loadErrors = pluginRuntime.getPluginLoadErrors();
+    const remoteList = get().remotePlugins;
+    const remoteById = new Map<string, RemoteRegistryPlugin>();
+    for (const rp of remoteList) {
+      if (rp && typeof rp.id === "string" && !remoteById.has(rp.id)) {
+        remoteById.set(rp.id, rp);
+      }
+    }
 
     const map = new Map<string, CatalogPluginItem>();
 
-    // 1. Add active/registered runtime plugins
+    // 1. Active / installed runtime plugins
     for (const entry of runtimeEntries) {
       const m = entry.manifest;
       const pTools = allTools.filter((t) => t.pluginId === m.id);
       const pSkills = allSkills.filter((s) => s.pluginId === m.id);
       const declaredSkills = m.contributes?.skills?.length ?? 0;
+      const remote = remoteById.get(m.id);
+      const isBundled = m.id in BUNDLED_PLUGIN_CATALOG;
+      const latestVersion = remote?.latestVersion;
+      const hasUpdate = Boolean(
+        !isBundled && !entry.devUrl && latestVersion && compareSemver(latestVersion, m.version) > 0
+      );
+
+      const trustTier: PluginTrustTier = entry.devUrl
+        ? "dev"
+        : isBundled || entry.builtin || remote?.trustTier === "official"
+        ? "official"
+        : remote?.trustTier === "community"
+        ? "community"
+        : "local";
 
       map.set(m.id, {
         id: m.id,
         name: m.name,
+        nameEn: remote?.nameEn,
         version: m.version,
-        description: m.description,
-        category: m.category ?? "文档办公",
-        sizeLabel: m.sizeLabel ?? (entry.builtin ? "内置" : "1.8 MB"),
-        platforms: m.platforms ?? ["windows", "macos"],
+        latestVersion,
+        hasUpdate,
+        tagline: remote?.tagline,
+        description: m.description || remote?.description || "",
+        category: m.category ?? remote?.category ?? "文档办公",
+        tags: remote?.tags,
+        sizeLabel:
+          m.sizeLabel ??
+          remote?.sizeLabel ??
+          (formatBytesCompact(remote?.sizeBytes) || (isBundled ? "内置" : "本地安装")),
+        sizeBytes: remote?.sizeBytes,
+        platforms: m.platforms ?? remote?.platforms ?? ["windows", "macos"],
         permissions: m.permissions ?? [],
-        icon: m.contributes?.views?.[0]?.icon ?? "puzzle",
+        icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? remote?.icon ?? "puzzle",
+        iconUrl: remote?.iconUrl,
+        screenshots: remote?.screenshots,
+        author:
+          remote?.author ??
+          (m.author
+            ? { name: m.author.name, url: m.author.url }
+            : isBundled
+            ? { name: "Universal Office", verified: true }
+            : undefined),
+        trustTier,
         builtin: entry.builtin,
         installed: true,
         enabled: entry.enabled,
         hasAiSkill: pSkills.length > 0 || declaredSkills > 0 || Boolean(entry.bundledSkillMd),
+        hasAiTools: pTools.length > 0 || m.permissions.includes("ai:register-tools"),
         aiToolsCount: pTools.length,
         aiSkillsCount: Math.max(pSkills.length, declaredSkills),
+        changelog: remote?.changelog,
+        releasedAt: remote?.releasedAt,
+        minHostVersion: m.minHostVersion ?? remote?.minHostVersion,
+        downloadUrl: remote?.downloadUrl,
+        sha256: remote?.sha256,
+        repoUrl: remote?.repoUrl,
+        issuesUrl: remote?.issuesUrl,
+        license: remote?.license,
+        sourceId: remote?.sourceId,
+        sourceName: remote?.sourceName,
         devUrl: entry.devUrl,
+        loadError: loadErrors[m.id],
         manifest: m,
       });
     }
 
-    // 2. Append uninstalled official bundled plugins so users can re-install them anytime
+    // 2. Uninstalled official bundled plugins (can always be reinstalled)
     for (const [id, desc] of Object.entries(BUNDLED_PLUGIN_CATALOG)) {
       if (map.has(id)) continue;
       const m = desc.manifest;
+      const remote = remoteById.get(id);
       map.set(id, {
         id: m.id,
         name: m.name,
+        nameEn: remote?.nameEn,
         version: m.version,
+        tagline: remote?.tagline,
         description: m.description,
         category: m.category ?? "文档办公",
-        sizeLabel: m.sizeLabel ?? (desc.builtin ? "内置官方" : "1.8 MB"),
+        tags: remote?.tags,
+        sizeLabel: m.sizeLabel ?? (desc.builtin ? "内置官方" : "官方预装"),
         platforms: m.platforms ?? ["windows", "macos"],
         permissions: m.permissions ?? [],
-        icon: m.contributes?.views?.[0]?.icon ?? "puzzle",
+        icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? "puzzle",
+        iconUrl: remote?.iconUrl,
+        screenshots: remote?.screenshots,
+        author: { name: "Universal Office", verified: true },
+        trustTier: "official",
         builtin: desc.builtin,
         installed: false,
         enabled: false,
         hasAiSkill: Boolean(m.contributes?.skills?.length || desc.bundledSkillMd),
+        hasAiTools: m.permissions.includes("ai:register-tools"),
         aiToolsCount: m.permissions.includes("ai:register-tools") ? 2 : 0,
         aiSkillsCount: m.contributes?.skills?.length ?? (desc.bundledSkillMd ? 1 : 0),
+        minHostVersion: m.minHostVersion,
+        repoUrl: remote?.repoUrl,
+        license: remote?.license ?? "MIT",
         manifest: m,
       });
     }
 
-    // 3. Append marketplace catalog plugins not yet installed
-    for (const [id, stub] of Object.entries(CATALOG_STUB_MANIFESTS)) {
-      if (map.has(id)) continue;
-      const m = stub.manifest;
-      map.set(id, {
-        id: m.id,
-        name: m.name,
-        version: m.version,
-        description: m.description,
-        category: m.category ?? "其他",
-        sizeLabel: m.sizeLabel ?? "2.0 MB",
-        platforms: m.platforms,
-        permissions: m.permissions,
-        icon: m.contributes?.views?.[0]?.icon ?? "puzzle",
+    // 3. Real remote marketplace plugins from enabled registry sources
+    for (const rp of remoteList) {
+      if (!rp?.id || map.has(rp.id)) continue;
+      const perms = Array.isArray(rp.permissions) ? rp.permissions : [];
+      map.set(rp.id, {
+        id: rp.id,
+        name: rp.name || rp.id,
+        nameEn: rp.nameEn,
+        version: rp.latestVersion || "0.1.0",
+        latestVersion: rp.latestVersion,
+        hasUpdate: false,
+        tagline: rp.tagline,
+        description: rp.description || rp.tagline || "",
+        category: rp.category ?? "其他",
+        tags: rp.tags,
+        sizeLabel:
+          rp.sizeLabel ?? (formatBytesCompact(rp.sizeBytes) || "在线安装包"),
+        sizeBytes: rp.sizeBytes,
+        platforms:
+          Array.isArray(rp.platforms) && rp.platforms.length > 0
+            ? rp.platforms
+            : ["windows", "macos", "android"],
+        permissions: perms,
+        icon: rp.icon ?? "puzzle",
+        iconUrl: rp.iconUrl,
+        screenshots: rp.screenshots,
+        author: rp.author,
+        trustTier: rp.trustTier === "official" ? "official" : "community",
         builtin: false,
         installed: false,
         enabled: false,
-        hasAiSkill: Boolean(m.contributes?.skills?.length),
-        aiToolsCount: m.permissions.includes("ai:register-tools") ? 1 : 0,
-        aiSkillsCount: m.contributes?.skills?.length ?? 0,
-        isCatalogOnly: true,
-        manifest: m,
+        hasAiSkill: Boolean(rp.hasAiSkills),
+        hasAiTools: Boolean(rp.hasAiTools || perms.includes("ai:register-tools")),
+        aiToolsCount: rp.hasAiTools ? 1 : 0,
+        aiSkillsCount: rp.hasAiSkills ? 1 : 0,
+        changelog: rp.changelog,
+        releasedAt: rp.releasedAt,
+        minHostVersion: rp.minHostVersion ?? "0.1.0",
+        downloadUrl: rp.downloadUrl,
+        sha256: rp.sha256,
+        repoUrl: rp.repoUrl,
+        issuesUrl: rp.issuesUrl,
+        license: rp.license,
+        sourceId: rp.sourceId,
+        sourceName: rp.sourceName,
       });
     }
 
@@ -412,6 +403,161 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     });
   },
 
+  async initMarketplace() {
+    if (get().marketplaceInitialized) return;
+    set({ marketplaceInitialized: true });
+    try {
+      const [savedSources, savedDevUrls] = await Promise.all([
+        tauriBridge.storageKvGet<RegistrySource[]>(HOST_PLUGIN_ID, SOURCES_KV_KEY),
+        tauriBridge.storageKvGet<string[]>(HOST_PLUGIN_ID, DEV_URLS_KV_KEY),
+      ]);
+      const normalizedSources: RegistrySource[] =
+        Array.isArray(savedSources) && savedSources.length > 0
+          ? savedSources.map((s) =>
+              s.id === OFFICIAL_REGISTRY_SOURCE.id
+                ? { ...OFFICIAL_REGISTRY_SOURCE, enabled: s.enabled }
+                : s
+            )
+          : [OFFICIAL_REGISTRY_SOURCE];
+      if (!normalizedSources.some((s) => s.id === OFFICIAL_REGISTRY_SOURCE.id)) {
+        normalizedSources.unshift(OFFICIAL_REGISTRY_SOURCE);
+      }
+      set({
+        sources: normalizedSources,
+        devHistoryUrls: Array.isArray(savedDevUrls) ? savedDevUrls.slice(0, 8) : [],
+      });
+    } catch {
+      // Keep default official source
+    }
+    await get().refreshMarketplace();
+  },
+
+  async refreshMarketplace(forceFresh = false) {
+    const enabledSources = get().sources.filter((s) => s.enabled);
+    if (enabledSources.length === 0) {
+      set({
+        remotePlugins: [],
+        registryLoading: false,
+        registryErrors: {},
+        registryFromCache: false,
+      });
+      get().syncFromRuntime();
+      return;
+    }
+
+    set({ registryLoading: true });
+    const errors: Record<string, string> = {};
+    const merged: RemoteRegistryPlugin[] = [];
+    const seen = new Set<string>();
+    let anyCache = false;
+    let latestFetchedAt: number | null = get().registryLastSyncAt;
+
+    await Promise.all(
+      enabledSources.map(async (source) => {
+        try {
+          let fetchUrl = source.url;
+          if (forceFresh) {
+            const sep = fetchUrl.includes("?") ? "&" : "?";
+            fetchUrl = `${fetchUrl}${sep}fresh=1&_t=${Date.now()}`;
+          }
+          const res = await tauriBridge.pluginFetchRegistry(fetchUrl);
+          if (res.fromCache) anyCache = true;
+          if (res.error) errors[source.id] = res.error;
+          if (res.fetchedAt && (!latestFetchedAt || res.fetchedAt > latestFetchedAt)) {
+            latestFetchedAt = res.fetchedAt;
+          }
+          for (const raw of res.plugins ?? []) {
+            if (!raw || typeof raw.id !== "string" || seen.has(raw.id)) continue;
+            seen.add(raw.id);
+            merged.push({
+              ...raw,
+              trustTier:
+                source.official && raw.trustTier === "official"
+                  ? "official"
+                  : source.official
+                  ? raw.trustTier ?? "community"
+                  : "local",
+              sourceId: source.id,
+              sourceName: res.registryName || source.name,
+            });
+          }
+        } catch (err) {
+          errors[source.id] = extractErrorMessage(err, "无法连接插件市场源");
+        }
+      })
+    );
+
+    set({
+      remotePlugins: merged,
+      registryLoading: false,
+      registryLastSyncAt: latestFetchedAt ?? Date.now(),
+      registryFromCache: anyCache,
+      registryErrors: errors,
+    });
+    get().syncFromRuntime();
+  },
+
+  async addRegistrySource(name, url) {
+    const trimmedUrl = url.trim();
+    const trimmedName = name.trim() || new URL(trimmedUrl).host;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmedUrl);
+    } catch {
+      throw new Error("请输入有效的 http:// 或 https:// 市场源地址");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("市场源仅支持 http:// 或 https:// 协议");
+    }
+
+    const current = get().sources;
+    if (current.some((s) => s.url === trimmedUrl)) {
+      throw new Error("该市场源地址已存在");
+    }
+    const next: RegistrySource[] = [
+      ...current,
+      {
+        id: `custom-${Date.now()}`,
+        name: trimmedName,
+        url: trimmedUrl,
+        enabled: true,
+        official: false,
+      },
+    ];
+    set({ sources: next });
+    await tauriBridge.storageKvSet(HOST_PLUGIN_ID, SOURCES_KV_KEY, next);
+    await get().refreshMarketplace();
+  },
+
+  async removeRegistrySource(sourceId) {
+    const target = get().sources.find((s) => s.id === sourceId);
+    if (!target || target.official) return;
+    const next = get().sources.filter((s) => s.id !== sourceId);
+    set({ sources: next });
+    await tauriBridge.storageKvSet(HOST_PLUGIN_ID, SOURCES_KV_KEY, next);
+    await get().refreshMarketplace();
+  },
+
+  async toggleRegistrySource(sourceId) {
+    const next = get().sources.map((s) =>
+      s.id === sourceId ? { ...s, enabled: !s.enabled } : s
+    );
+    set({ sources: next });
+    await tauriBridge.storageKvSet(HOST_PLUGIN_ID, SOURCES_KV_KEY, next);
+    await get().refreshMarketplace();
+  },
+
+  async prepareRemoteInstall(plugin) {
+    if (!plugin.downloadUrl) {
+      throw new Error("该插件未提供有效的 .uop 下载链接");
+    }
+    return tauriBridge.pluginDownloadAndPreview(
+      plugin.downloadUrl,
+      plugin.sha256 ?? null,
+      plugin.sourceName ?? plugin.sourceId ?? "marketplace"
+    );
+  },
+
   async togglePluginEnabled(pluginId) {
     const target = get().plugins.find((p) => p.id === pluginId);
     if (!target) return true;
@@ -427,7 +573,11 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     } else {
       await pluginRuntime.deactivatePlugin(pluginId);
     }
-    await tauriBridge.pluginSetEnabled(pluginId, nextEnabled);
+    try {
+      await tauriBridge.pluginSetEnabled(pluginId, nextEnabled);
+    } catch {
+      // Bundled workspace plugins may not exist in SQLite installed_plugins yet
+    }
     persistPluginMeta(pluginId, { installed: true, enabled: nextEnabled });
     get().syncFromRuntime();
     return nextEnabled;
@@ -435,43 +585,39 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
 
   async installCatalogPlugin(pluginId) {
     const bundled = BUNDLED_PLUGIN_CATALOG[pluginId];
-    if (bundled) {
-      pluginRuntime.registerPlugin({
-        manifest: bundled.manifest,
-        module: bundled.module,
-        builtin: bundled.builtin,
-        enabled: true,
-        bundledSkillMd: bundled.bundledSkillMd,
-      });
-      await pluginRuntime.activatePlugin(pluginId);
-      await tauriBridge.pluginSetEnabled(pluginId, true);
-      persistPluginMeta(pluginId, { installed: true, enabled: true });
-      get().syncFromRuntime();
-      return;
+    if (!bundled) {
+      throw new Error("非内置插件请通过在线下载校验或本地 .uop 导入安装");
     }
-
-    const stub = CATALOG_STUB_MANIFESTS[pluginId];
-    if (!stub) return;
-    const mod = createCatalogStubModule(stub.manifest);
     pluginRuntime.registerPlugin({
-      manifest: stub.manifest,
-      module: mod,
-      builtin: false,
+      manifest: bundled.manifest,
+      module: bundled.module,
+      builtin: bundled.builtin,
       enabled: true,
-      bundledSkillMd: stub.skillMd,
+      bundledSkillMd: bundled.bundledSkillMd,
     });
     await pluginRuntime.activatePlugin(pluginId);
-    await tauriBridge.pluginSetEnabled(pluginId, true);
+    try {
+      await tauriBridge.pluginSetEnabled(pluginId, true);
+    } catch {
+      // Bundled plugin uses local metadata mirror
+    }
     persistPluginMeta(pluginId, { installed: true, enabled: true });
     get().syncFromRuntime();
   },
 
   async registerImportedPlugin(manifest) {
     let mod: PluginModule;
-    try {
-      mod = await pluginRuntime.loadExternalPluginModule(manifest);
-    } catch {
-      mod = createCatalogStubModule(manifest);
+    if (isTauriRuntime()) {
+      // Never swallow real load errors into a fake stub module
+      mod = await pluginRuntime.loadExternalPluginModule(manifest, true);
+    } else if (manifest.id in BUNDLED_PLUGIN_CATALOG) {
+      mod = BUNDLED_PLUGIN_CATALOG[manifest.id].module;
+    } else {
+      throw new Error("浏览器预览模式无法执行本地 .uop 模块，请在桌面客户端中导入验证。");
+    }
+
+    if (pluginRuntime.getPlugin(manifest.id)) {
+      await pluginRuntime.deactivatePlugin(manifest.id);
     }
     pluginRuntime.registerPlugin({
       manifest,
@@ -480,7 +626,12 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       enabled: true,
     });
     await pluginRuntime.activatePlugin(manifest.id);
-    await tauriBridge.pluginSetEnabled(manifest.id, true);
+    try {
+      await tauriBridge.pluginSetEnabled(manifest.id, true);
+    } catch {
+      // Confirm install already sets enabled=1 in SQLite
+    }
+    persistPluginMeta(manifest.id, { installed: true, enabled: true });
     get().syncFromRuntime();
   },
 
@@ -517,7 +668,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           manifestFromServer = (await manifestRes.json()) as PluginManifest;
         }
       } catch {
-        // Fallback to module-exported manifest when manifest.json is unavailable
+        // Fallback to module-exported manifest
       }
       const entryModule = (manifestFromServer?.entry?.module ?? "ui/index.js").replace(
         /^\/+/,
@@ -533,7 +684,6 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         manifestFromServer
       );
     } catch (err) {
-      // If a direct module URL did not inline-export manifest, probe sibling ../manifest.json
       if (isDirectModule && !manifestFromServer) {
         try {
           const siblingManifestUrl = new URL("../manifest.json", parsedUrl).href;
@@ -568,8 +718,19 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       devUrl: resolvedModuleUrl,
     });
     await pluginRuntime.activatePlugin(loaded.manifest.id);
+
+    const nextHistory = [raw, ...get().devHistoryUrls.filter((u) => u !== raw)].slice(0, 8);
+    set({ devHistoryUrls: nextHistory });
+    void tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_URLS_KV_KEY, nextHistory).catch(() => {});
+
     get().syncFromRuntime();
     return loaded.manifest;
+  },
+
+  async removeDevHistoryUrl(url) {
+    const next = get().devHistoryUrls.filter((u) => u !== url);
+    set({ devHistoryUrls: next });
+    await tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_URLS_KV_KEY, next);
   },
 
   async reloadPlugin(pluginId) {
@@ -581,7 +742,11 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     const target = get().plugins.find((p) => p.id === pluginId);
     if (!target || !target.installed) return;
     await pluginRuntime.unregisterPlugin(pluginId);
-    await tauriBridge.pluginUninstall(pluginId, purgeData);
+    try {
+      await tauriBridge.pluginUninstall(pluginId, purgeData);
+    } catch {
+      // Bundled or dev-URL plugins may not be present in SQLite installed_plugins
+    }
     persistPluginMeta(pluginId, { installed: false, enabled: false });
     set((s) => ({
       railOrder: s.railOrder.filter((id) => id !== pluginId),
@@ -604,7 +769,11 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     const [moved] = ids.splice(fromIndex, 1);
     ids.splice(toIndex, 0, moved);
     set({ railOrder: ids });
-    await tauriBridge.pluginReorder(ids);
+    try {
+      await tauriBridge.pluginReorder(ids);
+    } catch {
+      // Ignore if bundled plugins are not in SQLite yet
+    }
   },
 
   getRailPlugins() {

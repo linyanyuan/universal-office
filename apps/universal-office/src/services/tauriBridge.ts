@@ -44,8 +44,129 @@ export interface PluginInstallPreview {
   sizeBytes?: number;
   fileSizeBytes?: number;
   permissions?: string[];
+  skills?: SkillIndexItem[];
   alreadyInstalledVersion?: string | null;
   warnings?: string[];
+  sourceLabel?: string | null;
+}
+
+export interface RemoteRegistryAuthor {
+  name: string;
+  github?: string;
+  url?: string;
+  verified?: boolean;
+}
+
+export interface RemoteRegistryPlugin {
+  id: string;
+  name: string;
+  nameEn?: string;
+  tagline?: string;
+  description: string;
+  category?: string;
+  tags?: string[];
+  author?: RemoteRegistryAuthor;
+  trustTier?: "official" | "community" | "local";
+  icon?: string;
+  iconUrl?: string;
+  screenshots?: string[];
+  latestVersion: string;
+  minHostVersion?: string;
+  releasedAt?: string;
+  changelog?: string;
+  platforms?: Platform[];
+  permissions?: string[];
+  hasAiTools?: boolean;
+  hasAiSkills?: boolean;
+  sizeBytes?: number;
+  sizeLabel?: string;
+  downloadUrl: string;
+  sha256?: string;
+  signature?: string;
+  repoUrl?: string;
+  issuesUrl?: string;
+  license?: string;
+  sourceId?: string;
+  sourceName?: string;
+}
+
+export interface RegistryFetchResult {
+  registryVersion: number;
+  registryName: string;
+  updatedAt?: string | null;
+  plugins: RemoteRegistryPlugin[];
+  sourceUrl: string;
+  fromCache: boolean;
+  fetchedAt: number;
+  error?: string | null;
+}
+
+export interface PublishPreflightCheck {
+  id: string;
+  label: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+}
+
+export interface PreparedPublishPackage {
+  stagingId: string;
+  sourceKind: "dir" | "uop";
+  sourcePath: string;
+  fileName: string;
+  manifest: Record<string, unknown>;
+  pluginId: string;
+  name: string;
+  version: string;
+  description: string;
+  category: string;
+  minHostVersion: string;
+  platforms: string[];
+  permissions: string[];
+  hasAiTools: boolean;
+  hasAiSkills: boolean;
+  authorName: string;
+  authorUrl?: string | null;
+  icon: string;
+  iconAssetRelPath?: string | null;
+  iconDataUrl?: string | null;
+  sizeBytes: number;
+  sha256: string;
+  checks: PublishPreflightCheck[];
+  ready: boolean;
+}
+
+export interface PublishMetadataInput {
+  stagingId: string;
+  name: string;
+  nameEn?: string;
+  tagline: string;
+  description: string;
+  category: string;
+  tags: string[];
+  changelog: string;
+  authorName: string;
+  authorUrl?: string;
+  authorGithub?: string;
+  repoUrl?: string;
+  issuesUrl?: string;
+  license?: string;
+}
+
+export interface PublishSubmitResult {
+  channel: "gateway" | "github";
+  submissionId: string;
+  prUrl?: string | null;
+  branchName?: string | null;
+  pluginId: string;
+  version: string;
+  sha256: string;
+  message: string;
+}
+
+export interface GithubTokenStatus {
+  hasToken: boolean;
+  login?: string | null;
+  avatarUrl?: string | null;
 }
 
 export interface SkillIndexItem {
@@ -261,6 +382,7 @@ export interface SyncRunResult {
   timestamp: number;
   message: string;
   conflictTitles: string[];
+  localChanged?: boolean;
 }
 
 export interface SyncStatusView {
@@ -1400,6 +1522,14 @@ export const tauriBridge = {
     return invokeOrFallback<PluginRecord[]>("plugin_list", undefined, () => []);
   },
 
+  async pluginPickUopFile(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>("plugin_pick_uop_file");
+    }
+    const handles = await openBrowserFilePicker({ extensions: [".uop"], multiple: false });
+    return handles[0]?.name ?? null;
+  },
+
   async pluginInstallLocal(filePath: string): Promise<PluginInstallPreview> {
     if (!isTauriRuntime()) {
       const filename = filePath.split(/[\\/]/).pop() ?? "custom-plugin.uop";
@@ -1407,6 +1537,7 @@ export const tauriBridge = {
       return {
         stagingId: `staging-${Date.now()}`,
         sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        sizeBytes: 128_000,
         manifest: {
           schemaVersion: 1,
           id: `com.uoffice.${slug || "local"}`,
@@ -1415,15 +1546,91 @@ export const tauriBridge = {
           minHostVersion: "0.1.0",
           description: `从本地包 ${filename} 解析的 Universal Office 插件包（浏览器预览模拟）。`,
           category: "其他",
-          sizeLabel: "1.2 MB",
+          sizeLabel: "125 KB",
           platforms: ["windows", "macos"],
           entry: { module: "ui/index.js" },
           permissions: ["storage:self", "ai:register-tools"],
         },
-        warnings: ["当前运行在浏览器预览模式，仅模拟 .uop 清单解析与权限确认流程。"],
+        sourceLabel: "local-uop",
+        warnings: ["当前运行在浏览器预览模式，仅模拟 .uop 清单解析与权限确认流程（真实安装请在桌面端执行）。"],
       };
     }
     return invoke<PluginInstallPreview>("plugin_install_local", { filePath });
+  },
+
+  async pluginInstallDirPreview(dirPath: string): Promise<PluginInstallPreview> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持读取本地插件目录，请在桌面客户端中使用此功能。");
+    }
+    return invoke<PluginInstallPreview>("plugin_install_dir_preview", { dirPath });
+  },
+
+  async pluginFetchRegistry(url: string): Promise<RegistryFetchResult> {
+    if (isTauriRuntime()) {
+      return invoke<RegistryFetchResult>("plugin_fetch_registry", { url });
+    }
+    const cacheKey = `${LS_PREFIX}registry_cache:${url}`;
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        registryVersion?: number;
+        registryName?: string;
+        updatedAt?: string;
+        plugins?: RemoteRegistryPlugin[];
+      };
+      if (!Array.isArray(data.plugins)) {
+        throw new Error("市场索引缺少 plugins 数组");
+      }
+      const result: RegistryFetchResult = {
+        registryVersion: data.registryVersion ?? 1,
+        registryName: data.registryName ?? "Universal Office Registry",
+        updatedAt: data.updatedAt ?? null,
+        plugins: data.plugins,
+        sourceUrl: url,
+        fromCache: false,
+        fetchedAt: Date.now(),
+        error: null,
+      };
+      safeLsSet(cacheKey, result);
+      return result;
+    } catch (err) {
+      const cached = safeLsGet<RegistryFetchResult | null>(cacheKey, null);
+      if (cached) {
+        return {
+          ...cached,
+          fromCache: true,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      throw err;
+    }
+  },
+
+  async pluginDownloadAndPreview(
+    url: string,
+    expectedSha256?: string | null,
+    sourceLabel?: string | null
+  ): Promise<PluginInstallPreview> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持远程下载安装 .uop 插件包，请在桌面端或 Android 客户端中操作。");
+    }
+    return invoke<PluginInstallPreview>("plugin_download_and_preview", {
+      url,
+      expectedSha256: expectedSha256 ?? null,
+      sourceLabel: sourceLabel ?? null,
+    });
+  },
+
+  async pluginCancelStaging(stagingId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("plugin_cancel_staging", { stagingId });
+    } catch {
+      // Ignore cleanup race
+    }
   },
 
   async pluginConfirmInstall(
@@ -1497,6 +1704,69 @@ export const tauriBridge = {
 
   async pluginReadSkill(pluginId: string, skillPath: string): Promise<string> {
     return invokeOrFallback<string>("plugin_read_skill", { pluginId, skillPath }, () => "");
+  },
+
+  async pluginPickDir(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("plugin_pick_dir");
+  },
+
+  async pluginPublishPrepare(
+    sourcePath: string,
+    isDir: boolean
+  ): Promise<PreparedPublishPackage> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中使用一键打包与发布功能。");
+    }
+    return invoke<PreparedPublishPackage>("plugin_publish_prepare", {
+      sourcePath,
+      isDir,
+    });
+  },
+
+  async pluginPublishExportUop(stagingId: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("plugin_publish_export_uop", { stagingId });
+  },
+
+  async pluginPublishGithubTokenStatus(verify = false): Promise<GithubTokenStatus> {
+    if (!isTauriRuntime()) {
+      return { hasToken: false, login: null, avatarUrl: null };
+    }
+    return invoke<GithubTokenStatus>("plugin_publish_github_token_status", { verify });
+  },
+
+  async pluginPublishSetGithubToken(token: string): Promise<GithubTokenStatus> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中保存 GitHub Token。");
+    }
+    return invoke<GithubTokenStatus>("plugin_publish_set_github_token", { token });
+  },
+
+  async pluginPublishViaGateway(
+    gatewayUrl: string,
+    meta: PublishMetadataInput
+  ): Promise<PublishSubmitResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中提交发布。");
+    }
+    return invoke<PublishSubmitResult>("plugin_publish_via_gateway", {
+      gatewayUrl,
+      meta,
+    });
+  },
+
+  async pluginPublishViaGithub(
+    meta: PublishMetadataInput,
+    targetRepo?: string
+  ): Promise<PublishSubmitResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中提交发布。");
+    }
+    return invoke<PublishSubmitResult>("plugin_publish_via_github", {
+      meta,
+      targetRepo: targetRepo ?? null,
+    });
   },
 
   // --------------------------------------------------------------------------

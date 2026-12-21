@@ -116,12 +116,12 @@ export function describePermission(
   if (raw === "ai:register-tools") {
     return {
       raw,
-      title: isEn ? "Allow AI Copilot Tool Actions" : "允许内置 AI 协助操作",
+      title: isEn ? "Allow AI Assistant Tool Actions" : "允许 AI 助手协助操作",
       detail: isEn
-        ? "Pi Agent can invoke this plugin's tools; any write or modification requires your confirmation"
-        : "AI 副驾可调用该插件能力；涉及修改或写入数据时必须经你手动确认",
+        ? "AI Assistant can invoke this plugin's tools; any write or modification requires your confirmation"
+        : "AI 助手可调用该插件能力；涉及修改或写入数据时必须经你手动确认",
       risk: "medium",
-      riskLabel: isEn ? "AI Copilot" : "AI 协同",
+      riskLabel: isEn ? "AI Assistant" : "AI 协同",
       category: "ai",
     };
   }
@@ -157,12 +157,12 @@ export function describePermission(
   if (raw === "ai:invoke") {
     return {
       raw,
-      title: isEn ? "Launch AI Copilot from Plugin" : "插件内一键呼起 AI 助手",
+      title: isEn ? "Launch AI Assistant from Plugin" : "插件内一键呼起 AI 助手",
       detail: isEn
-        ? "Allows sending quick tasks from inside the plugin to the AI Copilot sidebar"
-        : "可在插件界面内快捷发送任务给右侧 AI 副驾",
+        ? "Allows sending quick tasks from inside the plugin to the AI Assistant sidebar"
+        : "可在插件界面内快捷发送任务给右侧 AI 助手",
       risk: "low",
-      riskLabel: isEn ? "AI Copilot" : "AI 协同",
+      riskLabel: isEn ? "AI Assistant" : "AI 协同",
       category: "ai",
     };
   }

@@ -52,9 +52,14 @@
       "maxLength": 400,
       "description": "Concise summary of plugin capabilities."
     },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional top-level plugin icon (recommended: relative SVG/PNG asset such as 'assets/icon.svg', or a built-in Lucide icon name)."
+    },
     "category": {
       "type": "string",
-      "enum": ["文档办公", "财务效率", "思维工具", "其他"],
+      "enum": ["文档办公", "财务效率", "思维工具", "效率工具", "其他"],
       "description": "Marketplace display category."
     },
     "sizeLabel": {

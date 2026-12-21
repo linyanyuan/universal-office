@@ -2163,7 +2163,7 @@ class AgentRuntime {
               : "差旅交通",
             type: "expense",
             amount,
-            source: "Pi Agent 提取",
+            source: "AI 助手提取",
           },
         ];
       }

@@ -326,7 +326,14 @@ export function MobileMyView() {
               {overflowPlugins.map((item) => (
                 <HubRow
                   key={item.id}
-                  icon={<PluginIcon name={item.icon} className="w-4 h-4" />}
+                  icon={
+                    <PluginIcon
+                      name={item.icon}
+                      iconUrl={item.iconUrl}
+                      pluginId={item.id}
+                      className="w-4 h-4"
+                    />
+                  }
                   title={item.name}
                   subtitle={item.description}
                   value={`v${item.version}`}
