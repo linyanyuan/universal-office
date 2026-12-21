@@ -1,0 +1,375 @@
+@import "tailwindcss";
+@import "@uoffice/ui-tokens/tokens.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Core Brand & Status */
+  --color-office-blue: #2563EB;
+  --color-office-blue-soft: #3B82F6;
+  --color-success: #12883E;
+  --color-warning: #B36205;
+  --color-official-red: #DC2626;
+
+  /* Light Mode Surface Hierarchy */
+  --color-light-primary: #004AC6;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #2563EB;
+  --color-light-on-primary-container: #FFFFFF;
+  --color-light-secondary: #495C95;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #EEF0FF;
+  --color-light-on-secondary-container: #1E3A8A;
+  --color-light-success: #12883E;
+  --color-light-warning: #B36205;
+  --color-light-error: #BA1A1A;
+  --color-light-on-error: #FFFFFF;
+  --color-light-error-container: #FFDAD6;
+  --color-light-on-error-container: #93000A;
+  --color-light-background: #FFFFFF;
+  --color-light-on-background: #0D0D0D;
+  --color-light-surface: #FFFFFF;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #F9F9F9;
+  --color-light-surface-container: #F2F2F2;
+  --color-light-surface-container-high: #ECECEC;
+  --color-light-surface-container-highest: #E2E2E2;
+  --color-light-on-surface: #0D0D0D;
+  --color-light-on-surface-variant: #666666;
+  --color-light-outline: #8E8E93;
+  --color-light-outline-variant: #EAEAEA;
+
+  /* Dark Mode Surface Hierarchy */
+  --color-dark-success: #4ADE80;
+  --color-dark-warning: #FBBF24;
+  --color-dark-primary: #60A5FA;
+  --color-dark-on-primary: #0B1F4B;
+  --color-dark-primary-container: #2563EB;
+  --color-dark-on-primary-container: #FFFFFF;
+  --color-dark-secondary: #93C5FD;
+  --color-dark-on-secondary: #172554;
+  --color-dark-secondary-container: #1E293B;
+  --color-dark-on-secondary-container: #DBEAFE;
+  --color-dark-error: #FFB4AB;
+  --color-dark-on-error: #690005;
+  --color-dark-error-container: #93000A;
+  --color-dark-on-error-container: #FFDAD6;
+  --color-dark-background: #141518;
+  --color-dark-on-background: #F4F4F5;
+  --color-dark-surface: #18191D;
+  --color-dark-surface-container-lowest: #111215;
+  --color-dark-surface-container-low: #1C1D22;
+  --color-dark-surface-container: #22242A;
+  --color-dark-surface-container-high: #2A2C33;
+  --color-dark-surface-container-highest: #343740;
+  --color-dark-on-surface: #F4F4F5;
+  --color-dark-on-surface-variant: #A1A1AA;
+  --color-dark-outline: #71717A;
+  --color-dark-outline-variant: #2C2E36;
+
+  /* Spacing Rhythm (4px / 8px) */
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 12px;
+  --spacing-gutter-lg: 16px;
+  --spacing-gutter-xl: 24px;
+  --spacing-section: 32px;
+  --spacing-page-margin: 24px;
+
+  /* Corner Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  /* Typography */
+  --font-sans: var(--uo-font-ui);
+  --font-display: var(--uo-font-display);
+  --font-headline: var(--uo-font-display);
+  --font-title: var(--uo-font-display);
+  --font-body: var(--uo-font-ui);
+  --font-label: var(--uo-font-ui);
+  --font-mono: var(--uo-font-mono);
+
+  --text-display-lg: 36px;
+  --text-display-lg--line-height: 44px;
+  --text-headline-lg: 24px;
+  --text-headline-lg--line-height: 32px;
+  --text-headline-md: 18px;
+  --text-headline-md--line-height: 26px;
+  --text-title-md: var(--uo-font-ui-size);
+  --text-title-md--line-height: calc(var(--uo-font-ui-size) + 6px);
+  --text-body-md: var(--uo-font-ui-size);
+  --text-body-md--line-height: calc(var(--uo-font-ui-size) + 8px);
+  --text-body-sm: var(--uo-font-ui-size);
+  --text-body-sm--line-height: calc(var(--uo-font-ui-size) + 6px);
+  --text-label-lg: calc(var(--uo-font-ui-size) - 0.5px);
+  --text-label-lg--line-height: calc(var(--uo-font-ui-size) + 5px);
+  --text-label-sm: calc(var(--uo-font-ui-size) - 1.5px);
+  --text-label-sm--line-height: calc(var(--uo-font-ui-size) + 4px);
+  --text-mono-sm: var(--uo-font-code-size);
+  --text-mono-sm--line-height: calc(var(--uo-font-code-size) + 6px);
+
+  /* Motion Timing */
+  --transition-duration-state-change: 150ms;
+  --transition-duration-panel-slide: 200ms;
+  --transition-duration-modal-enter: 180ms;
+}
+
+/* Warm Eye-Care Light Palette (Tailwind theme token overrides) */
+html:not(.dark)[data-uo-light-palette="eyecare"] {
+  --color-light-background: #F2EDE2;
+  --color-light-surface: #FAF6EC;
+  --color-light-surface-container-lowest: #FAF6EC;
+  --color-light-surface-container-low: #F5F0E5;
+  --color-light-surface-container: #EDE6D6;
+  --color-light-surface-container-high: #E5DEC9;
+  --color-light-surface-container-highest: #DDD4BC;
+  --color-light-outline-variant: #DDD5C3;
+  --color-light-on-background: #26231D;
+  --color-light-on-surface: #26231D;
+  --color-light-on-surface-variant: #5B5549;
+  --color-light-outline: #7A7365;
+}
+
+/* Office Accent Presets (Tailwind theme token overrides) */
+html[data-uo-accent="blue"] {
+  --color-office-blue: #2563EB;
+  --color-office-blue-soft: #3B82F6;
+  --color-light-primary: #2563EB;
+  --color-light-primary-container: #2563EB;
+  --color-light-secondary-container: #EEF0FF;
+  --color-light-on-secondary-container: #1E3A8A;
+  --color-dark-primary: #60A5FA;
+  --color-dark-primary-container: #2563EB;
+  --color-dark-secondary-container: #1E293B;
+  --color-dark-on-secondary-container: #DBEAFE;
+}
+
+html.dark[data-uo-accent="blue"] {
+  --color-office-blue: #2563EB;
+  --color-office-blue-soft: #3B82F6;
+  --color-dark-primary: #60A5FA;
+  --color-dark-primary-container: #2563EB;
+  --color-dark-secondary-container: #1E293B;
+  --color-dark-on-secondary-container: #DBEAFE;
+}
+
+html[data-uo-accent="emerald"] {
+  --color-office-blue: #0F766E;
+  --color-office-blue-soft: #0D9488;
+  --color-light-primary: #0F766E;
+  --color-light-primary-container: #0F766E;
+  --color-light-secondary-container: #E6F6F4;
+  --color-light-on-secondary-container: #115E59;
+  --color-dark-primary: #2DD4BF;
+  --color-dark-primary-container: #0F766E;
+  --color-dark-secondary-container: #132E2D;
+  --color-dark-on-secondary-container: #CCFBF1;
+}
+
+html.dark[data-uo-accent="emerald"] {
+  --color-office-blue: #0F766E;
+  --color-office-blue-soft: #0D9488;
+  --color-dark-primary: #2DD4BF;
+  --color-dark-primary-container: #0F766E;
+  --color-dark-secondary-container: #132E2D;
+  --color-dark-on-secondary-container: #CCFBF1;
+}
+
+html[data-uo-accent="indigo"] {
+  --color-office-blue: #4338CA;
+  --color-office-blue-soft: #4F46E5;
+  --color-light-primary: #4338CA;
+  --color-light-primary-container: #4338CA;
+  --color-light-secondary-container: #EEF2FF;
+  --color-light-on-secondary-container: #312E81;
+  --color-dark-primary: #818CF8;
+  --color-dark-primary-container: #4338CA;
+  --color-dark-secondary-container: #1E2040;
+  --color-dark-on-secondary-container: #E0E7FF;
+}
+
+html.dark[data-uo-accent="indigo"] {
+  --color-office-blue: #4338CA;
+  --color-office-blue-soft: #4F46E5;
+  --color-dark-primary: #818CF8;
+  --color-dark-primary-container: #4338CA;
+  --color-dark-secondary-container: #1E2040;
+  --color-dark-on-secondary-container: #E0E7FF;
+}
+
+html[data-uo-accent="amber"] {
+  --color-office-blue: #B45309;
+  --color-office-blue-soft: #D97706;
+  --color-light-primary: #B45309;
+  --color-light-primary-container: #B45309;
+  --color-light-secondary-container: #FEF3C7;
+  --color-light-on-secondary-container: #78350F;
+  --color-dark-primary: #FBBF24;
+  --color-dark-primary-container: #B45309;
+  --color-dark-secondary-container: #332512;
+  --color-dark-on-secondary-container: #FEF3C7;
+}
+
+html.dark[data-uo-accent="amber"] {
+  --color-office-blue: #B45309;
+  --color-office-blue-soft: #D97706;
+  --color-dark-primary: #FBBF24;
+  --color-dark-primary-container: #B45309;
+  --color-dark-secondary-container: #332512;
+  --color-dark-on-secondary-container: #FEF3C7;
+}
+
+html[data-uo-accent="slate"] {
+  --color-office-blue: #334155;
+  --color-office-blue-soft: #475569;
+  --color-light-primary: #334155;
+  --color-light-primary-container: #334155;
+  --color-light-secondary-container: #E2E8F0;
+  --color-light-on-secondary-container: #1E293B;
+  --color-dark-primary: #94A3B8;
+  --color-dark-primary-container: #334155;
+  --color-dark-secondary-container: #232934;
+  --color-dark-on-secondary-container: #E2E8F0;
+}
+
+html.dark[data-uo-accent="slate"] {
+  --color-office-blue: #334155;
+  --color-office-blue-soft: #475569;
+  --color-dark-primary: #94A3B8;
+  --color-dark-primary-container: #334155;
+  --color-dark-secondary-container: #232934;
+  --color-dark-on-secondary-container: #E2E8F0;
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-slide {
+  animation: fadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  height: 100dvh;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.uo-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Mobile-Only V3 Pure-White Design System Tokens
+   Strictly scoped under html[data-uo-layout="mobile"] — desktop untouched
+   ============================================================================ */
+
+html[data-uo-layout="mobile"] {
+  --uo-mobile-font-sans: "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --uo-mobile-font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+}
+
+html[data-uo-layout="mobile"] body {
+  font-family: var(--uo-mobile-font-sans);
+}
+
+html[data-uo-layout="mobile"] .uo-mobile-reading-font {
+  font-family: var(--uo-mobile-font-sans);
+}
+
+html[data-uo-layout="mobile"][data-uo-mobile-font="serif"] .uo-mobile-reading-font {
+  font-family: var(--uo-mobile-font-serif);
+}
+
+html[data-uo-layout="mobile"]:not(.dark):not([data-uo-light-palette="eyecare"]) {
+  --uo-bg-app: #FFFFFF;
+  --uo-bg-surface: #FFFFFF;
+  --uo-bg-subtle: #F3F5F8;
+  --uo-bg-muted: #F3F5F8;
+  --uo-bg-elevated: #FFFFFF;
+  --uo-border: rgba(17, 19, 21, 0.08);
+  --uo-text-primary: #111315;
+  --uo-text-secondary: #525866;
+  --uo-text-muted: #8D94A2;
+  --uo-accent: #1A56DB;
+  --uo-accent-soft: #2563EB;
+
+  --color-office-blue: #1A56DB;
+  --color-office-blue-soft: #2563EB;
+  --color-light-primary: #1A56DB;
+  --color-light-primary-container: #1A56DB;
+  --color-light-background: #FFFFFF;
+  --color-light-surface: #FFFFFF;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #F8F9FB;
+  --color-light-surface-container: #F3F5F8;
+  --color-light-surface-container-high: #E9EDF3;
+  --color-light-surface-container-highest: #DFE5EE;
+  --color-light-on-background: #111315;
+  --color-light-on-surface: #111315;
+  --color-light-on-surface-variant: #525866;
+  --color-light-outline: #8D94A2;
+  --color-light-outline-variant: rgba(17, 19, 21, 0.08);
+}
+
+html[data-uo-layout="mobile"].dark {
+  --uo-bg-app: #0D0E10;
+  --uo-bg-surface: #121417;
+  --uo-bg-subtle: #1D2026;
+  --uo-bg-muted: #1D2026;
+  --uo-bg-elevated: #17191E;
+  --uo-border: rgba(255, 255, 255, 0.08);
+  --uo-text-primary: #F5F6F8;
+  --uo-text-secondary: #A1A7B3;
+  --uo-text-muted: #707786;
+
+  --color-dark-background: #0D0E10;
+  --color-dark-surface: #121417;
+  --color-dark-surface-container-lowest: #0D0E10;
+  --color-dark-surface-container-low: #17191E;
+  --color-dark-surface-container: #1D2026;
+  --color-dark-surface-container-high: #252932;
+  --color-dark-surface-container-highest: #2F3440;
+  --color-dark-on-background: #F5F6F8;
+  --color-dark-on-surface: #F5F6F8;
+  --color-dark-on-surface-variant: #A1A7B3;
+  --color-dark-outline: #707786;
+  --color-dark-outline-variant: rgba(255, 255, 255, 0.08);
+}
+
+html[data-uo-layout="mobile"] header em,
+html[data-uo-layout="mobile"] header i,
+html[data-uo-layout="mobile"] nav em,
+html[data-uo-layout="mobile"] nav i {
+  font-style: normal;
+}
+
+html[data-uo-layout="mobile"] ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+html[data-uo-layout="mobile"] * {
+  scrollbar-width: none;
+}

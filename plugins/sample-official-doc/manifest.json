@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "com.uoffice.official-doc",
+  "name": "公文写作助手",
+  "version": "2.1.0",
+  "minHostVersion": "0.1.0",
+  "description": "严格遵循 GB/T 9704-2012 党政机关公文格式，提供红头预览、一键校对批注、AI 润色修订与标准 .docx 导出。",
+  "category": "文档办公",
+  "sizeLabel": "4.6 MB",
+  "author": {
+    "name": "Universal Office"
+  },
+  "platforms": ["windows", "macos", "android"],
+  "entry": {
+    "module": "src/index.ts"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "official-doc.workspace",
+        "title": "公文写作",
+        "icon": "file-badge",
+        "location": "sidebar",
+        "mobileTab": true
+      }
+    ],
+    "fileHandlers": [
+      {
+        "extensions": [".docx"],
+        "viewId": "official-doc.workspace",
+        "modes": ["view", "edit"],
+        "priority": 100
+      }
+    ],
+    "commands": [
+      {
+        "id": "official-doc.export",
+        "title": "导出标准公文 .docx",
+        "shortcut": "Mod+Shift+E"
+      }
+    ],
+    "skills": [
+      {
+        "id": "official-writing",
+        "path": "skills/official-writing/SKILL.md",
+        "name": "GB/T 9704 公文写作与校对规范",
+        "description": "依据 GB/T 9704-2012 党政机关公文格式与行文规范起草、润色、校对请示、通知、纪要与函。"
+      }
+    ]
+  },
+  "permissions": [
+    "storage:self",
+    "files:open-handled-types",
+    "ai:register-tools",
+    "ai:register-skills",
+    "ai:read-active-context",
+    "cross-plugin:com.uoffice.notes:read"
+  ]
+}

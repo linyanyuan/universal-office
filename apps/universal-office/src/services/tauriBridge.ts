@@ -1,0 +1,2480 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { OpenedFileHandle, Platform, PluginManifest } from "@uoffice/plugin-sdk";
+import { detectIsAndroid, detectIsMobileLayout } from "@/runtime/layoutDetect";
+import { resolveEndpointUrl } from "@/runtime/providerPresets";
+
+// ============================================================================
+// Runtime Detection
+// ============================================================================
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function detectClientPlatform(): Platform {
+  if (typeof navigator === "undefined") return "windows";
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes("android")) return "android";
+  if (ua.includes("mac")) return "macos";
+  return "windows";
+}
+
+// ============================================================================
+// IPC Domain Types (aligned with docs/backend-design.md)
+// ============================================================================
+
+export interface PluginRecord {
+  pluginId: string;
+  version: string;
+  isBuiltin: boolean;
+  enabled: boolean;
+  installPath: string;
+  manifest: PluginManifest;
+  sha256?: string;
+  sortOrder: number;
+  installedAt: number;
+  updatedAt: number;
+}
+
+export interface PluginInstallPreview {
+  stagingId: string;
+  manifest: PluginManifest;
+  sha256: string;
+  sizeBytes?: number;
+  fileSizeBytes?: number;
+  permissions?: string[];
+  alreadyInstalledVersion?: string | null;
+  warnings?: string[];
+}
+
+export interface SkillIndexItem {
+  pluginId: string;
+  skillId: string;
+  name: string;
+  description: string;
+  skillPath: string;
+}
+
+export interface SearchHit {
+  pluginId: string;
+  docId: string;
+  title: string;
+  snippet: string;
+  tags: string[];
+  score?: number;
+  updatedAt?: number;
+}
+
+export type AiProtocol = "openai_compatible" | "anthropic" | "google";
+
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  protocol: AiProtocol;
+  baseUrl: string;
+  models: string[];
+  defaultModel: string;
+  enabled: boolean;
+  mode?: "cloud" | "local";
+  headers?: Record<string, string>;
+  timeoutSecs?: number | null;
+  proxyUrl?: string | null;
+}
+
+export interface AiProviderView extends AiProviderConfig {
+  hasApiKey: boolean;
+  keyStorage?: "keyring" | "android-vault" | "memory" | "none";
+  updatedAt?: number;
+}
+
+export interface FetchModelsRequest {
+  providerId?: string | null;
+  protocol: AiProtocol;
+  baseUrl: string;
+  apiKey?: string | null;
+  headers?: Record<string, string> | null;
+  proxyUrl?: string | null;
+  timeoutSecs?: number | null;
+}
+
+export interface FetchedModelInfo {
+  id: string;
+  name?: string | null;
+  ownedBy?: string | null;
+  contextWindow?: number | null;
+  sizeLabel?: string | null;
+}
+
+export interface FetchModelsResult {
+  models: FetchedModelInfo[];
+  source: string;
+}
+
+export interface TestConnectionRequest {
+  providerId?: string | null;
+  protocol: AiProtocol;
+  baseUrl: string;
+  modelId: string;
+  apiKey?: string | null;
+  headers?: Record<string, string> | null;
+  proxyUrl?: string | null;
+  timeoutSecs?: number | null;
+  checkTools?: boolean | null;
+}
+
+export interface TestConnectionResult {
+  ok: boolean;
+  latencyMs: number;
+  statusCode?: number | null;
+  message: string;
+  replyPreview?: string | null;
+  supportsTools?: boolean | null;
+}
+
+export interface AiSessionRecord {
+  id: string;
+  title: string;
+  providerId?: string | null;
+  modelId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AiMessageRecord {
+  id: string;
+  sessionId: string;
+  role: string;
+  payloadJson: string;
+  createdAt: number;
+}
+
+export interface AiStreamEvent {
+  type?: string;
+  event?: string;
+  data?: string;
+  chunk?: string;
+  delta?: string;
+  message?: string;
+  error?: string;
+  status?: number;
+}
+
+export interface NetProxyResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface SystemInfo {
+  appVersion: string;
+  platform: Platform;
+  vaultPath: string;
+  dataDir: string;
+  pluginsDir: string;
+  runtime: "tauri" | "browser";
+  defaultDataDir?: string;
+  isCustomDataDir?: boolean;
+  pendingDataDir?: string | null;
+}
+
+export interface DataDirChangeResult {
+  ok: boolean;
+  targetDir: string;
+  migrated: boolean;
+  requiresRestart: boolean;
+  message: string;
+}
+
+export type SyncProviderKind = "none" | "webdav" | "s3" | "local_folder";
+
+export interface WebDavSyncConfig {
+  url: string;
+  username: string;
+  remotePath: string;
+  concurrency: number;
+}
+
+export interface S3SyncConfig {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  prefix: string;
+  forcePathStyle: boolean;
+}
+
+export interface LocalFolderSyncConfig {
+  path: string;
+  exportReadableMarkdown: boolean;
+}
+
+export interface SyncConfigView {
+  enabled: boolean;
+  provider: SyncProviderKind;
+  autoSync: boolean;
+  intervalMins: number;
+  e2eeEnabled: boolean;
+  hasWebdavPassword: boolean;
+  hasS3Secret: boolean;
+  hasE2eePassphrase: boolean;
+  deviceId: string;
+  deviceName: string;
+  webdav: WebDavSyncConfig;
+  s3: S3SyncConfig;
+  localFolder: LocalFolderSyncConfig;
+}
+
+export interface SyncConfigInput {
+  enabled: boolean;
+  provider: SyncProviderKind;
+  autoSync: boolean;
+  intervalMins: number;
+  e2eeEnabled: boolean;
+  deviceName?: string | null;
+  webdav: WebDavSyncConfig;
+  s3: S3SyncConfig;
+  localFolder: LocalFolderSyncConfig;
+  webdavPassword?: string | null;
+  clearWebdavPassword?: boolean;
+  s3SecretKey?: string | null;
+  clearS3SecretKey?: boolean;
+  e2eePassphrase?: string | null;
+  clearE2eePassphrase?: boolean;
+}
+
+export interface SyncTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface SyncRunResult {
+  ok: boolean;
+  provider: string;
+  uploaded: number;
+  downloaded: number;
+  deleted: number;
+  conflicts: number;
+  skipped: number;
+  durationMs: number;
+  timestamp: number;
+  message: string;
+  conflictTitles: string[];
+}
+
+export interface SyncStatusView {
+  syncing: boolean;
+  lastSyncAt?: number | null;
+  lastResult?: SyncRunResult | null;
+  history: SyncRunResult[];
+}
+
+export interface LocalContextAttachment {
+  kind: "local_file" | "local_folder";
+  path: string;
+  name: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  fileCount?: number | null;
+  truncated: boolean;
+  content: string;
+}
+
+export interface LocalImageFile {
+  path: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+}
+
+export interface AutostartState {
+  supported: boolean;
+  enabled: boolean;
+  minimized: boolean;
+  executablePath: string;
+  repaired: boolean;
+}
+
+export interface SystemFontInfo {
+  family: string;
+  isMono: boolean;
+  isCjk: boolean;
+}
+
+export type CloseBehavior = "exit" | "tray";
+
+// ============================================================================
+// Browser Fallback Storage & State
+// ============================================================================
+
+const LS_PREFIX = "uoffice:";
+const KV_PREFIX = `${LS_PREFIX}kv:`;
+const SEARCH_INDEX_KEY = `${LS_PREFIX}search_index_v1`;
+const PROVIDERS_KEY = `${LS_PREFIX}ai_providers_v1`;
+const PROVIDER_KEYS_PREFIX = `${LS_PREFIX}ai_key_web_v1:`;
+const AI_SESSIONS_KEY = `${LS_PREFIX}ai_sessions_v1`;
+const AI_MESSAGES_PREFIX = `${LS_PREFIX}ai_messages_v1:`;
+const PLUGIN_STATE_KEY = `${LS_PREFIX}plugin_state_v1`;
+const BROWSER_DATA_DIR_KEY = `${LS_PREFIX}browser_data_dir_v1`;
+const SYNC_CONFIG_KEY = `${LS_PREFIX}sync_config_v1`;
+const SYNC_STATUS_KEY = `${LS_PREFIX}sync_status_v1`;
+const CLOSE_BEHAVIOR_KEY = `${LS_PREFIX}close_behavior_v1`;
+
+const DEFAULT_BROWSER_AUTOSTART: AutostartState = {
+  supported: false,
+  enabled: false,
+  minimized: false,
+  executablePath: "",
+  repaired: false,
+};
+
+const BROWSER_FALLBACK_FONTS: SystemFontInfo[] = [
+  { family: "PingFang SC", isMono: false, isCjk: true },
+  { family: "Microsoft YaHei", isMono: false, isCjk: true },
+  { family: "Microsoft YaHei UI", isMono: false, isCjk: true },
+  { family: "Noto Sans SC", isMono: false, isCjk: true },
+  { family: "Source Han Sans SC", isMono: false, isCjk: true },
+  { family: "HarmonyOS Sans SC", isMono: false, isCjk: true },
+  { family: "MiSans", isMono: false, isCjk: true },
+  { family: "LXGW WenKai", isMono: false, isCjk: true },
+  { family: "Noto Serif SC", isMono: false, isCjk: true },
+  { family: "SimSun", isMono: false, isCjk: true },
+  { family: "KaiTi", isMono: false, isCjk: true },
+  { family: "Segoe UI", isMono: false, isCjk: false },
+  { family: "Inter", isMono: false, isCjk: false },
+  { family: "SF Pro Text", isMono: false, isCjk: false },
+  { family: "Roboto", isMono: false, isCjk: false },
+  { family: "Arial", isMono: false, isCjk: false },
+  { family: "Georgia", isMono: false, isCjk: false },
+  { family: "JetBrains Mono", isMono: true, isCjk: false },
+  { family: "Cascadia Code", isMono: true, isCjk: false },
+  { family: "Cascadia Mono", isMono: true, isCjk: false },
+  { family: "Fira Code", isMono: true, isCjk: false },
+  { family: "Consolas", isMono: true, isCjk: false },
+  { family: "SF Mono", isMono: true, isCjk: false },
+  { family: "Menlo", isMono: true, isCjk: false },
+  { family: "Monaco", isMono: true, isCjk: false },
+  { family: "Source Code Pro", isMono: true, isCjk: false },
+  { family: "Courier New", isMono: true, isCjk: false },
+  { family: "Sarasa Mono SC", isMono: true, isCjk: true },
+];
+
+interface SimulatedDataDirState {
+  activeDataDir?: string;
+  pendingDataDir?: string | null;
+}
+
+function getBrowserDefaultDataDir(platform: Platform): string {
+  return platform === "macos"
+    ? "~/Library/Application Support/universal-office"
+    : "%APPDATA%\\universal-office";
+}
+
+interface StoredSearchDoc {
+  pluginId: string;
+  docId: string;
+  title: string;
+  content: string;
+  tags: string[];
+  updatedAt: number;
+}
+
+interface StoredPluginMeta {
+  enabled: boolean;
+  sortOrder: number;
+}
+
+const memoryFileHandles = new Map<string, { handle: OpenedFileHandle; data: Uint8Array }>();
+
+function safeLsGet<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeLsSet(key: string, value: unknown): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota errors in browser fallback
+  }
+}
+
+function safeLsDel(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore
+  }
+}
+
+function getSearchDocs(): StoredSearchDoc[] {
+  return safeLsGet<StoredSearchDoc[]>(SEARCH_INDEX_KEY, []);
+}
+
+function saveSearchDocs(docs: StoredSearchDoc[]): void {
+  safeLsSet(SEARCH_INDEX_KEY, docs);
+}
+
+function getDefaultProviders(): AiProviderView[] {
+  return [
+    {
+      id: "deepseek",
+      name: "DeepSeek",
+      protocol: "openai_compatible",
+      baseUrl: "https://api.deepseek.com/v1",
+      models: ["deepseek-chat", "deepseek-reasoner"],
+      defaultModel: "deepseek-chat",
+      enabled: false,
+      mode: "cloud",
+      hasApiKey: false,
+    },
+    {
+      id: "openai",
+      name: "OpenAI",
+      protocol: "openai_compatible",
+      baseUrl: "https://api.openai.com/v1",
+      models: ["gpt-4o-mini", "gpt-4o", "o3-mini"],
+      defaultModel: "gpt-4o-mini",
+      enabled: false,
+      mode: "cloud",
+      hasApiKey: false,
+    },
+    {
+      id: "anthropic",
+      name: "Anthropic",
+      protocol: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"],
+      defaultModel: "claude-sonnet-4-20250514",
+      enabled: false,
+      mode: "cloud",
+      hasApiKey: false,
+    },
+    {
+      id: "google",
+      name: "Google Gemini",
+      protocol: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+      defaultModel: "gemini-2.5-flash",
+      enabled: false,
+      mode: "cloud",
+      hasApiKey: false,
+    },
+    {
+      id: "ollama",
+      name: "Ollama 本地模型",
+      protocol: "openai_compatible",
+      baseUrl: "http://localhost:11434/v1",
+      models: ["qwen2.5:14b", "qwen2.5:7b", "llama3.1:8b"],
+      defaultModel: "qwen2.5:14b",
+      enabled: false,
+      mode: "local",
+      hasApiKey: true,
+    },
+  ];
+}
+
+export function getWebFallbackApiKey(providerId: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(`${PROVIDER_KEYS_PREFIX}${providerId}`);
+  } catch {
+    return null;
+  }
+}
+
+function setWebFallbackApiKey(providerId: string, apiKey: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (apiKey.trim()) {
+      window.localStorage.setItem(`${PROVIDER_KEYS_PREFIX}${providerId}`, apiKey.trim());
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function deleteWebFallbackApiKey(providerId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(`${PROVIDER_KEYS_PREFIX}${providerId}`);
+  } catch {
+    // Ignore
+  }
+}
+
+function triggerBrowserDownload(defaultName: string, data: Uint8Array): void {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  const blob = new Blob([copy.buffer], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = defaultName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openBrowserFilePicker(options: {
+  extensions: string[];
+  multiple?: boolean;
+}): Promise<OpenedFileHandle[]> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined") {
+      resolve([]);
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = Boolean(options.multiple);
+    if (options.extensions.length > 0) {
+      input.accept = options.extensions
+        .map((ext) => (ext.startsWith(".") ? ext : `.${ext}`))
+        .join(",");
+    }
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      const handles: OpenedFileHandle[] = [];
+      for (const file of files) {
+        const buffer = await file.arrayBuffer();
+        const ext = file.name.includes(".")
+          ? `.${file.name.split(".").pop()?.toLowerCase() ?? ""}`
+          : "";
+        const handle: OpenedFileHandle = {
+          handleId: `web-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name,
+          extension: ext,
+        };
+        memoryFileHandles.set(handle.handleId, {
+          handle,
+          data: new Uint8Array(buffer),
+        });
+        handles.push(handle);
+      }
+      resolve(handles);
+    };
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
+function isOllamaUrl(baseUrl: string): boolean {
+  const lower = baseUrl.trim().toLowerCase();
+  return lower.includes(":11434") || lower.includes("ollama");
+}
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  return `${Math.round(mb)} MB`;
+}
+
+function diagnoseBrowserHttpError(status: number, body: string): string {
+  const preview = body.trim().slice(0, 220);
+  if (status === 401) {
+    return `认证失败 (HTTP 401)：API Key 无效、已过期或格式不正确。${preview ? `详情：${preview}` : ""}`;
+  }
+  if (status === 403) {
+    return `权限不足 (HTTP 403)：当前密钥无权访问该模型或接口。${preview ? `详情：${preview}` : ""}`;
+  }
+  if (status === 404) {
+    return `接口或模型不存在 (HTTP 404)：请检查 Base URL（如末尾 /v1）或模型 ID 是否正确。${preview ? `详情：${preview}` : ""}`;
+  }
+  if (status === 429) {
+    return `请求超限或余额不足 (HTTP 429)：触发速率限制或账户配额耗尽。${preview ? `详情：${preview}` : ""}`;
+  }
+  if (status >= 500) {
+    return `上游服务端异常 (HTTP ${status})：模型服务暂时不可用，请稍后重试。${preview ? `详情：${preview}` : ""}`;
+  }
+  return `请求失败 (HTTP ${status})${preview ? `：${preview}` : ""}`;
+}
+
+function diagnoseBrowserNetworkError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/abort|timeout/i.test(raw)) {
+    return "请求超时：请检查网络连接、代理设置或适当调大超时时间。";
+  }
+  if (/failed to fetch|networkerror|cors|load failed/i.test(raw)) {
+    return `网络请求受阻（可能是浏览器预览 CORS 跨域限制或目标服务未启动）：${raw}`;
+  }
+  return `连接失败：${raw}`;
+}
+
+function buildBrowserProtocolHeaders(
+  protocol: AiProtocol,
+  apiKey: string | null | undefined,
+  extraHeaders?: Record<string, string> | null
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      if (k.trim() && v !== undefined && v !== null) {
+        headers[k.trim()] = String(v);
+      }
+    }
+  }
+  const key = apiKey?.trim();
+  if (protocol === "anthropic") {
+    headers["anthropic-version"] = headers["anthropic-version"] ?? "2023-06-01";
+    headers["anthropic-dangerous-direct-browser-access"] = "true";
+    if (key) headers["x-api-key"] = key;
+  } else if (protocol === "google") {
+    if (key) headers["x-goog-api-key"] = key;
+  } else if (key) {
+    headers["Authorization"] = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+function dedupeAndSortModels(models: FetchedModelInfo[]): FetchedModelInfo[] {
+  const byId = new Map<string, FetchedModelInfo>();
+  for (const m of models) {
+    const id = m.id.trim();
+    if (!id) continue;
+    if (!byId.has(id)) {
+      byId.set(id, { ...m, id });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function withAbortTimeout(timeoutSecs?: number | null): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const ms = Math.max(3, Math.min(timeoutSecs ?? 30, 180)) * 1000;
+  const timer = setTimeout(() => controller.abort(), ms);
+  return {
+    signal: controller.signal,
+    cleanup: () => clearTimeout(timer),
+  };
+}
+
+function extractReplyPreview(protocol: AiProtocol, json: Record<string, any>): string | null {
+  if (protocol === "anthropic") {
+    const blocks = Array.isArray(json.content) ? json.content : [];
+    const text = blocks
+      .filter((b: any) => b?.type === "text" && typeof b.text === "string")
+      .map((b: any) => b.text)
+      .join("")
+      .trim();
+    return text ? text.slice(0, 120) : null;
+  }
+  if (protocol === "google") {
+    const parts = json.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      const text = parts
+        .filter((p: any) => typeof p?.text === "string")
+        .map((p: any) => p.text)
+        .join("")
+        .trim();
+      return text ? text.slice(0, 120) : null;
+    }
+    return null;
+  }
+  const content = json.choices?.[0]?.message?.content;
+  if (typeof content === "string" && content.trim()) {
+    return content.trim().slice(0, 120);
+  }
+  return null;
+}
+
+async function browserFetchModels(request: FetchModelsRequest): Promise<FetchModelsResult> {
+  const storedProviders =
+    safeLsGet<AiProviderView[] | null>(PROVIDERS_KEY, null) ?? getDefaultProviders();
+  const stored = request.providerId
+    ? storedProviders.find((p) => p.id === request.providerId)
+    : undefined;
+  const apiKey =
+    request.apiKey?.trim() ||
+    (request.providerId ? getWebFallbackApiKey(request.providerId) : null) ||
+    undefined;
+  const effectiveHeaders = request.headers ?? stored?.headers ?? null;
+  const { signal, cleanup } = withAbortTimeout(request.timeoutSecs ?? stored?.timeoutSecs ?? 30);
+
+  try {
+    if (request.protocol === "openai_compatible") {
+      if (isOllamaUrl(request.baseUrl)) {
+        try {
+          const parsedUrl = new URL(request.baseUrl.replace(/#$/, ""));
+          const tagsUrl = `${parsedUrl.origin}/api/tags`;
+          const resp = await fetch(tagsUrl, {
+            method: "GET",
+            headers: buildBrowserProtocolHeaders("openai_compatible", undefined, effectiveHeaders),
+            signal,
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              models?: Array<{ name?: string; model?: string; size?: number }>;
+            };
+            const ollamaModels: FetchedModelInfo[] = (data.models ?? [])
+              .map((m) => ({
+                id: String(m.name ?? m.model ?? "").trim(),
+                ownedBy: "ollama",
+                sizeLabel: typeof m.size === "number" ? formatByteSize(m.size) : null,
+              }))
+              .filter((m) => Boolean(m.id));
+            if (ollamaModels.length > 0) {
+              return { models: dedupeAndSortModels(ollamaModels), source: "ollama_tags" };
+            }
+          }
+        } catch {
+          // Fall through to standard /models endpoint
+        }
+      }
+
+      const url = resolveEndpointUrl(request.baseUrl, "/models");
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: buildBrowserProtocolHeaders("openai_compatible", apiKey, effectiveHeaders),
+        signal,
+      });
+      const text = await resp.text().catch(() => "");
+      if (!resp.ok) {
+        throw new Error(diagnoseBrowserHttpError(resp.status, text));
+      }
+      const json = JSON.parse(text) as Record<string, any>;
+      const list = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.models)
+        ? json.models
+        : [];
+      const models: FetchedModelInfo[] = list
+        .map((item: any) => ({
+          id: String(item?.id ?? item?.name ?? "").trim(),
+          name: typeof item?.name === "string" ? item.name : null,
+          ownedBy: typeof item?.owned_by === "string" ? item.owned_by : null,
+          contextWindow:
+            typeof item?.context_length === "number"
+              ? item.context_length
+              : typeof item?.context_window === "number"
+              ? item.context_window
+              : null,
+        }))
+        .filter((m: FetchedModelInfo) => Boolean(m.id));
+      return { models: dedupeAndSortModels(models), source: "openai_models" };
+    }
+
+    if (request.protocol === "google") {
+      const base = resolveEndpointUrl(request.baseUrl, "/models");
+      const sep = base.includes("?") ? "&" : "?";
+      const keyParam = apiKey ? `&key=${encodeURIComponent(apiKey)}` : "";
+      const url = `${base}${sep}pageSize=200${keyParam}`;
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: buildBrowserProtocolHeaders("google", undefined, effectiveHeaders),
+        signal,
+      });
+      const text = await resp.text().catch(() => "");
+      if (!resp.ok) {
+        throw new Error(diagnoseBrowserHttpError(resp.status, text));
+      }
+      const json = JSON.parse(text) as { models?: Array<Record<string, any>> };
+      const models: FetchedModelInfo[] = (json.models ?? [])
+        .filter((item) => {
+          const methods = item.supportedGenerationMethods;
+          if (!Array.isArray(methods)) return true;
+          return methods.includes("generateContent") || methods.includes("streamGenerateContent");
+        })
+        .map((item) => {
+          const rawName = String(item.name ?? "").replace(/^models\//, "").trim();
+          return {
+            id: rawName,
+            name: typeof item.displayName === "string" ? item.displayName : null,
+            ownedBy: "google",
+            contextWindow:
+              typeof item.inputTokenLimit === "number" ? item.inputTokenLimit : null,
+          };
+        })
+        .filter((m) => Boolean(m.id));
+      return { models: dedupeAndSortModels(models), source: "google_models" };
+    }
+
+    // Anthropic
+    const url = resolveEndpointUrl(request.baseUrl, "/models");
+    const resp = await fetch(url, {
+      method: "GET",
+      headers: buildBrowserProtocolHeaders("anthropic", apiKey, effectiveHeaders),
+      signal,
+    });
+    const text = await resp.text().catch(() => "");
+    if (!resp.ok) {
+      throw new Error(diagnoseBrowserHttpError(resp.status, text));
+    }
+    const json = JSON.parse(text) as { data?: Array<Record<string, any>> };
+    const models: FetchedModelInfo[] = (json.data ?? [])
+      .map((item) => ({
+        id: String(item.id ?? "").trim(),
+        name: typeof item.display_name === "string" ? item.display_name : null,
+        ownedBy: "anthropic",
+      }))
+      .filter((m) => Boolean(m.id));
+    return { models: dedupeAndSortModels(models), source: "anthropic_models" };
+  } catch (err) {
+    if (err instanceof Error && /HTTP \d{3}/.test(err.message)) {
+      throw err;
+    }
+    throw new Error(diagnoseBrowserNetworkError(err));
+  } finally {
+    cleanup();
+  }
+}
+
+async function browserTestConnection(
+  request: TestConnectionRequest
+): Promise<TestConnectionResult> {
+  const storedProviders =
+    safeLsGet<AiProviderView[] | null>(PROVIDERS_KEY, null) ?? getDefaultProviders();
+  const stored = request.providerId
+    ? storedProviders.find((p) => p.id === request.providerId)
+    : undefined;
+  const apiKey =
+    request.apiKey?.trim() ||
+    (request.providerId ? getWebFallbackApiKey(request.providerId) : null) ||
+    undefined;
+  const effectiveHeaders = request.headers ?? stored?.headers ?? null;
+  const modelId = request.modelId.trim();
+  const { signal, cleanup } = withAbortTimeout(request.timeoutSecs ?? stored?.timeoutSecs ?? 30);
+  const started = performance.now();
+
+  try {
+    const cleanModel = modelId.replace(/^models\//, "");
+    const headers: Record<string, string> = {
+      ...buildBrowserProtocolHeaders(
+        request.protocol,
+        request.protocol === "google" ? undefined : apiKey,
+        effectiveHeaders
+      ),
+      "Content-Type": "application/json",
+    };
+
+    let url = "";
+    let body: Record<string, unknown> = {};
+    if (request.protocol === "anthropic") {
+      url = resolveEndpointUrl(request.baseUrl, "/messages");
+      body = {
+        model: modelId,
+        max_tokens: 8,
+        messages: [{ role: "user", content: "Reply with OK" }],
+      };
+    } else if (request.protocol === "google") {
+      const base = resolveEndpointUrl(
+        request.baseUrl,
+        `/models/${encodeURIComponent(cleanModel)}:generateContent`
+      );
+      url = apiKey
+        ? `${base}${base.includes("?") ? "&" : "?"}key=${encodeURIComponent(apiKey)}`
+        : base;
+      body = {
+        contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+        generationConfig: { maxOutputTokens: 8 },
+      };
+    } else {
+      url = resolveEndpointUrl(request.baseUrl, "/chat/completions");
+      body = {
+        model: modelId,
+        messages: [{ role: "user", content: "Reply with OK" }],
+        max_tokens: 8,
+        stream: false,
+      };
+    }
+
+    let resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+    let respText = await resp.text().catch(() => "");
+
+    if (
+      request.protocol === "openai_compatible" &&
+      resp.status === 400 &&
+      respText.includes("max_completion_tokens")
+    ) {
+      resp = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: "user", content: "Reply with OK" }],
+          max_completion_tokens: 16,
+          stream: false,
+        }),
+        signal,
+      });
+      respText = await resp.text().catch(() => "");
+    }
+
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    if (!resp.ok) {
+      return {
+        ok: false,
+        latencyMs,
+        statusCode: resp.status,
+        message: diagnoseBrowserHttpError(resp.status, respText),
+        replyPreview: null,
+        supportsTools: null,
+      };
+    }
+
+    let parsed: Record<string, any> = {};
+    try {
+      parsed = JSON.parse(respText);
+    } catch {
+      // Ignore non-JSON body
+    }
+    const replyPreview = extractReplyPreview(request.protocol, parsed);
+
+    let supportsTools: boolean | null = null;
+    if (request.checkTools) {
+      try {
+        const toolBody =
+          request.protocol === "anthropic"
+            ? {
+                model: modelId,
+                max_tokens: 32,
+                messages: [{ role: "user", content: "Call ping tool now" }],
+                tools: [
+                  {
+                    name: "ping",
+                    description: "Ping connectivity check",
+                    input_schema: { type: "object", properties: {} },
+                  },
+                ],
+              }
+            : request.protocol === "google"
+            ? {
+                contents: [{ role: "user", parts: [{ text: "Call ping tool now" }] }],
+                tools: [
+                  {
+                    functionDeclarations: [
+                      {
+                        name: "ping",
+                        description: "Ping connectivity check",
+                        parameters: { type: "object", properties: {} },
+                      },
+                    ],
+                  },
+                ],
+                generationConfig: { maxOutputTokens: 32 },
+              }
+            : {
+                model: modelId,
+                messages: [{ role: "user", content: "Call ping tool now" }],
+                max_tokens: 32,
+                stream: false,
+                tools: [
+                  {
+                    type: "function",
+                    function: {
+                      name: "ping",
+                      description: "Ping connectivity check",
+                      parameters: { type: "object", properties: {} },
+                    },
+                  },
+                ],
+              };
+        const toolResp = await fetch(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(toolBody),
+          signal,
+        });
+        supportsTools = toolResp.ok;
+      } catch {
+        supportsTools = false;
+      }
+    }
+
+    return {
+      ok: true,
+      latencyMs,
+      statusCode: resp.status,
+      message: "连接测试成功，模型响应正常。",
+      replyPreview,
+      supportsTools,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Math.max(1, Math.round(performance.now() - started)),
+      statusCode: null,
+      message: diagnoseBrowserNetworkError(err),
+      replyPreview: null,
+      supportsTools: null,
+    };
+  } finally {
+    cleanup();
+  }
+}
+
+function getDefaultSyncConfig(): SyncConfigView {
+  return {
+    enabled: false,
+    provider: "none",
+    autoSync: false,
+    intervalMins: 10,
+    e2eeEnabled: false,
+    hasWebdavPassword: false,
+    hasS3Secret: false,
+    hasE2eePassphrase: false,
+    deviceId: `web-${Math.random().toString(36).slice(2, 10)}`,
+    deviceName: "浏览器预览端",
+    webdav: {
+      url: "",
+      username: "",
+      remotePath: "/UniversalOffice/",
+      concurrency: 2,
+    },
+    s3: {
+      endpoint: "",
+      region: "auto",
+      bucket: "",
+      accessKeyId: "",
+      prefix: "universal-office/",
+      forcePathStyle: true,
+    },
+    localFolder: {
+      path: "",
+      exportReadableMarkdown: true,
+    },
+  };
+}
+
+function loadBrowserSyncConfig(): SyncConfigView {
+  const defaults = getDefaultSyncConfig();
+  const stored = safeLsGet<Partial<SyncConfigView> | null>(SYNC_CONFIG_KEY, null);
+  if (!stored) {
+    safeLsSet(SYNC_CONFIG_KEY, defaults);
+    return defaults;
+  }
+  return {
+    ...defaults,
+    ...stored,
+    deviceId: stored.deviceId?.trim() || defaults.deviceId,
+    deviceName: stored.deviceName?.trim() || defaults.deviceName,
+    intervalMins:
+      typeof stored.intervalMins === "number" && Number.isFinite(stored.intervalMins)
+        ? Math.max(1, Math.round(stored.intervalMins))
+        : defaults.intervalMins,
+    webdav: {
+      ...defaults.webdav,
+      ...(stored.webdav ?? {}),
+    },
+    s3: {
+      ...defaults.s3,
+      ...(stored.s3 ?? {}),
+    },
+    localFolder: {
+      ...defaults.localFolder,
+      ...(stored.localFolder ?? {}),
+    },
+  };
+}
+
+function loadBrowserSyncStatus(): SyncStatusView {
+  const stored = safeLsGet<Partial<SyncStatusView> | null>(SYNC_STATUS_KEY, null);
+  if (!stored) {
+    return {
+      syncing: false,
+      lastSyncAt: null,
+      lastResult: null,
+      history: [],
+    };
+  }
+  return {
+    syncing: false,
+    lastSyncAt: stored.lastSyncAt ?? null,
+    lastResult: stored.lastResult ?? null,
+    history: Array.isArray(stored.history) ? stored.history : [],
+  };
+}
+
+function formatContextByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(2)} MB`;
+}
+
+const IGNORED_FOLDER_SEGMENTS = new Set([
+  "node_modules",
+  ".git",
+  ".svn",
+  ".hg",
+  "dist",
+  "build",
+  "target",
+  ".next",
+  ".turbo",
+  "__pycache__",
+  ".venv",
+]);
+
+const TEXT_FILE_EXTENSIONS = new Set([
+  ".md",
+  ".markdown",
+  ".txt",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".xml",
+  ".csv",
+  ".tsv",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".env",
+  ".log",
+  ".html",
+  ".htm",
+  ".css",
+  ".scss",
+  ".less",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".rs",
+  ".py",
+  ".go",
+  ".java",
+  ".kt",
+  ".c",
+  ".cpp",
+  ".h",
+  ".hpp",
+  ".cs",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".ps1",
+  ".sql",
+  ".graphql",
+  ".vue",
+  ".svelte",
+]);
+
+function isLikelyTextFile(file: File): boolean {
+  if (file.type && (file.type.startsWith("text/") || /json|xml|javascript|typescript|yaml|toml/.test(file.type))) {
+    return true;
+  }
+  const lower = file.name.toLowerCase();
+  const dotIdx = lower.lastIndexOf(".");
+  if (dotIdx < 0) {
+    return file.size <= 256 * 1024;
+  }
+  const ext = lower.slice(dotIdx);
+  return TEXT_FILE_EXTENSIONS.has(ext);
+}
+
+function openBrowserContextFilePicker(maxChars = 24_000): Promise<LocalContextAttachment[]> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined") {
+      resolve([]);
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    let settled = false;
+    const finish = (items: LocalContextAttachment[]) => {
+      if (settled) return;
+      settled = true;
+      resolve(items);
+    };
+
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      const limit = Math.max(500, Math.round(maxChars));
+      const results: LocalContextAttachment[] = [];
+      for (const file of files) {
+        let content = "";
+        let truncated = false;
+        if (isLikelyTextFile(file)) {
+          try {
+            const raw = await file.text();
+            truncated = raw.length > limit;
+            content = truncated ? raw.slice(0, limit) : raw;
+          } catch {
+            content = `[无法以文本形式读取文件 ${file.name}]`;
+          }
+        } else {
+          content = `[二进制或非纯文本文件：${file.name}（${formatContextByteSize(file.size)}），已跳过正文读取]`;
+        }
+        results.push({
+          kind: "local_file",
+          path: file.name,
+          name: file.name,
+          sizeBytes: file.size,
+          sizeLabel: formatContextByteSize(file.size),
+          fileCount: null,
+          truncated,
+          content,
+        });
+      }
+      finish(results);
+    };
+    input.oncancel = () => finish([]);
+    input.click();
+  });
+}
+
+function openBrowserContextFolderPicker(
+  maxFiles = 30,
+  maxChars = 24_000
+): Promise<LocalContextAttachment | null> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined") {
+      resolve(null);
+      return;
+    }
+    const input = document.createElement("input") as HTMLInputElement & {
+      webkitdirectory?: boolean;
+    };
+    input.type = "file";
+    input.multiple = true;
+    input.webkitdirectory = true;
+    input.setAttribute("webkitdirectory", "");
+    let settled = false;
+    const finish = (item: LocalContextAttachment | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(item);
+    };
+
+    input.onchange = async () => {
+      const allFiles = Array.from(input.files ?? []);
+      if (allFiles.length === 0) {
+        finish(null);
+        return;
+      }
+
+      const fileLimit = Math.max(1, Math.round(maxFiles));
+      const charLimit = Math.max(1000, Math.round(maxChars));
+
+      const filtered = allFiles
+        .filter((f) => {
+          const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+          const segments = rel.split(/[\\/]/);
+          if (segments.some((seg) => IGNORED_FOLDER_SEGMENTS.has(seg))) return false;
+          if (f.name === ".DS_Store" || f.name === "Thumbs.db") return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const ra = (a as File & { webkitRelativePath?: string }).webkitRelativePath || a.name;
+          const rb = (b as File & { webkitRelativePath?: string }).webkitRelativePath || b.name;
+          return ra.localeCompare(rb);
+        });
+
+      const firstRel =
+        (allFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath || allFiles[0].name;
+      const folderName = firstRel.split(/[\\/]/)[0] || "已选文件夹";
+      const totalBytes = filtered.reduce((acc, f) => acc + f.size, 0);
+      const selected = filtered.slice(0, fileLimit);
+      let truncated = filtered.length > selected.length;
+
+      const treeLines = selected.map((f) => {
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+        return `- ${rel} (${formatContextByteSize(f.size)})`;
+      });
+
+      const sections: string[] = [
+        `# 目录结构：${folderName}`,
+        `共扫描 ${filtered.length} 个文件（展示前 ${selected.length} 个）：`,
+        ...treeLines,
+        "",
+        "## 文本文件摘录",
+      ];
+
+      let usedChars = sections.join("\n").length;
+      const perFileBudget = Math.max(400, Math.floor(charLimit / Math.max(1, Math.min(selected.length, 10))));
+
+      for (const file of selected) {
+        if (usedChars >= charLimit) {
+          truncated = true;
+          break;
+        }
+        if (!isLikelyTextFile(file)) continue;
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        try {
+          const raw = await file.text();
+          const remaining = charLimit - usedChars;
+          const sliceBudget = Math.min(perFileBudget, remaining);
+          if (sliceBudget < 80) {
+            truncated = true;
+            break;
+          }
+          const excerpt = raw.slice(0, sliceBudget);
+          if (raw.length > sliceBudget) {
+            truncated = true;
+          }
+          const block = `\n### ${rel}\n${excerpt}${raw.length > sliceBudget ? "\n...(已截断)" : ""}`;
+          sections.push(block);
+          usedChars += block.length;
+        } catch {
+          // Skip unreadable files
+        }
+      }
+
+      const fullContent = sections.join("\n");
+      const finalContent =
+        fullContent.length > charLimit ? fullContent.slice(0, charLimit) : fullContent;
+      if (fullContent.length > charLimit) {
+        truncated = true;
+      }
+
+      finish({
+        kind: "local_folder",
+        path: folderName,
+        name: folderName,
+        sizeBytes: totalBytes,
+        sizeLabel: formatContextByteSize(totalBytes),
+        fileCount: filtered.length,
+        truncated,
+        content: finalContent,
+      });
+    };
+    input.oncancel = () => finish(null);
+    input.click();
+  });
+}
+
+// ============================================================================
+// Helper: Safe Tauri invoke with browser fallback
+// ============================================================================
+
+async function invokeOrFallback<T>(
+  cmd: string,
+  args: Record<string, unknown> | undefined,
+  fallback: () => T | Promise<T>
+): Promise<T> {
+  if (!isTauriRuntime()) {
+    return await fallback();
+  }
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    console.warn(`[tauriBridge] invoke("${cmd}") failed, falling back:`, err);
+    return await fallback();
+  }
+}
+
+// ============================================================================
+// Strongly-Typed Tauri Bridge API
+// ============================================================================
+
+export const tauriBridge = {
+  isTauri: isTauriRuntime,
+
+  // --------------------------------------------------------------------------
+  // 1. Plugin Management Domain
+  // --------------------------------------------------------------------------
+
+  async pluginList(): Promise<PluginRecord[]> {
+    return invokeOrFallback<PluginRecord[]>("plugin_list", undefined, () => []);
+  },
+
+  async pluginInstallLocal(filePath: string): Promise<PluginInstallPreview> {
+    if (!isTauriRuntime()) {
+      const filename = filePath.split(/[\\/]/).pop() ?? "custom-plugin.uop";
+      const slug = filename.replace(/\.uop$/i, "").replace(/[^a-z0-9-]/gi, "-").toLowerCase();
+      return {
+        stagingId: `staging-${Date.now()}`,
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        manifest: {
+          schemaVersion: 1,
+          id: `com.uoffice.${slug || "local"}`,
+          name: slug ? `本地插件 (${slug})` : "本地导入插件",
+          version: "1.0.0",
+          minHostVersion: "0.1.0",
+          description: `从本地包 ${filename} 解析的 Universal Office 插件包（浏览器预览模拟）。`,
+          category: "其他",
+          sizeLabel: "1.2 MB",
+          platforms: ["windows", "macos"],
+          entry: { module: "ui/index.js" },
+          permissions: ["storage:self", "ai:register-tools"],
+        },
+        warnings: ["当前运行在浏览器预览模式，仅模拟 .uop 清单解析与权限确认流程。"],
+      };
+    }
+    return invoke<PluginInstallPreview>("plugin_install_local", { filePath });
+  },
+
+  async pluginConfirmInstall(
+    stagingId: string,
+    grantedPermissions: string[]
+  ): Promise<PluginRecord | null> {
+    return invokeOrFallback<PluginRecord | null>(
+      "plugin_confirm_install",
+      { stagingId, grantedPermissions },
+      () => null
+    );
+  },
+
+  async pluginSetEnabled(pluginId: string, enabled: boolean): Promise<void> {
+    await invokeOrFallback<void>("plugin_set_enabled", { pluginId, enabled }, () => {
+      const state = safeLsGet<Record<string, StoredPluginMeta>>(PLUGIN_STATE_KEY, {});
+      state[pluginId] = {
+        enabled,
+        sortOrder: state[pluginId]?.sortOrder ?? 100,
+      };
+      safeLsSet(PLUGIN_STATE_KEY, state);
+    });
+  },
+
+  async pluginUninstall(pluginId: string, purgeData = false): Promise<void> {
+    await invokeOrFallback<void>("plugin_uninstall", { pluginId, purgeData }, () => {
+      const state = safeLsGet<Record<string, StoredPluginMeta>>(PLUGIN_STATE_KEY, {});
+      delete state[pluginId];
+      safeLsSet(PLUGIN_STATE_KEY, state);
+      if (purgeData && typeof window !== "undefined") {
+        const prefix = `${KV_PREFIX}${pluginId}:`;
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(prefix)) keysToRemove.push(k);
+        }
+        keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+      }
+    });
+  },
+
+  async pluginReorder(orderedIds: string[]): Promise<void> {
+    await invokeOrFallback<void>("plugin_reorder", { orderedIds }, () => {
+      const state = safeLsGet<Record<string, StoredPluginMeta>>(PLUGIN_STATE_KEY, {});
+      orderedIds.forEach((id, idx) => {
+        state[id] = {
+          enabled: state[id]?.enabled ?? true,
+          sortOrder: idx,
+        };
+      });
+      safeLsSet(PLUGIN_STATE_KEY, state);
+    });
+  },
+
+  getBrowserPluginState(): Record<string, StoredPluginMeta> {
+    return safeLsGet<Record<string, StoredPluginMeta>>(PLUGIN_STATE_KEY, {});
+  },
+
+  async pluginListSkills(): Promise<SkillIndexItem[]> {
+    const raw = await invokeOrFallback<
+      Array<Partial<SkillIndexItem> & { path?: string }>
+    >("plugin_list_skills", undefined, () => []);
+    return raw.map((item) => ({
+      pluginId: item.pluginId ?? "",
+      skillId: item.skillId ?? "",
+      name: item.name ?? item.skillId ?? "",
+      description: item.description ?? "",
+      skillPath: item.skillPath ?? item.path ?? "",
+    }));
+  },
+
+  async pluginReadSkill(pluginId: string, skillPath: string): Promise<string> {
+    return invokeOrFallback<string>("plugin_read_skill", { pluginId, skillPath }, () => "");
+  },
+
+  // --------------------------------------------------------------------------
+  // 2. Storage & Global Search Domain
+  // --------------------------------------------------------------------------
+
+  async storageKvGet<T = unknown>(pluginId: string, key: string): Promise<T | null> {
+    return invokeOrFallback<T | null>("storage_kv_get", { pluginId, key }, () =>
+      safeLsGet<T | null>(`${KV_PREFIX}${pluginId}:${key}`, null)
+    );
+  },
+
+  async storageKvSet<T = unknown>(pluginId: string, key: string, value: T): Promise<void> {
+    await invokeOrFallback<void>("storage_kv_set", { pluginId, key, value }, () => {
+      safeLsSet(`${KV_PREFIX}${pluginId}:${key}`, value);
+    });
+  },
+
+  async storageKvDel(pluginId: string, key: string): Promise<void> {
+    await invokeOrFallback<void>("storage_kv_del", { pluginId, key }, () => {
+      safeLsDel(`${KV_PREFIX}${pluginId}:${key}`);
+    });
+  },
+
+  async storageSqlMigrate(
+    pluginId: string,
+    version: number,
+    statements: string[]
+  ): Promise<void> {
+    await invokeOrFallback<void>(
+      "storage_sql_migrate",
+      { pluginId, version, statements },
+      () => undefined
+    );
+  },
+
+  async storageSqlQuery<T = Record<string, unknown>>(
+    pluginId: string,
+    sql: string,
+    params: unknown[] = []
+  ): Promise<T[]> {
+    return invokeOrFallback<T[]>("storage_sql_query", { pluginId, sql, params }, () => []);
+  },
+
+  async storageSqlExecute(
+    pluginId: string,
+    sql: string,
+    params: unknown[] = []
+  ): Promise<{ rowsAffected: number; lastInsertId?: number }> {
+    return invokeOrFallback<{ rowsAffected: number; lastInsertId?: number }>(
+      "storage_sql_execute",
+      { pluginId, sql, params },
+      () => ({ rowsAffected: 0 })
+    );
+  },
+
+  async searchUpsertDoc(doc: {
+    pluginId: string;
+    docId: string;
+    title: string;
+    content: string;
+    tags?: string[];
+    updatedAt?: number;
+  }): Promise<void> {
+    await invokeOrFallback<void>(
+      "search_upsert_doc",
+      {
+        pluginId: doc.pluginId,
+        docId: doc.docId,
+        title: doc.title,
+        content: doc.content,
+        tags: doc.tags ?? [],
+      },
+      () => {
+        const docs = getSearchDocs();
+        const next: StoredSearchDoc = {
+          pluginId: doc.pluginId,
+          docId: doc.docId,
+          title: doc.title,
+          content: doc.content,
+          tags: doc.tags ?? [],
+          updatedAt: doc.updatedAt ?? Date.now(),
+        };
+        const idx = docs.findIndex(
+          (d) => d.pluginId === doc.pluginId && d.docId === doc.docId
+        );
+        if (idx >= 0) {
+          docs[idx] = next;
+        } else {
+          docs.unshift(next);
+        }
+        saveSearchDocs(docs);
+      }
+    );
+  },
+
+  async searchRemoveDoc(pluginId: string, docId: string): Promise<void> {
+    await invokeOrFallback<void>("search_remove_doc", { pluginId, docId }, () => {
+      const docs = getSearchDocs().filter(
+        (d) => !(d.pluginId === pluginId && d.docId === docId)
+      );
+      saveSearchDocs(docs);
+    });
+  },
+
+  async searchQuery(
+    query: string,
+    pluginIds?: string[],
+    limit = 20
+  ): Promise<SearchHit[]> {
+    return invokeOrFallback<SearchHit[]>(
+      "search_query",
+      { query, pluginIds, limit },
+      () => {
+        const q = query.trim().toLowerCase();
+        const docs = getSearchDocs().filter((d) =>
+          pluginIds && pluginIds.length > 0 ? pluginIds.includes(d.pluginId) : true
+        );
+        if (!q) {
+          return docs.slice(0, limit).map((d) => ({
+            pluginId: d.pluginId,
+            docId: d.docId,
+            title: d.title,
+            snippet: d.content.slice(0, 120),
+            tags: d.tags,
+            updatedAt: d.updatedAt,
+          }));
+        }
+        const matched: Array<{ doc: StoredSearchDoc; score: number }> = [];
+        for (const d of docs) {
+          const titleLower = d.title.toLowerCase();
+          const contentLower = d.content.toLowerCase();
+          const tagsLower = d.tags.join(" ").toLowerCase();
+          let score = 0;
+          if (titleLower.includes(q)) score += 10;
+          if (tagsLower.includes(q)) score += 5;
+          if (contentLower.includes(q)) score += 3;
+          if (score > 0) {
+            matched.push({ doc: d, score });
+          }
+        }
+        matched.sort((a, b) => b.score - a.score || b.doc.updatedAt - a.doc.updatedAt);
+        return matched.slice(0, limit).map(({ doc, score }) => {
+          const idx = doc.content.toLowerCase().indexOf(q);
+          const start = Math.max(0, idx - 30);
+          const snippet =
+            idx >= 0
+              ? `${start > 0 ? "…" : ""}${doc.content.slice(start, start + 140)}`
+              : doc.content.slice(0, 140);
+          return {
+            pluginId: doc.pluginId,
+            docId: doc.docId,
+            title: doc.title,
+            snippet,
+            tags: doc.tags,
+            score,
+            updatedAt: doc.updatedAt,
+          };
+        });
+      }
+    );
+  },
+
+  // --------------------------------------------------------------------------
+  // 3. AI Provider, Sessions & Streaming Proxy Domain
+  // --------------------------------------------------------------------------
+
+  async aiProviderList(): Promise<AiProviderView[]> {
+    const fromBackend = await invokeOrFallback<AiProviderView[]>(
+      "ai_provider_list",
+      undefined,
+      () => {
+        const saved = safeLsGet<AiProviderView[] | null>(PROVIDERS_KEY, null);
+        const list = saved && saved.length > 0 ? saved : getDefaultProviders();
+        return list.map((p) => {
+          const isLocal =
+            p.mode === "local" ||
+            p.id === "ollama" ||
+            p.baseUrl.includes("localhost") ||
+            p.baseUrl.includes("127.0.0.1");
+          const hasStoredWebKey = Boolean(getWebFallbackApiKey(p.id));
+          return {
+            ...p,
+            mode: p.mode ?? (isLocal ? "local" : "cloud"),
+            hasApiKey: isLocal ? true : Boolean(hasStoredWebKey || p.hasApiKey),
+            keyStorage: isLocal ? "none" : hasStoredWebKey ? "memory" : "none",
+          };
+        });
+      }
+    );
+    if (isTauriRuntime() && fromBackend.length === 0) {
+      return getDefaultProviders();
+    }
+    return fromBackend.map((p) => ({
+      ...p,
+      mode:
+        p.mode ??
+        (p.id === "ollama" || p.baseUrl.includes("localhost") || p.baseUrl.includes("127.0.0.1")
+          ? "local"
+          : "cloud"),
+    }));
+  },
+
+  async aiProviderSave(
+    provider: AiProviderConfig,
+    apiKey?: string,
+    clearApiKey?: boolean
+  ): Promise<void> {
+    await invokeOrFallback<void>(
+      "ai_provider_save",
+      {
+        provider,
+        apiKey: apiKey?.trim() ? apiKey.trim() : undefined,
+        clearApiKey: clearApiKey ? true : undefined,
+      },
+      () => {
+        const list =
+          safeLsGet<AiProviderView[] | null>(PROVIDERS_KEY, null) ?? getDefaultProviders();
+        if (clearApiKey) {
+          deleteWebFallbackApiKey(provider.id);
+        } else if (apiKey && apiKey.trim()) {
+          setWebFallbackApiKey(provider.id, apiKey);
+        }
+        const existingIdx = list.findIndex((p) => p.id === provider.id);
+        const existing = existingIdx >= 0 ? list[existingIdx] : undefined;
+        const isLocal =
+          provider.mode === "local" ||
+          provider.id === "ollama" ||
+          provider.baseUrl.includes("localhost") ||
+          provider.baseUrl.includes("127.0.0.1");
+        const hasKeyNow = clearApiKey
+          ? isLocal
+          : isLocal ||
+            Boolean(apiKey?.trim()) ||
+            Boolean(getWebFallbackApiKey(provider.id)) ||
+            Boolean(existing?.hasApiKey);
+        const nextView: AiProviderView = {
+          ...provider,
+          hasApiKey: hasKeyNow,
+          keyStorage: isLocal ? "none" : hasKeyNow ? "memory" : "none",
+          updatedAt: Date.now(),
+        };
+        if (existingIdx >= 0) {
+          list[existingIdx] = nextView;
+        } else {
+          list.push(nextView);
+        }
+        safeLsSet(PROVIDERS_KEY, list);
+      }
+    );
+  },
+
+  async aiProviderDelete(providerId: string): Promise<void> {
+    await invokeOrFallback<void>("ai_provider_delete", { providerId }, () => {
+      const list = (
+        safeLsGet<AiProviderView[] | null>(PROVIDERS_KEY, null) ?? getDefaultProviders()
+      ).filter((p) => p.id !== providerId);
+      deleteWebFallbackApiKey(providerId);
+      safeLsSet(PROVIDERS_KEY, list);
+    });
+  },
+
+  async aiProviderFetchModels(request: FetchModelsRequest): Promise<FetchModelsResult> {
+    if (isTauriRuntime()) {
+      return invoke<FetchModelsResult>("ai_provider_fetch_models", { request });
+    }
+    return browserFetchModels(request);
+  },
+
+  async aiProviderTestConnection(
+    request: TestConnectionRequest
+  ): Promise<TestConnectionResult> {
+    if (isTauriRuntime()) {
+      return invoke<TestConnectionResult>("ai_provider_test_connection", { request });
+    }
+    return browserTestConnection(request);
+  },
+
+  async aiSessionList(): Promise<AiSessionRecord[]> {
+    return invokeOrFallback<AiSessionRecord[]>("ai_session_list", undefined, () => {
+      const sessions = safeLsGet<AiSessionRecord[]>(AI_SESSIONS_KEY, []);
+      return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+    });
+  },
+
+  async aiSessionSave(session: AiSessionRecord): Promise<void> {
+    await invokeOrFallback<void>("ai_session_save", { session }, () => {
+      const sessions = safeLsGet<AiSessionRecord[]>(AI_SESSIONS_KEY, []);
+      const idx = sessions.findIndex((s) => s.id === session.id);
+      if (idx >= 0) {
+        sessions[idx] = session;
+      } else {
+        sessions.unshift(session);
+      }
+      sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+      safeLsSet(AI_SESSIONS_KEY, sessions);
+    });
+  },
+
+  async aiSessionDelete(sessionId: string): Promise<void> {
+    await invokeOrFallback<void>("ai_session_delete", { sessionId }, () => {
+      const sessions = safeLsGet<AiSessionRecord[]>(AI_SESSIONS_KEY, []).filter(
+        (s) => s.id !== sessionId
+      );
+      safeLsSet(AI_SESSIONS_KEY, sessions);
+      safeLsDel(`${AI_MESSAGES_PREFIX}${sessionId}`);
+    });
+  },
+
+  async aiMessageList(sessionId: string): Promise<AiMessageRecord[]> {
+    return invokeOrFallback<AiMessageRecord[]>("ai_message_list", { sessionId }, () => {
+      const msgs = safeLsGet<AiMessageRecord[]>(`${AI_MESSAGES_PREFIX}${sessionId}`, []);
+      return [...msgs].sort((a, b) => a.createdAt - b.createdAt);
+    });
+  },
+
+  async aiMessageSave(message: AiMessageRecord): Promise<void> {
+    await invokeOrFallback<void>("ai_message_save", { message }, () => {
+      const key = `${AI_MESSAGES_PREFIX}${message.sessionId}`;
+      const msgs = safeLsGet<AiMessageRecord[]>(key, []);
+      const idx = msgs.findIndex((m) => m.id === message.id);
+      if (idx >= 0) {
+        msgs[idx] = message;
+      } else {
+        msgs.push(message);
+      }
+      msgs.sort((a, b) => a.createdAt - b.createdAt);
+      safeLsSet(key, msgs);
+    });
+  },
+
+  async aiStreamRequest(
+    args: {
+      requestId: string;
+      providerId: string;
+      endpointPath: string;
+      body: Record<string, unknown>;
+    },
+    onChunk: (event: AiStreamEvent) => void
+  ): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("ai_stream_request requires Tauri runtime; use browser fetch transport.");
+    }
+    const channel = new Channel<AiStreamEvent>();
+    channel.onmessage = (msg) => {
+      onChunk(msg);
+    };
+    await invoke<void>("ai_stream_request", {
+      requestId: args.requestId,
+      providerId: args.providerId,
+      endpointPath: args.endpointPath,
+      body: args.body,
+      onChunk: channel,
+    });
+  },
+
+  async aiAbortRequest(requestId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("ai_abort_request", { requestId });
+    } catch {
+      // Ignore abort race
+    }
+  },
+
+  // --------------------------------------------------------------------------
+  // 4. File & Proxied Network Domain
+  // --------------------------------------------------------------------------
+
+  async filePickAndRegister(
+    pluginId: string,
+    extensions: string[],
+    multiple = false
+  ): Promise<OpenedFileHandle[]> {
+    return invokeOrFallback<OpenedFileHandle[]>(
+      "file_pick_and_register",
+      { pluginId, extensions, multiple },
+      () => openBrowserFilePicker({ extensions, multiple })
+    );
+  },
+
+  async fileReadBinary(pluginId: string, handleId: string): Promise<Uint8Array> {
+    return invokeOrFallback<Uint8Array>(
+      "file_read_binary",
+      { pluginId, handleId },
+      () => {
+        const entry = memoryFileHandles.get(handleId);
+        if (!entry) {
+          throw new Error(`File handle not found: ${handleId}`);
+        }
+        return entry.data;
+      }
+    ).then((res) => (res instanceof Uint8Array ? res : new Uint8Array(res as unknown as number[])));
+  },
+
+  async fileWriteBinary(
+    pluginId: string,
+    handleId: string,
+    data: Uint8Array
+  ): Promise<void> {
+    await invokeOrFallback<void>(
+      "file_write_binary",
+      { pluginId, handleId, data: Array.from(data) },
+      () => {
+        const entry = memoryFileHandles.get(handleId);
+        if (entry) {
+          entry.data = data;
+          triggerBrowserDownload(entry.handle.name, data);
+        }
+      }
+    );
+  },
+
+  async fileSaveAs(
+    pluginId: string,
+    defaultName: string,
+    data: Uint8Array
+  ): Promise<OpenedFileHandle | null> {
+    return invokeOrFallback<OpenedFileHandle | null>(
+      "file_save_as",
+      { pluginId, defaultName, data: Array.from(data) },
+      () => {
+        triggerBrowserDownload(defaultName, data);
+        const ext = defaultName.includes(".")
+          ? `.${defaultName.split(".").pop()?.toLowerCase() ?? ""}`
+          : "";
+        return {
+          handleId: `web-saved-${Date.now()}`,
+          name: defaultName,
+          extension: ext,
+        };
+      }
+    );
+  },
+
+  async fileReadImageDataUrl(path: string, maxBytes?: number): Promise<LocalImageFile> {
+    if (isTauriRuntime()) {
+      return invoke<LocalImageFile>("file_read_image_data_url", {
+        path,
+        maxBytes: maxBytes ?? null,
+      });
+    }
+    throw new Error(
+      "浏览器预览模式无法直接按本地路径读取图片，请在桌面端拖入图片或通过插入图片按钮选择文件。"
+    );
+  },
+
+  async netProxyFetch(
+    pluginId: string,
+    url: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string }
+  ): Promise<NetProxyResponse> {
+    return invokeOrFallback<NetProxyResponse>(
+      "net_proxy_fetch",
+      {
+        pluginId,
+        url,
+        method: init?.method ?? "GET",
+        headers: init?.headers ?? {},
+        body: init?.body,
+      },
+      async () => {
+        const resp = await fetch(url, {
+          method: init?.method ?? "GET",
+          headers: init?.headers,
+          body: init?.body,
+        });
+        const headers: Record<string, string> = {};
+        resp.headers.forEach((v, k) => {
+          headers[k] = v;
+        });
+        return {
+          status: resp.status,
+          headers,
+          body: await resp.text(),
+        };
+      }
+    );
+  },
+
+  // --------------------------------------------------------------------------
+  // 5. System Info & Desktop Window Controls
+  // --------------------------------------------------------------------------
+
+  async systemGetInfo(): Promise<SystemInfo> {
+    const fallbackPlatform = detectClientPlatform();
+    const fallbackDefaultDir = getBrowserDefaultDataDir(fallbackPlatform);
+    const fallbackSep = fallbackPlatform === "macos" ? "/" : "\\";
+    const simState = safeLsGet<SimulatedDataDirState>(BROWSER_DATA_DIR_KEY, {});
+    const simActiveDir = simState.activeDataDir?.trim() || fallbackDefaultDir;
+    const simIsCustom = simActiveDir !== fallbackDefaultDir;
+
+    const raw = await invokeOrFallback<
+      Partial<SystemInfo> & { appName?: string; arch?: string }
+    >("system_get_info", undefined, () => ({
+      appVersion: "0.1.0",
+      platform: fallbackPlatform,
+      vaultPath: `${simActiveDir}${fallbackSep}data`,
+      dataDir: simActiveDir,
+      pluginsDir: `${simActiveDir}${fallbackSep}plugins`,
+      runtime: "browser",
+      defaultDataDir: fallbackDefaultDir,
+      isCustomDataDir: simIsCustom,
+      pendingDataDir: simState.pendingDataDir ?? null,
+    }));
+    const sep = (raw.dataDir ?? "").includes("\\") ? "\\" : "/";
+    const baseDir = raw.dataDir ?? simActiveDir;
+    return {
+      appVersion: raw.appVersion ?? "0.1.0",
+      platform: (raw.platform as Platform) ?? fallbackPlatform,
+      dataDir: baseDir,
+      vaultPath: raw.vaultPath ?? `${baseDir}${sep}data`,
+      pluginsDir: raw.pluginsDir ?? `${baseDir}${sep}plugins`,
+      runtime: isTauriRuntime() ? "tauri" : raw.runtime ?? "browser",
+      defaultDataDir: raw.defaultDataDir ?? fallbackDefaultDir,
+      isCustomDataDir: Boolean(raw.isCustomDataDir),
+      pendingDataDir: raw.pendingDataDir ?? null,
+    };
+  },
+
+  async systemOpenDataDir(): Promise<void> {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    await invoke<void>("system_open_data_dir");
+  },
+
+  async systemPickDirectory(): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return invoke<string | null>("system_pick_directory");
+  },
+
+  async systemSetDataDir(
+    newDir: string,
+    migrateData: boolean
+  ): Promise<DataDirChangeResult> {
+    const trimmed = newDir.trim();
+    if (!isTauriRuntime()) {
+      const prev = safeLsGet<SimulatedDataDirState>(BROWSER_DATA_DIR_KEY, {});
+      safeLsSet(BROWSER_DATA_DIR_KEY, {
+        ...prev,
+        pendingDataDir: trimmed,
+      });
+      return {
+        ok: true,
+        targetDir: trimmed,
+        migrated: migrateData,
+        requiresRestart: true,
+        message: "浏览器预览模式已记录目标路径（桌面端将执行真实数据迁移并重启生效）",
+      };
+    }
+    return invoke<DataDirChangeResult>("system_set_data_dir", {
+      newDir: trimmed,
+      migrateData,
+    });
+  },
+
+  async systemResetDataDir(migrateData: boolean): Promise<DataDirChangeResult> {
+    if (!isTauriRuntime()) {
+      const defaultDir = getBrowserDefaultDataDir(detectClientPlatform());
+      const prev = safeLsGet<SimulatedDataDirState>(BROWSER_DATA_DIR_KEY, {});
+      safeLsSet(BROWSER_DATA_DIR_KEY, {
+        ...prev,
+        pendingDataDir: defaultDir,
+      });
+      return {
+        ok: true,
+        targetDir: defaultDir,
+        migrated: migrateData,
+        requiresRestart: true,
+        message: "浏览器预览模式已记录恢复默认目录（桌面端将执行真实数据迁移并重启生效）",
+      };
+    }
+    return invoke<DataDirChangeResult>("system_reset_data_dir", {
+      migrateData,
+    });
+  },
+
+  async systemRestartApp(): Promise<void> {
+    if (!isTauriRuntime()) {
+      const defaultDir = getBrowserDefaultDataDir(detectClientPlatform());
+      const prev = safeLsGet<SimulatedDataDirState>(BROWSER_DATA_DIR_KEY, {});
+      if (prev.pendingDataDir) {
+        safeLsSet(BROWSER_DATA_DIR_KEY, {
+          activeDataDir:
+            prev.pendingDataDir === defaultDir ? undefined : prev.pendingDataDir,
+          pendingDataDir: null,
+        });
+      }
+      if (typeof window !== "undefined") {
+        window.location.reload();
+      }
+      return;
+    }
+    await invoke<void>("system_restart_app");
+  },
+
+  async windowMinimize(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
+
+  async windowToggleMaximize(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    try {
+      return await invoke<boolean>("system_toggle_maximize");
+    } catch {
+      try {
+        const win = getCurrentWindow();
+        await win.toggleMaximize();
+        return await win.isMaximized();
+      } catch {
+        return false;
+      }
+    }
+  },
+
+  async windowIsMaximized(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    try {
+      return await getCurrentWindow().isMaximized();
+    } catch {
+      return false;
+    }
+  },
+
+  async windowClose(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
+
+  async systemGetAutostart(): Promise<AutostartState> {
+    return invokeOrFallback<AutostartState>(
+      "system_get_autostart",
+      undefined,
+      () => ({ ...DEFAULT_BROWSER_AUTOSTART })
+    );
+  },
+
+  async systemSetAutostart(enabled: boolean, minimized: boolean): Promise<AutostartState> {
+    if (!isTauriRuntime()) {
+      return { ...DEFAULT_BROWSER_AUTOSTART };
+    }
+    return invoke<AutostartState>("system_set_autostart", { enabled, minimized });
+  },
+
+  async systemListFonts(): Promise<SystemFontInfo[]> {
+    return invokeOrFallback<SystemFontInfo[]>(
+      "system_list_fonts",
+      undefined,
+      () => BROWSER_FALLBACK_FONTS.map((f) => ({ ...f }))
+    );
+  },
+
+  async systemResetWindowState(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("system_reset_window_state");
+  },
+
+  async systemShowMainWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("system_show_main_window");
+    } catch {
+      // Ignore if backend command is unavailable
+    }
+  },
+
+  async systemSetCloseBehavior(behavior: CloseBehavior): Promise<void> {
+    if (!isTauriRuntime()) {
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(CLOSE_BEHAVIOR_KEY, behavior);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return;
+    }
+    try {
+      await invoke<void>("system_set_close_behavior", { behavior });
+    } catch {
+      // Ignore if backend command is unavailable
+    }
+  },
+
+  async systemUpdateTrayLabels(labels: {
+    showLabel: string;
+    settingsLabel: string;
+    quitLabel: string;
+  }): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("system_update_tray_labels", {
+        showLabel: labels.showLabel,
+        settingsLabel: labels.settingsLabel,
+        quitLabel: labels.quitLabel,
+      });
+    } catch {
+      // Ignore if tray is unavailable on current platform
+    }
+  },
+
+  async windowSetZoom(factor: number): Promise<void> {
+    if (detectIsAndroid() || detectIsMobileLayout()) {
+      return;
+    }
+    const safeFactor = Number.isFinite(factor)
+      ? Math.max(0.5, Math.min(2.0, factor))
+      : 1;
+    if (isTauriRuntime()) {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        await getCurrentWebview().setZoom(safeFactor);
+        if (typeof document !== "undefined") {
+          const rootStyle = document.documentElement.style as CSSStyleDeclaration & { zoom: string };
+          rootStyle.zoom = "";
+          rootStyle.width = "";
+          rootStyle.height = "";
+        }
+        return;
+      } catch {
+        // Fallback to CSS zoom below
+      }
+    }
+    if (typeof document !== "undefined") {
+      const rootStyle = document.documentElement.style as CSSStyleDeclaration & { zoom: string };
+      if (safeFactor === 1) {
+        rootStyle.zoom = "";
+        rootStyle.width = "";
+        rootStyle.height = "";
+      } else {
+        rootStyle.zoom = String(safeFactor);
+        rootStyle.width = `calc(100vw / ${safeFactor})`;
+        rootStyle.height = `calc(100vh / ${safeFactor})`;
+      }
+    }
+  },
+
+  // --------------------------------------------------------------------------
+  // 6. Cloud Sync & Local AI Context Domain
+  // --------------------------------------------------------------------------
+
+  async syncGetConfig(): Promise<SyncConfigView> {
+    return invokeOrFallback<SyncConfigView>("sync_get_config", undefined, () =>
+      loadBrowserSyncConfig()
+    );
+  },
+
+  async syncSaveConfig(config: SyncConfigInput): Promise<SyncConfigView> {
+    if (isTauriRuntime()) {
+      return invoke<SyncConfigView>("sync_save_config", { config });
+    }
+    const prev = loadBrowserSyncConfig();
+    const hasWebdavPassword = config.clearWebdavPassword
+      ? false
+      : Boolean(config.webdavPassword?.trim()) || prev.hasWebdavPassword;
+    const hasS3Secret = config.clearS3SecretKey
+      ? false
+      : Boolean(config.s3SecretKey?.trim()) || prev.hasS3Secret;
+    const hasE2eePassphrase = config.clearE2eePassphrase
+      ? false
+      : Boolean(config.e2eePassphrase?.trim()) || prev.hasE2eePassphrase;
+
+    const next: SyncConfigView = {
+      enabled: Boolean(config.enabled),
+      provider: config.provider,
+      autoSync: Boolean(config.autoSync),
+      intervalMins: Math.max(1, Math.round(config.intervalMins || 10)),
+      e2eeEnabled: Boolean(config.e2eeEnabled),
+      hasWebdavPassword,
+      hasS3Secret,
+      hasE2eePassphrase,
+      deviceId: prev.deviceId,
+      deviceName: config.deviceName?.trim() || prev.deviceName,
+      webdav: {
+        url: config.webdav.url.trim(),
+        username: config.webdav.username.trim(),
+        remotePath: config.webdav.remotePath.trim() || "/UniversalOffice/",
+        concurrency: Math.max(1, Math.min(8, Math.round(config.webdav.concurrency || 2))),
+      },
+      s3: {
+        endpoint: config.s3.endpoint.trim(),
+        region: config.s3.region.trim() || "auto",
+        bucket: config.s3.bucket.trim(),
+        accessKeyId: config.s3.accessKeyId.trim(),
+        prefix: config.s3.prefix.trim() || "universal-office/",
+        forcePathStyle: Boolean(config.s3.forcePathStyle),
+      },
+      localFolder: {
+        path: config.localFolder.path.trim(),
+        exportReadableMarkdown: Boolean(config.localFolder.exportReadableMarkdown),
+      },
+    };
+    safeLsSet(SYNC_CONFIG_KEY, next);
+    return next;
+  },
+
+  async syncTestConnection(config?: SyncConfigInput): Promise<SyncTestResult> {
+    if (isTauriRuntime()) {
+      return invoke<SyncTestResult>("sync_test_connection", { config: config ?? null });
+    }
+    const stored = loadBrowserSyncConfig();
+    const provider = config?.provider ?? stored.provider;
+    const e2eeEnabled = config?.e2eeEnabled ?? stored.e2eeEnabled;
+    const webdav = config?.webdav ?? stored.webdav;
+    const s3 = config?.s3 ?? stored.s3;
+    const localFolder = config?.localFolder ?? stored.localFolder;
+
+    const hasWebdavPwd = config?.clearWebdavPassword
+      ? false
+      : Boolean(config?.webdavPassword?.trim()) || stored.hasWebdavPassword;
+    const hasS3Sec = config?.clearS3SecretKey
+      ? false
+      : Boolean(config?.s3SecretKey?.trim()) || stored.hasS3Secret;
+    const hasE2eePwd = config?.clearE2eePassphrase
+      ? false
+      : Boolean(config?.e2eePassphrase?.trim()) || stored.hasE2eePassphrase;
+
+    if (provider === "none") {
+      return {
+        ok: false,
+        latencyMs: 1,
+        message: "请先选择同步方式（WebDAV、S3 对象存储或本地同步目录）。",
+      };
+    }
+
+    if (provider === "webdav") {
+      if (!webdav.url.trim()) {
+        return { ok: false, latencyMs: 1, message: "请填写 WebDAV 服务器地址（URL）。" };
+      }
+      try {
+        const parsed = new URL(webdav.url.trim());
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { ok: false, latencyMs: 1, message: "WebDAV 地址必须以 http:// 或 https:// 开头。" };
+        }
+      } catch {
+        return { ok: false, latencyMs: 1, message: "WebDAV 服务器地址格式无效。" };
+      }
+      if (!webdav.username.trim()) {
+        return { ok: false, latencyMs: 1, message: "请填写 WebDAV 用户名。" };
+      }
+      if (!hasWebdavPwd) {
+        return { ok: false, latencyMs: 1, message: "请填写 WebDAV 密码或应用专用密码。" };
+      }
+    } else if (provider === "s3") {
+      if (!s3.endpoint.trim()) {
+        return { ok: false, latencyMs: 1, message: "请填写 S3 Endpoint 地址。" };
+      }
+      try {
+        new URL(s3.endpoint.trim());
+      } catch {
+        return { ok: false, latencyMs: 1, message: "S3 Endpoint 地址格式无效。" };
+      }
+      if (!s3.bucket.trim()) {
+        return { ok: false, latencyMs: 1, message: "请填写 S3 Bucket 名称。" };
+      }
+      if (!s3.accessKeyId.trim() || !hasS3Sec) {
+        return { ok: false, latencyMs: 1, message: "请填写完整的 Access Key ID 与 Secret Access Key。" };
+      }
+    } else if (provider === "local_folder") {
+      if (!localFolder.path.trim()) {
+        return { ok: false, latencyMs: 1, message: "请先选择或填写本地同步文件夹路径。" };
+      }
+    }
+
+    if (e2eeEnabled && !hasE2eePwd) {
+      return {
+        ok: false,
+        latencyMs: 1,
+        message: "已开启端到端加密（E2EE），请先设置加密口令。",
+      };
+    }
+
+    return {
+      ok: true,
+      latencyMs: 12,
+      message: "浏览器预览模式：配置格式校验通过（实际网络同步请在桌面端运行）",
+    };
+  },
+
+  async syncRunNow(): Promise<SyncRunResult> {
+    if (isTauriRuntime()) {
+      return invoke<SyncRunResult>("sync_run_now");
+    }
+    const cfg = loadBrowserSyncConfig();
+    const now = Date.now();
+    if (!cfg.enabled || cfg.provider === "none") {
+      return {
+        ok: false,
+        provider: cfg.provider,
+        uploaded: 0,
+        downloaded: 0,
+        deleted: 0,
+        conflicts: 0,
+        skipped: 0,
+        durationMs: 4,
+        timestamp: now,
+        message: "同步未启用或尚未选择同步提供方。",
+        conflictTitles: [],
+      };
+    }
+
+    const result: SyncRunResult = {
+      ok: true,
+      provider: cfg.provider,
+      uploaded: 0,
+      downloaded: 0,
+      deleted: 0,
+      conflicts: 0,
+      skipped: 1,
+      durationMs: 42,
+      timestamp: now,
+      message: "浏览器预览模式：已完成模拟同步校验（实际数据同步请在桌面端运行）",
+      conflictTitles: [],
+    };
+
+    const prevStatus = loadBrowserSyncStatus();
+    const nextStatus: SyncStatusView = {
+      syncing: false,
+      lastSyncAt: now,
+      lastResult: result,
+      history: [result, ...prevStatus.history].slice(0, 20),
+    };
+    safeLsSet(SYNC_STATUS_KEY, nextStatus);
+    return result;
+  },
+
+  async syncGetStatus(): Promise<SyncStatusView> {
+    return invokeOrFallback<SyncStatusView>("sync_get_status", undefined, () =>
+      loadBrowserSyncStatus()
+    );
+  },
+
+  async aiPickContextFiles(maxChars?: number): Promise<LocalContextAttachment[]> {
+    if (isTauriRuntime()) {
+      return invoke<LocalContextAttachment[]>("ai_pick_context_files", {
+        maxChars: maxChars ?? null,
+      });
+    }
+    return openBrowserContextFilePicker(maxChars ?? 24_000);
+  },
+
+  async aiPickContextFolder(
+    maxFiles?: number,
+    maxChars?: number
+  ): Promise<LocalContextAttachment | null> {
+    if (isTauriRuntime()) {
+      return invoke<LocalContextAttachment | null>("ai_pick_context_folder", {
+        maxFiles: maxFiles ?? null,
+        maxChars: maxChars ?? null,
+      });
+    }
+    return openBrowserContextFolderPicker(maxFiles ?? 30, maxChars ?? 24_000);
+  },
+
+  async aiReadContextPath(
+    path: string,
+    maxChars?: number
+  ): Promise<LocalContextAttachment> {
+    if (isTauriRuntime()) {
+      return invoke<LocalContextAttachment>("ai_read_context_path", {
+        path,
+        maxChars: maxChars ?? null,
+      });
+    }
+    throw new Error(
+      "浏览器预览模式无法直接按本地路径读取文件，请通过「挂载本地文件 / 文件夹」重新选择。"
+    );
+  },
+};

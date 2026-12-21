@@ -1,0 +1,50 @@
+{
+  "$schema": "../../packages/plugin-sdk/manifest.schema.json",
+  "schemaVersion": 1,
+  "id": "com.example.starter",
+  "name": "Starter Plugin",
+  "version": "0.1.0",
+  "minHostVersion": "0.1.0",
+  "description": "Universal Office 开源插件脚手架示例：演示本地 KV 持久化、AI 读写工具、技能说明书与暗色模式主题变量。",
+  "category": "其他",
+  "author": {
+    "name": "Community Author"
+  },
+  "platforms": ["windows", "macos", "android"],
+  "entry": {
+    "module": "ui/index.js",
+    "style": "ui/style.css"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "starter.workspace",
+        "title": "Starter Plugin",
+        "icon": "sparkles",
+        "location": "sidebar",
+        "mobileTab": true
+      }
+    ],
+    "commands": [
+      {
+        "id": "starter.quick-add",
+        "title": "快速添加一条示例待办",
+        "shortcut": "Mod+Shift+K"
+      }
+    ],
+    "skills": [
+      {
+        "id": "starter-guide",
+        "path": "skills/starter-guide/SKILL.md",
+        "name": "Starter Plugin 协作指南",
+        "description": "查询与新增 Starter Plugin 中的本地清单条目，并在写入前展示安全确认卡片。"
+      }
+    ]
+  },
+  "permissions": [
+    "storage:self",
+    "ai:register-tools",
+    "ai:register-skills",
+    "ai:read-active-context"
+  ]
+}

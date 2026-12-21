@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Universal Office",
+  "version": "0.1.0",
+  "identifier": "com.uoffice.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Universal Office",
+        "width": 1600,
+        "height": 960,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "decorations": false,
+        "resizable": true,
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#FFFFFF"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' blob: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 ws://localhost:1420; script-src 'self' 'unsafe-eval' uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420; style-src 'self' 'unsafe-inline' uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 https://fonts.googleapis.com; font-src 'self' data: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 https://fonts.gstatic.com; img-src 'self' data: blob: uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420; connect-src 'self' blob: ipc: http://ipc.localhost https://ipc.localhost uplugin: http://uplugin.localhost https://uplugin.localhost http://localhost:1420 ws://localhost:1420"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

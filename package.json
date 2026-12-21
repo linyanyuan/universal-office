@@ -1,0 +1,22 @@
+{
+  "name": "universal-office-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "plugins/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@uoffice/app",
+    "build": "npm run build --workspace=@uoffice/app",
+    "typecheck": "npm run typecheck --workspace=@uoffice/plugin-sdk && npm run typecheck --workspace=@uoffice/app",
+    "tauri:dev": "npm run tauri:dev --workspace=@uoffice/app",
+    "tauri:build": "npm run tauri:build --workspace=@uoffice/app",
+    "tauri:android:dev": "npm run tauri:android:dev --workspace=@uoffice/app",
+    "tauri:android:build": "npm run tauri:android:build --workspace=@uoffice/app",
+    "plugin:init": "node scripts/uoffice-plugin-cli.mjs init",
+    "plugin:validate": "node scripts/uoffice-plugin-cli.mjs validate",
+    "plugin:pack": "node scripts/uoffice-plugin-cli.mjs pack"
+  }
+}

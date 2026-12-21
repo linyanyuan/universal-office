@@ -1,0 +1,328 @@
+import { useEffect, useRef, useState } from "react";
+import { Blocks, Settings } from "lucide-react";
+import { PluginIcon } from "@/components/shell/PluginIcon";
+import { useT } from "@/i18n";
+import { usePluginStore } from "@/stores/pluginStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
+
+const DRAG_ACTIVATION_THRESHOLD_PX = 6;
+
+type DropPosition = "before" | "after";
+
+interface PointerDragState {
+  fromIndex: number;
+  hoverIndex: number;
+  position: DropPosition;
+}
+
+function computeTargetIndex(
+  fromIndex: number,
+  hoverIndex: number,
+  position: DropPosition
+): number {
+  const slot = position === "before" ? hoverIndex : hoverIndex + 1;
+  return fromIndex < slot ? slot - 1 : slot;
+}
+
+export function ActivityRail() {
+  const { t } = useT();
+  const plugins = usePluginStore((s) => s.plugins);
+  const railOrder = usePluginStore((s) => s.railOrder);
+  const reorderRail = usePluginStore((s) => s.reorderRail);
+  const getRailPlugins = usePluginStore((s) => s.getRailPlugins);
+
+  const activeView = useWorkspaceStore((s) => s.activeView);
+  const activePluginId = useWorkspaceStore((s) => s.activePluginId);
+  const openPluginView = useWorkspaceStore((s) => s.openPluginView);
+  const openSystemView = useWorkspaceStore((s) => s.openSystemView);
+  const addToast = useWorkspaceStore((s) => s.addToast);
+
+  const [dragState, setDragState] = useState<PointerDragState | null>(null);
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const suppressClickRef = useRef(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  // Depend on plugins + railOrder for reactivity
+  void plugins;
+  void railOrder;
+  const railPlugins = getRailPlugins();
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
+
+  const findDropTarget = (
+    clientY: number,
+    itemCount: number
+  ): { hoverIndex: number; position: DropPosition } | null => {
+    const rects: Array<{ index: number; rect: DOMRect }> = [];
+    for (let i = 0; i < itemCount; i++) {
+      const el = itemRefs.current[i];
+      if (el) {
+        rects.push({ index: i, rect: el.getBoundingClientRect() });
+      }
+    }
+    if (rects.length === 0) return null;
+
+    if (clientY <= rects[0].rect.top) {
+      return { hoverIndex: rects[0].index, position: "before" };
+    }
+    const last = rects[rects.length - 1];
+    if (clientY >= last.rect.bottom) {
+      return { hoverIndex: last.index, position: "after" };
+    }
+
+    let closest = rects[0];
+    let minDistance = Number.POSITIVE_INFINITY;
+    for (const entry of rects) {
+      const centerY = entry.rect.top + entry.rect.height / 2;
+      const dist = Math.abs(clientY - centerY);
+      if (dist < minDistance) {
+        minDistance = dist;
+        closest = entry;
+      }
+    }
+    const midY = closest.rect.top + closest.rect.height / 2;
+    return {
+      hoverIndex: closest.index,
+      position: clientY < midY ? "before" : "after",
+    };
+  };
+
+  const handleItemPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    fromIndex: number
+  ) => {
+    if (e.button !== 0 || railPlugins.length < 2) return;
+
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = null;
+
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const totalCount = railPlugins.length;
+
+    let isDragging = false;
+    let latestTarget: { hoverIndex: number; position: DropPosition } | null = null;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("keydown", handleKeyDown);
+      if (isDragging) {
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+      }
+      setDragState(null);
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!isDragging) {
+        const distance = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+        if (distance < DRAG_ACTIVATION_THRESHOLD_PX) return;
+        isDragging = true;
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
+      }
+      ev.preventDefault();
+      const target = findDropTarget(ev.clientY, totalCount);
+      if (target) {
+        latestTarget = target;
+        setDragState({
+          fromIndex,
+          hoverIndex: target.hoverIndex,
+          position: target.position,
+        });
+      }
+    };
+
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      if (isDragging) {
+        ev.preventDefault();
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+      cleanup();
+    };
+
+    const finishDrag = (cancelled: boolean) => {
+      const wasDragging = isDragging;
+      const finalTarget = latestTarget;
+      cleanup();
+
+      if (!wasDragging) return;
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+
+      if (cancelled || !finalTarget) return;
+      const toIndex = computeTargetIndex(
+        fromIndex,
+        finalTarget.hoverIndex,
+        finalTarget.position
+      );
+      if (toIndex !== fromIndex) {
+        void reorderRail(fromIndex, toIndex).then(() => {
+          addToast(t("rail.reorderedToast"), "info");
+        });
+      }
+    };
+
+    const handlePointerUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      finishDrag(false);
+    };
+
+    const handlePointerCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      finishDrag(true);
+    };
+
+    activeDragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handlePointerMove, { passive: false });
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("keydown", handleKeyDown);
+  };
+
+  const pendingToIndex =
+    dragState !== null
+      ? computeTargetIndex(
+          dragState.fromIndex,
+          dragState.hoverIndex,
+          dragState.position
+        )
+      : null;
+
+  return (
+    <aside className="w-[48px] shrink-0 flex flex-col items-center justify-between py-gutter-sm border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-lowest select-none">
+      {/* Top: Dynamic Enabled Plugins (Pointer Events Drag-to-Reorder) */}
+      <nav
+        className="flex flex-col items-center gap-1.5 w-full px-1.5"
+        aria-label={t("rail.ariaLabel")}
+      >
+        {railPlugins.map((item, index) => {
+          const active = activeView === "plugin" && activePluginId === item.id;
+          const isBeingDragged = dragState?.fromIndex === index;
+          const hasPositionChange =
+            dragState !== null && pendingToIndex !== dragState.fromIndex;
+          const isDropAbove =
+            hasPositionChange &&
+            dragState.hoverIndex === index &&
+            dragState.position === "before";
+          const isDropBelow =
+            hasPositionChange &&
+            dragState.hoverIndex === index &&
+            dragState.position === "after";
+
+          return (
+            <div
+              key={item.id}
+              ref={(el) => {
+                itemRefs.current[index] = el;
+              }}
+              onPointerDown={(e) => handleItemPointerDown(e, index)}
+              className={`relative group w-full flex justify-center touch-none transition-transform ${
+                isBeingDragged ? "opacity-45 scale-95" : ""
+              }`}
+            >
+              {active && (
+                <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-office-blue pointer-events-none" />
+              )}
+              {isDropAbove && (
+                <span className="absolute -top-1 left-1 right-1 h-0.5 rounded-full bg-office-blue pointer-events-none" />
+              )}
+              {isDropBelow && (
+                <span className="absolute -bottom-1 left-1 right-1 h-0.5 rounded-full bg-office-blue pointer-events-none" />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (suppressClickRef.current) {
+                    suppressClickRef.current = false;
+                    return;
+                  }
+                  openPluginView(
+                    item.id,
+                    item.manifest?.contributes?.views?.[0]?.id,
+                    undefined,
+                    { title: item.name, icon: item.icon }
+                  );
+                }}
+                title={`${item.name} (${
+                  item.builtin ? t("rail.builtinTag") : t("rail.installedTag")
+                }) · ${t("rail.dragToReorder")}`}
+                className={`w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
+                  active
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                }`}
+              >
+                <PluginIcon name={item.icon} className="w-[18px] h-[18px]" />
+              </button>
+              <span className="pointer-events-none opacity-0 group-hover:opacity-60 absolute -bottom-0.5 text-[8px] leading-none text-light-outline dark:text-dark-outline">
+                •••
+              </span>
+            </div>
+          );
+        })}
+      </nav>
+
+      {/* Bottom: Fixed Core Entries */}
+      <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
+        <div className="relative w-full flex justify-center">
+          {activeView === "marketplace" && (
+            <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-office-blue" />
+          )}
+          <button
+            type="button"
+            onClick={() => openSystemView("marketplace")}
+            title={t("rail.pluginMarket")}
+            aria-label={t("rail.pluginMarket")}
+            className={`w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
+              activeView === "marketplace"
+                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
+            }`}
+          >
+            <Blocks className="w-[18px] h-[18px]" />
+          </button>
+        </div>
+
+        <div className="relative w-full flex justify-center">
+          {activeView === "settings" && (
+            <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-office-blue" />
+          )}
+          <button
+            type="button"
+            onClick={() => openSystemView("settings")}
+            title={t("rail.settings")}
+            aria-label={t("rail.settings")}
+            className={`w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
+              activeView === "settings"
+                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
+            }`}
+          >
+            <Settings className="w-[18px] h-[18px]" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}

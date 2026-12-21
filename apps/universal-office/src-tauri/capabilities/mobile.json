@@ -1,0 +1,7 @@
+{
+  "identifier": "mobile",
+  "description": "Default mobile capabilities for Universal Office",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

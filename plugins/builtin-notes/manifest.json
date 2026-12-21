@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "com.uoffice.notes",
+  "name": "内置笔记本",
+  "version": "1.1.0",
+  "minHostVersion": "0.1.0",
+  "description": "微内核内置纯 Markdown 笔记本，支持所见即所得与源码双模编辑、目录大纲、文件夹与标签管理、全文索引与 AI 协同。",
+  "category": "文档办公",
+  "sizeLabel": "内置",
+  "author": {
+    "name": "Universal Office"
+  },
+  "platforms": ["windows", "macos", "android"],
+  "entry": {
+    "module": "src/index.ts"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "notes.workspace",
+        "title": "笔记本",
+        "icon": "file-text",
+        "location": "sidebar",
+        "mobileTab": true
+      }
+    ],
+    "fileHandlers": [
+      {
+        "extensions": [".md", ".markdown"],
+        "viewId": "notes.workspace",
+        "modes": ["view", "edit"],
+        "priority": 100
+      }
+    ],
+    "commands": [
+      {
+        "id": "notes.new",
+        "title": "新建笔记",
+        "shortcut": "Mod+N"
+      }
+    ],
+    "skills": [
+      {
+        "id": "note-organizer",
+        "path": "skills/note-organizer/SKILL.md",
+        "name": "笔记整理与纪要提炼",
+        "description": "读取、检索、创建与润色纯 Markdown 笔记，提炼会议纪要、待办清单与费用明细并协同其他插件。"
+      }
+    ]
+  },
+  "permissions": [
+    "storage:self",
+    "files:open-handled-types",
+    "files:.md,.markdown",
+    "ai:register-tools",
+    "ai:register-skills",
+    "ai:read-active-context"
+  ]
+}

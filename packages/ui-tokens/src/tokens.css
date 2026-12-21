@@ -1,0 +1,176 @@
+/* Universal Office — Desktop Microkernel Design Tokens
+   Derived from Stitch universal_office_design_system.md */
+
+:root {
+  --uo-bg-app: #FFFFFF;
+  --uo-bg-surface: #FFFFFF;
+  --uo-bg-subtle: #F9F9F9;
+  --uo-bg-muted: #F2F2F2;
+  --uo-bg-elevated: #FFFFFF;
+  --uo-border: #EBEBEB;
+  --uo-text-primary: #0D0D0D;
+  --uo-text-secondary: #666666;
+  --uo-text-muted: #8E8E93;
+  --uo-accent: #2563EB;
+  --uo-accent-soft: #3B82F6;
+  --uo-official-red: #DC2626;
+  --uo-success: #12883E;
+  --uo-warning: #B36205;
+  --uo-error: #BA1A1A;
+
+  --uo-font-ui: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  --uo-font-sans: var(--uo-font-ui);
+  --uo-font-display: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  --uo-font-serif: "Noto Serif SC", "FangSong_GB2312", "FangSong", "STFangsong", serif;
+  --uo-font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "SF Mono", "Consolas", "Menlo", "Microsoft YaHei UI", ui-monospace, monospace;
+  --uo-font-reply: var(--uo-font-ui);
+  --uo-font-ui-size: 14px;
+  --uo-font-reply-size: 13px;
+  --uo-font-code-size: 12px;
+}
+
+/* Warm Eye-Care Light Palette */
+html:not(.dark)[data-uo-light-palette="eyecare"] {
+  --uo-bg-app: #F2EDE2;
+  --uo-bg-surface: #FAF6EC;
+  --uo-bg-subtle: #F5F0E5;
+  --uo-bg-muted: #EDE6D6;
+  --uo-bg-elevated: #FAF6EC;
+  --uo-border: #DDD5C3;
+  --uo-text-primary: #26231D;
+  --uo-text-secondary: #5B5549;
+  --uo-text-muted: #7A7365;
+}
+
+html.dark {
+  --uo-bg-app: #141518;
+  --uo-bg-surface: #18191D;
+  --uo-bg-subtle: #1C1D22;
+  --uo-bg-muted: #22242A;
+  --uo-bg-elevated: #1F2127;
+  --uo-border: #2C2E36;
+  --uo-text-primary: #F4F4F5;
+  --uo-text-secondary: #A1A1AA;
+  --uo-text-muted: #71717A;
+  --uo-accent: #3B82F6;
+  --uo-accent-soft: #60A5FA;
+  --uo-success: #4ADE80;
+  --uo-warning: #FBBF24;
+  --uo-error: #FFB4AB;
+}
+
+/* Office Accent Presets */
+html[data-uo-accent="blue"] {
+  --uo-accent: #2563EB;
+  --uo-accent-soft: #3B82F6;
+}
+
+html.dark[data-uo-accent="blue"] {
+  --uo-accent: #3B82F6;
+  --uo-accent-soft: #60A5FA;
+}
+
+html[data-uo-accent="emerald"] {
+  --uo-accent: #0F766E;
+  --uo-accent-soft: #0D9488;
+}
+
+html.dark[data-uo-accent="emerald"] {
+  --uo-accent: #14B8A6;
+  --uo-accent-soft: #2DD4BF;
+}
+
+html[data-uo-accent="indigo"] {
+  --uo-accent: #4338CA;
+  --uo-accent-soft: #4F46E5;
+}
+
+html.dark[data-uo-accent="indigo"] {
+  --uo-accent: #6366F1;
+  --uo-accent-soft: #818CF8;
+}
+
+html[data-uo-accent="amber"] {
+  --uo-accent: #B45309;
+  --uo-accent-soft: #D97706;
+}
+
+html.dark[data-uo-accent="amber"] {
+  --uo-accent: #D97706;
+  --uo-accent-soft: #FBBF24;
+}
+
+html[data-uo-accent="slate"] {
+  --uo-accent: #334155;
+  --uo-accent-soft: #475569;
+}
+
+html.dark[data-uo-accent="slate"] {
+  --uo-accent: #64748B;
+  --uo-accent-soft: #94A3B8;
+}
+
+/* Reduced Motion */
+html.uo-reduce-motion *,
+html.uo-reduce-motion *::before,
+html.uo-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--uo-font-sans);
+  background-color: var(--uo-bg-app);
+  color: var(--uo-text-primary);
+  /* Keep native ClearType subpixel rendering sharp on Windows WebView2 */
+  -webkit-font-smoothing: auto;
+  line-break: strict;
+  user-select: none;
+  overflow: hidden;
+}
+
+.font-serif-doc {
+  font-family: var(--uo-font-serif);
+}
+
+.selectable-text {
+  user-select: text;
+}
+
+/* Desktop subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.24);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.44);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

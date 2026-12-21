@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "com.uoffice.ledger",
+  "name": "记账本 Ledger",
+  "version": "2.0.0",
+  "minHostVersion": "0.1.0",
+  "description": "本地加密多账本记账，每个账本按需插拔预算/报销/统计模块与专属分类，支持一句话快记、票据识别及 Pi Agent 跨插件报销联动。",
+  "category": "财务效率",
+  "sizeLabel": "2.1 MB",
+  "author": {
+    "name": "Universal Office"
+  },
+  "platforms": ["windows", "macos", "android"],
+  "entry": {
+    "module": "src/index.ts"
+  },
+  "contributes": {
+    "views": [
+      {
+        "id": "ledger.workspace",
+        "title": "记账本",
+        "icon": "wallet",
+        "location": "sidebar",
+        "mobileTab": true
+      }
+    ],
+    "commands": [
+      {
+        "id": "ledger.add",
+        "title": "记一笔收支流水",
+        "shortcut": "Mod+Shift+L"
+      }
+    ],
+    "skills": [
+      {
+        "id": "expense-tracker",
+        "path": "skills/expense-tracker/SKILL.md",
+        "name": "多账本记账与报销解析",
+        "description": "支持多账本收支查询、从笔记或文本提取费用安全写入、报销状态流转及预算进度分析。"
+      }
+    ]
+  },
+  "permissions": [
+    "storage:self",
+    "ai:register-tools",
+    "ai:register-skills",
+    "ai:read-active-context",
+    "cross-plugin:com.uoffice.notes:read"
+  ]
+}
