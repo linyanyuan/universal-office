@@ -1,0 +1,9 @@
+name = "universal-office-publish-gateway"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+UPSTREAM_REPO = "linyanyuan/universal-office-registry"
+UPSTREAM_BRANCH = "main"
+# 绑定自有域名后填入（例如 https://market.your-domain.com），这样生成的 downloadUrl / iconUrl 也可免梯子直连：
+PUBLIC_MIRROR_BASE_URL = "https://market.moyanlin.cn"
