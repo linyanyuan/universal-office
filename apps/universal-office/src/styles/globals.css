@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@uoffice/ui-tokens/tokens.css";
+@source "../../../../plugins";
 
 @custom-variant dark (&:where(.dark, .dark *));
 

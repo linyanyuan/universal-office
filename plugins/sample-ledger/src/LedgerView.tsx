@@ -4,9 +4,11 @@ import { Plus, SlidersHorizontal } from "lucide-react";
 import { useLedgerI18n, type LedgerMessageKey } from "./i18n";
 import { ledgerStore } from "./store";
 import { getTodayIso, shiftMonthKey } from "./templates";
-import type { BookTabId, BookTemplate, LedgerBook } from "./types";
+import type { BookTabId, BookTemplate, LedgerBook, LedgerReceipt } from "./types";
 import { AddTransactionModal } from "./components/AddTransactionModal";
 import { AnalyticsView } from "./components/AnalyticsView";
+import { BatchReceiptModal } from "./components/BatchReceiptModal";
+import { BillImportModal } from "./components/BillImportModal";
 import { BookFormModal } from "./components/BookFormModal";
 import { BookSettingsView } from "./components/BookSettingsView";
 import { BookSidebar } from "./components/BookSidebar";
@@ -32,6 +34,11 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
   const [categoryFilter, setCategoryFilter] = useState<string>(ALL_CATEGORY);
   const [showCreateBookModal, setShowCreateBookModal] = useState(false);
   const [showAddTxModal, setShowAddTxModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [batchReceiptModal, setBatchReceiptModal] = useState<{
+    open: boolean;
+    initialReceipts?: LedgerReceipt[];
+  }>({ open: false });
 
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -199,6 +206,23 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
     ctx.ui.toast(t("toast.bookCreated", { name: created.name }), "success");
   };
 
+  const handleDeleteBook = async (book: LedgerBook) => {
+    const txCount = ledgerStore.getBookTransactions(book.id).length;
+    const ok = await ctx.ui.confirm({
+      title: t("bookSettings.deleteConfirmTitle", { name: book.name }),
+      description: t("bookSettings.deleteConfirmDesc", { count: txCount }),
+      destructive: true,
+    });
+    if (!ok) return;
+    if (ledgerStore.deleteBook(book.id)) {
+      if (activeBook?.id === book.id) {
+        setSelectedTxId(null);
+        setActiveTab("overview");
+      }
+      ctx.ui.toast(t("toast.bookDeleted", { name: book.name }), "info");
+    }
+  };
+
   const handleGenerateReimburseNote = () => {
     if (!activeBook) return;
     const claimItems = monthTransactions
@@ -268,6 +292,8 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
           onChangeMonth={(m) => ledgerStore.setActiveMonth(m)}
           onQuickCreateTemplate={handleQuickCreateTemplate}
           onOpenCreateBook={() => setShowCreateBookModal(true)}
+          onDeleteBook={(b) => void handleDeleteBook(b)}
+          onOpenBatchReceipt={() => setBatchReceiptModal({ open: true })}
           onGenerateReimburseNote={handleGenerateReimburseNote}
         />
         <BookFormModal
@@ -276,6 +302,16 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
           onClose={() => setShowCreateBookModal(false)}
           onCreated={() => setActiveTab("overview")}
         />
+        {activeBook && (
+          <BatchReceiptModal
+            ctx={ctx}
+            book={activeBook}
+            activeMonth={activeMonth}
+            open={batchReceiptModal.open}
+            initialReceipts={batchReceiptModal.initialReceipts}
+            onClose={() => setBatchReceiptModal({ open: false })}
+          />
+        )}
       </>
     );
   }
@@ -312,6 +348,11 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         onSelectBook={(id) => ledgerStore.setActiveBookId(id)}
         onOpenCreateBook={() => setShowCreateBookModal(true)}
+        onOpenBookSettings={(id) => {
+          ledgerStore.setActiveBookId(id);
+          setActiveTab("settings");
+        }}
+        onDeleteBook={(b) => void handleDeleteBook(b)}
       />
 
       {/* Main Canvas */}
@@ -437,6 +478,10 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
               quickInputRef={quickInputRef}
               onSelectTx={setSelectedTxId}
               onOpenAddModal={() => setShowAddTxModal(true)}
+              onOpenImportModal={() => setShowImportModal(true)}
+              onOpenBatchReceipt={(initialReceipts) =>
+                setBatchReceiptModal({ open: true, initialReceipts })
+              }
             />
           )}
 
@@ -514,6 +559,22 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
         open={showAddTxModal}
         defaultDate={defaultEntryDate}
         onClose={() => setShowAddTxModal(false)}
+      />
+
+      <BillImportModal
+        ctx={ctx}
+        book={activeBook}
+        open={showImportModal}
+        onClose={() => setShowImportModal(false)}
+      />
+
+      <BatchReceiptModal
+        ctx={ctx}
+        book={activeBook}
+        activeMonth={activeMonth}
+        open={batchReceiptModal.open}
+        initialReceipts={batchReceiptModal.initialReceipts}
+        onClose={() => setBatchReceiptModal({ open: false })}
       />
     </div>
   );

@@ -9,7 +9,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@uoffice/plugin-sdk": "*"
+    "@uoffice/plugin-sdk": "*",
+    "fflate": "*"
   },
   "peerDependencies": {
     "lucide-react": "*",

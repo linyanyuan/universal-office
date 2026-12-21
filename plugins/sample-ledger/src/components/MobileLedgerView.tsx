@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import type { HostContext } from "@uoffice/plugin-sdk";
 import {
   ArrowRight,
+  Camera,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -44,6 +45,8 @@ export interface MobileLedgerViewProps {
   onChangeMonth: (month: string) => void;
   onQuickCreateTemplate: (templateId: BookTemplate["id"]) => void;
   onOpenCreateBook: () => void;
+  onDeleteBook: (book: LedgerBook) => void;
+  onOpenBatchReceipt: () => void;
   onGenerateReimburseNote: () => void;
 }
 
@@ -73,6 +76,8 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
   onChangeMonth,
   onQuickCreateTemplate,
   onOpenCreateBook,
+  onDeleteBook,
+  onOpenBatchReceipt,
   onGenerateReimburseNote,
 }) => {
   const { locale, t, categoryLabel, reimburseLabel, formatMonth, formatMoney } =
@@ -761,14 +766,13 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
               {books.map((b) => {
                 const active = b.id === activeBook.id;
                 return (
-                  <button
+                  <div
                     key={b.id}
-                    type="button"
                     onClick={() => {
                       onSelectBook(b.id);
                       setShowBookSheet(false);
                     }}
-                    className={`w-full p-3 rounded-xl border flex items-center justify-between ${
+                    className={`w-full p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
                       active
                         ? "border-[var(--uo-accent)] bg-[var(--uo-accent)]/8"
                         : "border-[var(--uo-border)] bg-[var(--uo-bg-surface)]"
@@ -785,14 +789,28 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                         {b.name}
                       </span>
                     </span>
-                    <span className="text-[12px] tabular-nums text-[var(--uo-text-muted)] shrink-0">
-                      {formatMoney(
-                        ledgerStore.getBookMonthlyExpense(b.id, month),
-                        b.currency,
-                        0
-                      )}
-                    </span>
-                  </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[12px] tabular-nums text-[var(--uo-text-muted)]">
+                        {formatMoney(
+                          ledgerStore.getBookMonthlyExpense(b.id, month),
+                          b.currency,
+                          0
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowBookSheet(false);
+                          onDeleteBook(b);
+                        }}
+                        aria-label={t("bookSettings.deleteBookBtn")}
+                        className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:text-[#DC2626]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -855,13 +873,26 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowEntrySheet(false)}
-                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEntrySheet(false);
+                    onOpenBatchReceipt();
+                  }}
+                  className="h-8 px-2.5 rounded-full bg-[var(--uo-accent)]/10 text-[var(--uo-accent)] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{t("mobile.scanReceipt")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEntrySheet(false)}
+                  className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Amount Readout */}

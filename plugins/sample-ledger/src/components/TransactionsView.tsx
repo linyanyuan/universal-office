@@ -1,24 +1,29 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { HostContext } from "@uoffice/plugin-sdk";
 import {
   Check,
   Download,
+  FileSpreadsheet,
   FileText,
   Receipt,
   Search,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import { useLedgerI18n } from "../i18n";
-import { exportTransactionsCsv, parseCsvTransactions } from "../parser";
+import { exportTransactionsCsv } from "../parser";
 import { ledgerStore } from "../store";
 import {
   getCategoryColor,
   getIsoWeekdayIndex,
   parseIsoDateParts,
 } from "../templates";
-import type { LedgerBook, LedgerTransaction, ReimburseStatus } from "../types";
+import type {
+  LedgerBook,
+  LedgerReceipt,
+  LedgerTransaction,
+  ReimburseStatus,
+} from "../types";
 import { LedgerSelect, ReimburseBadge } from "./LedgerPrimitives";
 import { QuickEntryBar } from "./QuickEntryBar";
 
@@ -52,6 +57,8 @@ export interface TransactionsViewProps {
   quickInputRef?: React.RefObject<HTMLInputElement | null>;
   onSelectTx: (txId: string | null) => void;
   onOpenAddModal: () => void;
+  onOpenImportModal: () => void;
+  onOpenBatchReceipt: (initialReceipts?: LedgerReceipt[]) => void;
 }
 
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
@@ -65,6 +72,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   searchInputRef,
   quickInputRef,
   onSelectTx,
+  onOpenImportModal,
+  onOpenBatchReceipt,
 }) => {
   const { locale, t, categoryLabel, sourceLabel, reimburseLabel, formatMoney } =
     useLedgerI18n(ctx);
@@ -73,7 +82,6 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [typeFilter, setTypeFilter] = useState<string>(ALL_VALUE);
   const [reimburseFilter, setReimburseFilter] = useState<string>(ALL_VALUE);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -236,32 +244,15 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     ctx.ui.toast(t("toast.csvExported", { count: filtered.length }), "success");
   };
 
-  const handleImportCsvFile = async (file: File | undefined) => {
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = parseCsvTransactions(text, book);
-      if (parsed.length === 0) {
-        ctx.ui.toast(t("toast.csvEmpty"), "warning");
-        return;
-      }
-      const added = ledgerStore.addTransactions(
-        parsed.map((item) => ({ ...item, bookId: book.id }))
-      );
-      ctx.ui.toast(t("toast.csvImported", { count: added.length }), "success");
-    } catch {
-      ctx.ui.toast(t("toast.csvEmpty"), "warning");
-    }
-  };
-
   return (
     <div className="p-6 space-y-4 max-w-[1280px] mx-auto">
-      {/* Smart One-Line Quick Entry + Receipt OCR */}
+      {/* Smart One-Line Quick Entry + Real AI Parse + Multi-Receipt Scanner */}
       <QuickEntryBar
         ctx={ctx}
         book={book}
         activeMonth={month}
         inputRef={quickInputRef}
+        onOpenBatchReceipt={onOpenBatchReceipt}
       />
 
       {/* Filter & CSV Utility Toolbar */}
@@ -321,24 +312,13 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             {t("tx.countHint", { count: filtered.length })}
           </span>
 
-          <input
-            ref={csvInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              void handleImportCsvFile(f);
-            }}
-          />
-
           <button
             type="button"
-            onClick={() => csvInputRef.current?.click()}
+            onClick={onOpenImportModal}
+            title={t("action.importBill")}
             className="h-8 px-2.5 rounded-sm border border-[var(--uo-border)] bg-[var(--uo-bg-surface)] hover:border-[var(--uo-accent)]/60 text-label-sm text-[var(--uo-text-secondary)] hover:text-[var(--uo-text-primary)] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--uo-accent)]" />
             <span>{t("action.importCsv")}</span>
           </button>
 
