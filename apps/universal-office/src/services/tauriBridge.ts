@@ -65,6 +65,10 @@ export interface RemoteRegistryPlugin {
   description: string;
   category?: string;
   tags?: string[];
+  kind?: "plugin" | "skill";
+  status?: "active" | "deprecated" | "yanked";
+  yankedReason?: string;
+  deprecatedReason?: string;
   author?: RemoteRegistryAuthor;
   trustTier?: "official" | "community" | "local";
   icon?: string;
@@ -88,6 +92,13 @@ export interface RemoteRegistryPlugin {
   license?: string;
   sourceId?: string;
   sourceName?: string;
+  downloads?: number;
+  ratingAvg?: number | null;
+  ratingCount?: number;
+  ratingDist?: [number, number, number, number, number];
+  topTags?: Record<string, number>;
+  githubStars?: number;
+  healthStatus?: "healthy" | "degraded" | "broken" | "yanked";
 }
 
 export interface RegistryFetchResult {
@@ -95,10 +106,19 @@ export interface RegistryFetchResult {
   registryName: string;
   updatedAt?: string | null;
   plugins: RemoteRegistryPlugin[];
+  yankedPlugins?: Record<string, { reason?: string; updatedAt?: number }>;
   sourceUrl: string;
   fromCache: boolean;
   fetchedAt: number;
   error?: string | null;
+}
+
+export interface DevMountInfo {
+  pluginId: string;
+  dirPath: string;
+  manifest: PluginManifest;
+  autoReload: boolean;
+  mountedAt: number;
 }
 
 export interface PublishPreflightCheck {
@@ -111,6 +131,7 @@ export interface PublishPreflightCheck {
 export interface PreparedPublishPackage {
   stagingId: string;
   sourceKind: "dir" | "uop";
+  kind?: "plugin" | "skill";
   sourcePath: string;
   fileName: string;
   manifest: Record<string, unknown>;
@@ -161,12 +182,106 @@ export interface PublishSubmitResult {
   version: string;
   sha256: string;
   message: string;
+  manageTokenSaved?: boolean;
 }
 
 export interface GithubTokenStatus {
   hasToken: boolean;
   login?: string | null;
   avatarUrl?: string | null;
+}
+
+export interface SkillDraftInput {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  category: string;
+  authorName?: string;
+  skillName: string;
+  skillDescription: string;
+  skillMarkdown: string;
+  icon?: string;
+}
+
+export interface ManagedPublishedPlugin {
+  pluginId: string;
+  name?: string;
+  version?: string;
+  kind?: string;
+  publishedAt: number;
+  gatewayUrl?: string;
+  hasManageToken: boolean;
+}
+
+export interface UnpublishResult {
+  ok: boolean;
+  pluginId: string;
+  status: string;
+  prUrl?: string;
+  message: string;
+}
+
+export interface ExternalNoteFileInfo {
+  path: string;
+  isSyncedFile: boolean;
+  mtimeMs: number;
+  sha256: string;
+}
+
+export interface ExternalNoteCheckResult {
+  exists: boolean;
+  changed: boolean;
+  content?: string;
+  mtimeMs?: number;
+  sha256?: string;
+}
+
+export interface SubmissionStatusItem {
+  pluginId: string;
+  status: string; // "pending_review" | "changes_requested" | "published" | "yanked" | "withdrawn" | "deleted"
+  prNumber?: number | null;
+  prUrl?: string | null;
+  feedback?: string | null;
+  healthStatus?: string | null;
+  updatedAt?: number | null;
+}
+
+export interface WithdrawSubmissionResult {
+  ok: boolean;
+  pluginId: string;
+  status: string;
+  message: string;
+}
+
+export interface AdminTokenStatus {
+  configured: boolean;
+}
+
+export interface AdminQueueItem {
+  pluginId: string;
+  name?: string | null;
+  version?: string | null;
+  kind?: string | null;
+  author?: string | null;
+  status: string;
+  prNumber?: number | null;
+  prUrl?: string | null;
+  feedback?: string | null;
+  updatedAt?: number | null;
+}
+
+export interface AdminModerationQueue {
+  pending: AdminQueueItem[];
+  yanked: AdminQueueItem[];
+}
+
+export interface AdminModerateResult {
+  ok: boolean;
+  pluginId: string;
+  action: string;
+  status: string;
+  message: string;
 }
 
 export interface SkillIndexItem {
@@ -409,6 +524,14 @@ export interface LocalImageFile {
   mimeType: string;
   sizeBytes: number;
   dataUrl: string;
+}
+
+export interface LocalTextFile {
+  path: string;
+  name: string;
+  extension: string;
+  sizeBytes: number;
+  content: string;
 }
 
 export interface AutostartState {
@@ -1565,6 +1688,43 @@ export const tauriBridge = {
     return invoke<PluginInstallPreview>("plugin_install_dir_preview", { dirPath });
   },
 
+  async pluginDevMountDir(dirPath: string): Promise<DevMountInfo> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持挂载本地插件目录，请在桌面客户端中调试。");
+    }
+    return invoke<DevMountInfo>("plugin_dev_mount_dir", { dirPath });
+  },
+
+  async pluginDevUnmountDir(pluginId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("plugin_dev_unmount_dir", { pluginId });
+  },
+
+  async pluginDevListMounts(): Promise<DevMountInfo[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<DevMountInfo[]>("plugin_dev_list_mounts");
+  },
+
+  async pluginDevRefreshManifest(pluginId: string): Promise<DevMountInfo> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持刷新本地插件清单。");
+    }
+    return invoke<DevMountInfo>("plugin_dev_refresh_manifest", { pluginId });
+  },
+
+  async pluginDevSetAutoReload(
+    pluginId: string,
+    autoReload: boolean
+  ): Promise<DevMountInfo> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持切换本地目录自动热重载。");
+    }
+    return invoke<DevMountInfo>("plugin_dev_set_auto_reload", {
+      pluginId,
+      autoReload,
+    });
+  },
+
   async pluginFetchRegistry(url: string): Promise<RegistryFetchResult> {
     if (isTauriRuntime()) {
       return invoke<RegistryFetchResult>("plugin_fetch_registry", { url });
@@ -1580,6 +1740,7 @@ export const tauriBridge = {
         registryName?: string;
         updatedAt?: string;
         plugins?: RemoteRegistryPlugin[];
+        yankedPlugins?: Record<string, { reason?: string; updatedAt?: number }>;
       };
       if (!Array.isArray(data.plugins)) {
         throw new Error("市场索引缺少 plugins 数组");
@@ -1589,6 +1750,7 @@ export const tauriBridge = {
         registryName: data.registryName ?? "Universal Office Registry",
         updatedAt: data.updatedAt ?? null,
         plugins: data.plugins,
+        yankedPlugins: data.yankedPlugins,
         sourceUrl: url,
         fromCache: false,
         fetchedAt: Date.now(),
@@ -1767,6 +1929,171 @@ export const tauriBridge = {
       meta,
       targetRepo: targetRepo ?? null,
     });
+  },
+
+  async pluginPickSkillMdFile(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>("plugin_pick_skill_md_file");
+    }
+    const handles = await openBrowserFilePicker({ extensions: [".md"], multiple: false });
+    return handles[0]?.name ?? null;
+  },
+
+  async pluginInstallSkillMd(filePath: string): Promise<PluginInstallPreview> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持直接导入 SKILL.md 文件，请在桌面客户端中操作。");
+    }
+    return invoke<PluginInstallPreview>("plugin_install_skill_md", { filePath });
+  },
+
+  async pluginPublishPrepareSkill(
+    draft: SkillDraftInput
+  ): Promise<PreparedPublishPackage> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中创建并发布 AI Skill 包。");
+    }
+    return invoke<PreparedPublishPackage>("plugin_publish_prepare_skill", { draft });
+  },
+
+  async pluginPublishListManaged(): Promise<ManagedPublishedPlugin[]> {
+    if (!isTauriRuntime()) {
+      return [];
+    }
+    return invoke<ManagedPublishedPlugin[]>("plugin_publish_list_managed");
+  },
+
+  async pluginPublishUnpublish(
+    gatewayUrl: string,
+    pluginId: string,
+    reason: string
+  ): Promise<UnpublishResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中执行下架操作。");
+    }
+    return invoke<UnpublishResult>("plugin_publish_unpublish", {
+      gatewayUrl,
+      pluginId,
+      reason,
+    });
+  },
+
+  async pluginPublishFetchStatuses(gatewayUrl: string): Promise<SubmissionStatusItem[]> {
+    if (!isTauriRuntime()) {
+      return [];
+    }
+    return invoke<SubmissionStatusItem[]>("plugin_publish_fetch_statuses", {
+      gatewayUrl,
+    });
+  },
+
+  async pluginPublishWithdraw(
+    gatewayUrl: string,
+    pluginId: string
+  ): Promise<WithdrawSubmissionResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<WithdrawSubmissionResult>("plugin_publish_withdraw", {
+      gatewayUrl,
+      pluginId,
+    });
+  },
+
+  async pluginAdminStatus(): Promise<AdminTokenStatus> {
+    if (!isTauriRuntime()) {
+      return { configured: false };
+    }
+    return invoke<AdminTokenStatus>("plugin_admin_status");
+  },
+
+  async pluginAdminSetToken(
+    gatewayUrl: string,
+    token: string
+  ): Promise<AdminTokenStatus> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<AdminTokenStatus>("plugin_admin_set_token", {
+      gatewayUrl,
+      token,
+    });
+  },
+
+  async pluginAdminClearToken(): Promise<AdminTokenStatus> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<AdminTokenStatus>("plugin_admin_clear_token");
+  },
+
+  async pluginAdminListQueue(gatewayUrl: string): Promise<AdminModerationQueue> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<AdminModerationQueue>("plugin_admin_list_queue", {
+      gatewayUrl,
+    });
+  },
+
+  async pluginAdminModerate(
+    gatewayUrl: string,
+    pluginId: string,
+    action: "approve" | "request_changes" | "yank" | "restore" | "delete",
+    reason?: string,
+    prNumber?: number
+  ): Promise<AdminModerateResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<AdminModerateResult>("plugin_admin_moderate", {
+      gatewayUrl,
+      pluginId,
+      action,
+      reason: reason ?? null,
+      prNumber: prNumber ?? null,
+    });
+  },
+
+  async pluginMarketApi<T = Record<string, unknown>>(
+    gatewayBaseUrl: string,
+    path: string,
+    method: "GET" | "POST",
+    payload?: Record<string, unknown>
+  ): Promise<T> {
+    if (isTauriRuntime()) {
+      return invoke<T>("plugin_market_api", {
+        gatewayBaseUrl,
+        path,
+        method,
+        payload: payload ?? null,
+      });
+    }
+    const base = gatewayBaseUrl.trim().replace(/\/+$/, "");
+    const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+    const res = await fetch(`${base}${normalizedPath}`, {
+      method,
+      headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
+      body: method === "POST" ? JSON.stringify(payload ?? {}) : undefined,
+      cache: "no-store",
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!res.ok) {
+      const obj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+      const msg =
+        (typeof obj?.error === "string" && obj.error) ||
+        (typeof obj?.message === "string" && obj.message) ||
+        `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return (parsed ?? {}) as T;
   },
 
   // --------------------------------------------------------------------------
@@ -2141,25 +2468,28 @@ export const tauriBridge = {
     extensions: string[],
     multiple = false
   ): Promise<OpenedFileHandle[]> {
-    return invokeOrFallback<OpenedFileHandle[]>(
-      "file_pick_and_register",
-      { pluginId, extensions, multiple },
-      () => openBrowserFilePicker({ extensions, multiple })
-    );
+    // Android WebView uses standard <input type="file"> because rfd desktop dialogs are unsupported on mobile
+    if (!isTauriRuntime() || detectIsAndroid()) {
+      return openBrowserFilePicker({ extensions, multiple });
+    }
+    return invoke<OpenedFileHandle[]>("file_pick_and_register", {
+      pluginId,
+      extensions,
+      multiple,
+    });
   },
 
   async fileReadBinary(pluginId: string, handleId: string): Promise<Uint8Array> {
-    return invokeOrFallback<Uint8Array>(
-      "file_read_binary",
-      { pluginId, handleId },
-      () => {
-        const entry = memoryFileHandles.get(handleId);
-        if (!entry) {
-          throw new Error(`File handle not found: ${handleId}`);
-        }
-        return entry.data;
+    if (!isTauriRuntime() || handleId.startsWith("web-file-")) {
+      const entry = memoryFileHandles.get(handleId);
+      if (!entry) {
+        throw new Error(`File handle not found: ${handleId}`);
       }
-    ).then((res) => (res instanceof Uint8Array ? res : new Uint8Array(res as unknown as number[])));
+      return entry.data;
+    }
+    return invoke<Uint8Array>("file_read_binary", { pluginId, handleId }).then((res) =>
+      res instanceof Uint8Array ? res : new Uint8Array(res as unknown as number[])
+    );
   },
 
   async fileWriteBinary(
@@ -2185,21 +2515,22 @@ export const tauriBridge = {
     defaultName: string,
     data: Uint8Array
   ): Promise<OpenedFileHandle | null> {
-    return invokeOrFallback<OpenedFileHandle | null>(
-      "file_save_as",
-      { pluginId, defaultName, data: Array.from(data) },
-      () => {
-        triggerBrowserDownload(defaultName, data);
-        const ext = defaultName.includes(".")
-          ? `.${defaultName.split(".").pop()?.toLowerCase() ?? ""}`
-          : "";
-        return {
-          handleId: `web-saved-${Date.now()}`,
-          name: defaultName,
-          extension: ext,
-        };
-      }
-    );
+    if (isTauriRuntime() && !detectIsAndroid()) {
+      return invoke<OpenedFileHandle | null>("file_save_as", {
+        pluginId,
+        defaultName,
+        data: Array.from(data),
+      });
+    }
+    triggerBrowserDownload(defaultName, data);
+    const ext = defaultName.includes(".")
+      ? `.${defaultName.split(".").pop()?.toLowerCase() ?? ""}`
+      : "";
+    return {
+      handleId: `web-saved-${Date.now()}`,
+      name: defaultName,
+      extension: ext,
+    };
   },
 
   async fileReadImageDataUrl(path: string, maxBytes?: number): Promise<LocalImageFile> {
@@ -2212,6 +2543,67 @@ export const tauriBridge = {
     throw new Error(
       "浏览器预览模式无法直接按本地路径读取图片，请在桌面端拖入图片或通过插入图片按钮选择文件。"
     );
+  },
+
+  async fileReadDroppedText(
+    path: string,
+    extensions?: string[],
+    maxBytes?: number
+  ): Promise<LocalTextFile> {
+    if (isTauriRuntime()) {
+      return invoke<LocalTextFile>("file_read_dropped_text", {
+        path,
+        extensions: extensions ?? null,
+        maxBytes: maxBytes ?? null,
+      });
+    }
+    throw new Error(
+      "浏览器预览模式无法直接按本地路径读取文本文件，请通过页面拖拽或导入按钮选择文件。"
+    );
+  },
+
+  async notesPrepareExternalFile(
+    noteId: string,
+    title: string,
+    content: string,
+    isPrivate: boolean
+  ): Promise<ExternalNoteFileInfo> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<ExternalNoteFileInfo>("notes_prepare_external_file", {
+      noteId,
+      title,
+      content,
+      isPrivate,
+    });
+  },
+
+  async notesCheckExternalFile(
+    path: string,
+    expectedSha256: string
+  ): Promise<ExternalNoteCheckResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<ExternalNoteCheckResult>("notes_check_external_file", {
+      path,
+      expectedSha256,
+    });
+  },
+
+  async fileRevealInExplorer(path: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<void>("file_reveal_in_explorer", { path });
+  },
+
+  async fileOpenDefault(path: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("此功能仅在桌面客户端可用");
+    }
+    return invoke<void>("file_open_default", { path });
   },
 
   async netProxyFetch(

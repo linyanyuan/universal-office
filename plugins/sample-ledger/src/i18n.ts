@@ -144,7 +144,9 @@ const ZH_MESSAGES = {
   "quick.ocrNoAi": "当前未配置支持视觉的多模态模型，可在系统设置 → AI 供应商中配置后使用票据自动识别。",
   "quick.ocrSuccess": "已从票据识别出「{title}」{amount}，确认后按 Enter 记入",
   "quick.ocrFailed": "票据识别未能解析出有效金额，请手动补全或更换清晰图片",
-  "quick.aiMultiHint": "支持一句话记多笔，点击「AI 解析」或按 Ctrl+Enter 调用大模型自动拆分",
+  "quick.aiMultiHint": "支持一句话记多笔，按 Enter 或点击右侧「AI 解析」自动拆分",
+  "quick.useAiInstead": "改用 AI 解析",
+  "quick.crossMonthBadge": "将记入 {month}",
   "quick.aiPreviewTitle": "AI 解析出 {count} 笔流水（合计 {total}）",
   "quick.aiConfirmAll": "一键记入 ({count} 笔)",
   "quick.aiFailed": "AI 未能解析出有效金额，请补充更清晰的描述",
@@ -275,7 +277,9 @@ const ZH_MESSAGES = {
   // Toasts
   "toast.invalidInput": "请输入有效的摘要说明和正数金额",
   "toast.addedExpense": "已记入支出 {amount}",
+  "toast.addedExpenseMonth": "已记入支出 {amount}（{month}）",
   "toast.addedIncome": "已记入收入 {amount}",
+  "toast.addedIncomeMonth": "已记入收入 {amount}（{month}）",
   "toast.updated": "已保存账单修改",
   "toast.deleted": "已删除流水「{title}」",
   "toast.batchDeleted": "已批量删除 {count} 笔流水",
@@ -291,6 +295,7 @@ const ZH_MESSAGES = {
   "toast.csvImported": "已成功导入 {count} 笔流水至当前账本",
   "toast.csvEmpty": "未在 CSV 中解析到有效的流水记录",
   "toast.aiSynced": "已安全写入 {count} 笔流水至「{book}」（合计 {total}）",
+  "toast.aiSyncedMonth": "已安全写入 {count} 笔流水至「{book}」（{month} · 合计 {total}）",
 
   // AI Tools & Context
   "status.pending": "待入账",
@@ -462,7 +467,9 @@ const EN_MESSAGES: Record<LedgerMessageKey, string> = {
   "quick.ocrNoAi": "No vision-capable AI model configured. Configure a multimodal provider in Settings → AI to scan receipts.",
   "quick.ocrSuccess": 'Extracted "{title}" ({amount}) — press Enter to save',
   "quick.ocrFailed": "Could not detect a valid amount from the receipt image.",
-  "quick.aiMultiHint": "Multi-entry supported — click AI Parse or press Ctrl+Enter to split with LLM",
+  "quick.aiMultiHint": "Multi-entry supported — press Enter or click AI Parse to split with LLM",
+  "quick.useAiInstead": "Use AI Parse",
+  "quick.crossMonthBadge": "Saves to {month}",
   "quick.aiPreviewTitle": "AI parsed {count} entries (total {total})",
   "quick.aiConfirmAll": "Save All ({count})",
   "quick.aiFailed": "AI could not extract valid amounts from the text.",
@@ -582,7 +589,9 @@ const EN_MESSAGES: Record<LedgerMessageKey, string> = {
 
   "toast.invalidInput": "Please enter a valid description and positive amount",
   "toast.addedExpense": "Recorded expense {amount}",
+  "toast.addedExpenseMonth": "Recorded expense {amount} ({month})",
   "toast.addedIncome": "Recorded income {amount}",
+  "toast.addedIncomeMonth": "Recorded income {amount} ({month})",
   "toast.updated": "Transaction updated",
   "toast.deleted": 'Deleted "{title}"',
   "toast.batchDeleted": "Deleted {count} entries",
@@ -598,6 +607,7 @@ const EN_MESSAGES: Record<LedgerMessageKey, string> = {
   "toast.csvImported": "Imported {count} entries into current book",
   "toast.csvEmpty": "No valid transactions found in CSV",
   "toast.aiSynced": 'Saved {count} entries to "{book}" (total {total})',
+  "toast.aiSyncedMonth": 'Saved {count} entries to "{book}" ({month} · total {total})',
 
   "status.pending": "Pending",
   "skill.name": "Multi-Ledger & Expense Extraction",

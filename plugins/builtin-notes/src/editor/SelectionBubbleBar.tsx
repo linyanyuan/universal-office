@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import {
@@ -242,7 +243,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     }
   }, [linkEditing]);
 
-  if (!editor || !pos || readOnly || disabled) {
+  if (!editor || !pos || readOnly || disabled || typeof document === "undefined") {
     return null;
   }
 
@@ -273,7 +274,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     setLinkEditing(false);
   };
 
-  return (
+  return createPortal(
     <div
       ref={barRef}
       className="uo-bubble-bar"
@@ -484,6 +485,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
           </div>
         </>
       )}
-    </div>
+    </div>,
+    document.body
   );
 };

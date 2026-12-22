@@ -46,6 +46,9 @@ export interface NotesSidebarProps {
   ctx: HostContext;
   layoutMode?: LayoutMode;
   activeNoteId?: string | null;
+  leftPaneNoteId?: string | null;
+  rightPaneNoteId?: string | null;
+  focusedPane?: "left" | "right";
   renamingNoteId?: string | null;
   onFinishRenameNote?: () => void;
   onOpenNoteContextMenu?: (
@@ -56,6 +59,7 @@ export interface NotesSidebarProps {
   onOpenTemplates: () => void;
   onImportMarkdown: () => void;
   onSelectNote?: (noteId: string) => void;
+  onOpenNoteInNewTab?: (noteId: string) => void;
   onClose?: () => void;
 }
 
@@ -104,6 +108,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
   ctx,
   layoutMode = "desktop",
   activeNoteId,
+  leftPaneNoteId = null,
+  rightPaneNoteId = null,
+  focusedPane = "left",
   renamingNoteId = null,
   onFinishRenameNote,
   onOpenNoteContextMenu,
@@ -111,6 +118,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
   onOpenTemplates,
   onImportMarkdown,
   onSelectNote,
+  onOpenNoteInNewTab,
   onClose,
 }) => {
   const isMobile = layoutMode === "mobile";
@@ -541,6 +549,34 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
     onSelectNote?.(noteId);
   };
 
+  const renderPaneBadge = (noteId: string) => {
+    if (isMobile || !rightPaneNoteId) return null;
+    const inLeft = leftPaneNoteId === noteId;
+    const inRight = rightPaneNoteId === noteId;
+    if (!inLeft && !inRight) return null;
+    const isFocusedMatch =
+      (inLeft && inRight) ||
+      (inLeft && focusedPane === "left") ||
+      (inRight && focusedPane === "right");
+    const label =
+      inLeft && inRight
+        ? t("tabs.paneBothBadge")
+        : inLeft
+          ? t("tabs.paneLeftBadge")
+          : t("tabs.paneRightBadge");
+    return (
+      <span
+        className={`inline-flex items-center justify-center min-w-[18px] h-[17px] px-1 rounded-[4px] text-[10px] leading-none font-medium shrink-0 select-none ${
+          isFocusedMatch
+            ? "bg-office-blue text-white dark:bg-dark-primary dark:text-dark-on-primary"
+            : "bg-black/[0.07] dark:bg-white/[0.11] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+        }`}
+      >
+        {label}
+      </span>
+    );
+  };
+
   const handleTogglePinCard = (note: NoteRecord, e: React.MouseEvent) => {
     e.stopPropagation();
     const wasPinned = note.pinned;
@@ -816,11 +852,16 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   activeDrag?.item.kind === "note" && activeDrag.item.id === note.id;
                 const noteDepth = depth + 1;
                 const noteIndentPx = getNoteTextIndentPx(noteDepth);
+                const paneBadge = renderPaneBadge(note.id);
+                const hasStaticRight = Boolean(
+                  note.isPrivate || note.pinned || note.starred || paneBadge
+                );
 
                 return (
                   <div
                     key={note.id}
                     data-drop-folder-id={note.folderId}
+                    data-middle-click-tab="true"
                     {...getDragProps(
                       {
                         kind: "note",
@@ -834,8 +875,30 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     )}
                     role="button"
                     tabIndex={0}
-                    onClick={() => {
+                    onMouseDown={(e) => {
+                      if (!isMobile && e.button === 1 && onOpenNoteInNewTab) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onAuxClick={(e) => {
+                      if (
+                        !isMobile &&
+                        e.button === 1 &&
+                        !isRenamingThisNote &&
+                        onOpenNoteInNewTab
+                      ) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenNoteInNewTab(note.id);
+                      }
+                    }}
+                    onClick={(e) => {
                       if (shouldSuppressClick() || isRenamingThisNote) return;
+                      if (!isMobile && (e.ctrlKey || e.metaKey) && onOpenNoteInNewTab) {
+                        e.preventDefault();
+                        onOpenNoteInNewTab(note.id);
+                        return;
+                      }
                       handleSelectNoteCard(note.id);
                     }}
                     onContextMenu={(e) => {
@@ -854,7 +917,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       }
                     }}
                     style={{ paddingLeft: `${noteIndentPx}px` }}
-                    className={`relative group flex items-center justify-between gap-1.5 min-h-[30px] pr-2 py-1 rounded-[6px] cursor-pointer text-body-sm select-none transition-colors duration-150 ${
+                    className={`relative group flex items-center gap-1.5 min-h-[30px] pr-2 py-1 rounded-[6px] cursor-pointer text-body-sm select-none transition-colors duration-150 ${
                       isDraggingThisNote ? "opacity-45" : ""
                     } ${
                       isActive
@@ -897,14 +960,14 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         />
                       </form>
                     ) : (
-                      <>
-                        <span className="truncate min-w-0">
+                      <div className="relative flex-1 min-w-0 flex items-center gap-1.5">
+                        <span className="flex-1 min-w-0 truncate">
                           {note.title || t("common.untitledNote")}
                         </span>
 
-                        {/* Static status cues on right so the left text rail stays razor-straight */}
-                        {!isMobile && (
-                          <div className="flex items-center gap-1 shrink-0 group-hover:hidden">
+                        {/* Right-aligned static status cues + split-pane badge (fade in-place on desktop hover without layout shift) */}
+                        {!isMobile && hasStaticRight && (
+                          <div className="flex items-center gap-1 shrink-0 transition-opacity duration-100 group-hover:opacity-0 group-hover:pointer-events-none">
                             {note.isPrivate &&
                               (isLocked ? (
                                 <Lock
@@ -929,15 +992,16 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                 fill="currentColor"
                               />
                             )}
+                            {paneBadge}
                           </div>
                         )}
 
-                        {/* Hover actions on desktop; always visible tappable actions on mobile */}
+                        {/* Hover actions on desktop: absolute right-0 overlay with zero title/badge shift; always visible on mobile */}
                         <div
                           className={
                             isMobile
                               ? "flex items-center gap-0.5 shrink-0"
-                              : "hidden group-hover:flex items-center gap-0.5 shrink-0"
+                              : "hidden group-hover:flex items-center gap-0.5 shrink-0 absolute right-0 top-1/2 -translate-y-1/2 z-10 px-0.5 py-0.5 rounded-[5px] bg-light-surface/95 dark:bg-dark-surface/95 shadow-[0_1px_3px_rgba(15,23,42,0.10)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.4)] ring-1 ring-black/[0.06] dark:ring-white/[0.08]"
                           }
                         >
                           {isMobile && note.isPrivate && (
@@ -988,7 +1052,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                      </>
+                      </div>
                     )}
                   </div>
                 );
@@ -1259,6 +1323,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
           <Search className="w-3.5 h-3.5 absolute left-2.5 text-light-outline dark:text-dark-outline pointer-events-none" />
           <input
             type="text"
+            data-notes-search="true"
             value={state.searchQuery}
             onChange={(e) => notesStore.setSearchQuery(e.target.value)}
             placeholder={t("sidebar.searchPlaceholder")}
@@ -1649,12 +1714,17 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
               state.sortBy === "createdAt" ? note.createdAt : note.updatedAt,
               locale
             );
+            const listPaneBadge = renderPaneBadge(note.id);
+            const hasListStaticRight = Boolean(
+              ((note.pinned || note.starred) && !note.trashed) || listPaneBadge
+            );
 
             return (
               <div
                 key={note.id}
                 role="button"
                 tabIndex={0}
+                data-middle-click-tab="true"
                 {...getDragProps(
                   {
                     kind: "note",
@@ -1666,8 +1736,30 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   },
                   !isDraggable
                 )}
-                onClick={() => {
+                onMouseDown={(e) => {
+                  if (!isMobile && e.button === 1 && onOpenNoteInNewTab) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (
+                    !isMobile &&
+                    e.button === 1 &&
+                    !isRenamingThisNote &&
+                    onOpenNoteInNewTab
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenNoteInNewTab(note.id);
+                  }
+                }}
+                onClick={(e) => {
                   if (shouldSuppressClick() || isRenamingThisNote) return;
+                  if (!isMobile && (e.ctrlKey || e.metaKey) && onOpenNoteInNewTab) {
+                    e.preventDefault();
+                    onOpenNoteInNewTab(note.id);
+                    return;
+                  }
                   handleSelectNoteCard(note.id);
                 }}
                 onContextMenu={(e) => {
@@ -1693,8 +1785,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     : "bg-transparent border-transparent hover:bg-light-surface-container-high/70 dark:hover:bg-dark-surface-container-high/70"
                 }`}
               >
-                {/* Card Row 1: Title (or Inline Rename Input) + Indicators / Hover Actions */}
-                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                {/* Card Row 1: Title (or Inline Rename Input) + Right-Aligned Indicators / Overlay Hover Actions */}
+                <div className="relative flex items-center gap-1.5 min-w-0">
                   {isRenamingThisNote ? (
                     <form
                       onSubmit={(e) => {
@@ -1723,7 +1815,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     </form>
                   ) : (
                     <>
-                      <span className="flex items-center gap-1 min-w-0">
+                      <span className="flex-1 flex items-center gap-1 min-w-0">
                         {note.isPrivate &&
                           (isLocked ? (
                             <Lock
@@ -1747,9 +1839,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </span>
                       </span>
 
-                      {/* Subtle static indicators (hidden on hover on desktop when actions appear) */}
-                      {!isMobile && (
-                        <div className="flex items-center gap-1 shrink-0 group-hover:hidden">
+                      {/* Right-aligned static indicators + split-pane badge (fade in-place on desktop hover without layout shift) */}
+                      {!isMobile && hasListStaticRight && (
+                        <div className="flex items-center gap-1 shrink-0 transition-opacity duration-100 group-hover:opacity-0 group-hover:pointer-events-none">
                           {note.pinned && !note.trashed && (
                             <Pin
                               className="w-3 h-3 text-office-blue dark:text-dark-primary"
@@ -1762,15 +1854,16 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               fill="currentColor"
                             />
                           )}
+                          {listPaneBadge}
                         </div>
                       )}
 
-                      {/* Subtle hover actions on desktop; always visible tappable actions on mobile */}
+                      {/* Hover actions on desktop: absolute right-0 overlay; always visible tappable actions on mobile */}
                       <div
                         className={
                           isMobile
                             ? "flex items-center gap-0.5 shrink-0"
-                            : "hidden group-hover:flex items-center gap-0.5 shrink-0"
+                            : "hidden group-hover:flex items-center gap-0.5 shrink-0 absolute right-0 top-1/2 -translate-y-1/2 z-10 px-0.5 py-0.5 rounded-[5px] bg-light-surface/95 dark:bg-dark-surface/95 shadow-[0_1px_3px_rgba(15,23,42,0.10)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.4)] ring-1 ring-black/[0.06] dark:ring-white/[0.08]"
                         }
                       >
                         {isMobile && note.starred && !note.trashed && (

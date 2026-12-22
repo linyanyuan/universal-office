@@ -4,6 +4,28 @@ export type Platform = "windows" | "macos" | "android";
 export type LayoutMode = "desktop" | "mobile";
 export type ThemeMode = "light" | "dark";
 export type LocaleCode = "zh-CN" | "en-US";
+export type PluginKind = "plugin" | "skill";
+
+export const PLUGIN_CATEGORIES = [
+  "文档办公",
+  "财务效率",
+  "效率工具",
+  "思维创意",
+  "开发辅助",
+  "其他",
+] as const;
+
+export const SKILL_CATEGORIES = [
+  "写作润色",
+  "公文与合同",
+  "数据分析",
+  "会议复盘",
+  "代码辅助",
+  "通用效率",
+] as const;
+
+export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+export type SkillCategory = (typeof SKILL_CATEGORIES)[number];
 
 export interface PluginManifestView {
   id: string;
@@ -24,6 +46,8 @@ export interface PluginManifestCommand {
   id: string;
   title: string;
   shortcut?: string;
+  icon?: string;
+  category?: string;
 }
 
 export interface PluginManifestFont {
@@ -41,27 +65,29 @@ export interface PluginManifestSkill {
 
 export interface PluginManifest {
   schemaVersion: 1;
+  kind?: PluginKind;
   id: string;
   name: string;
   version: string;
   minHostVersion: string;
   description: string;
   icon?: string;
-  category?: "文档办公" | "财务效率" | "思维工具" | "效率工具" | "其他";
+  category?: string;
   sizeLabel?: string;
   author?: {
     name: string;
     url?: string;
   };
   platforms: Platform[];
-  entry: {
-    module: string;
+  entry?: {
+    module?: string;
     style?: string;
   };
   contributes?: {
     views?: PluginManifestView[];
     fileHandlers?: PluginManifestFileHandler[];
     commands?: PluginManifestCommand[];
+    radialCommands?: string[];
     fonts?: PluginManifestFont[];
     skills?: PluginManifestSkill[];
   };
@@ -112,6 +138,29 @@ export interface DroppedImageData {
   dataUrl: string;
 }
 
+export interface DroppedTextFileData {
+  path: string;
+  name: string;
+  extension: string;
+  sizeBytes: number;
+  content: string;
+}
+
+export interface ExternalNoteFileInfo {
+  path: string;
+  isSyncedFile: boolean;
+  mtimeMs: number;
+  sha256: string;
+}
+
+export interface ExternalNoteCheckResult {
+  exists: boolean;
+  changed: boolean;
+  content?: string;
+  mtimeMs?: number;
+  sha256?: string;
+}
+
 export interface FilesAPI {
   readAsset(relativePath: string): Promise<Uint8Array>;
   readBinary(handle: OpenedFileHandle): Promise<Uint8Array>;
@@ -119,6 +168,22 @@ export interface FilesAPI {
   pickFile(options: { extensions: string[]; multiple?: boolean }): Promise<OpenedFileHandle[]>;
   saveFileAs(options: { defaultName: string; data: Uint8Array }): Promise<OpenedFileHandle | null>;
   readDroppedImage?(path: string): Promise<DroppedImageData>;
+  readDroppedTextFile?(
+    path: string,
+    options?: { extensions?: string[]; maxBytes?: number }
+  ): Promise<DroppedTextFileData>;
+  prepareNoteExternalFile?(input: {
+    noteId: string;
+    title: string;
+    content: string;
+    isPrivate?: boolean;
+  }): Promise<ExternalNoteFileInfo>;
+  checkNoteExternalFile?(input: {
+    path: string;
+    expectedSha256: string;
+  }): Promise<ExternalNoteCheckResult>;
+  revealInExplorer?(path: string): Promise<void>;
+  openWithDefaultApp?(path: string): Promise<void>;
 }
 
 export interface UIAPI {

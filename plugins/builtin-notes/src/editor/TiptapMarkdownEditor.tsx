@@ -9,17 +9,22 @@ import React, {
 } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { Color, TextStyle } from "@tiptap/extension-text-style";
-import Highlight from "@tiptap/extension-highlight";
+import { Color } from "@tiptap/extension-text-style";
 import TextAlign from "@tiptap/extension-text-align";
-import Subscript from "@tiptap/extension-subscript";
-import Superscript from "@tiptap/extension-superscript";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import Image from "@tiptap/extension-image";
 import { Placeholder } from "@tiptap/extensions";
 import { Markdown } from "@tiptap/markdown";
 import { generateHTML, type Editor, type JSONContent } from "@tiptap/core";
+import {
+  MarkdownHeading,
+  MarkdownHighlight,
+  MarkdownParagraph,
+  MarkdownSubscript,
+  MarkdownSuperscript,
+  MarkdownTextStyle,
+} from "./markdownFormatExtensions";
 import type {
   HostContext,
   InlineAiImageInput,
@@ -47,12 +52,14 @@ import { EnhancedCodeBlock } from "./CodeBlockView";
 import { EditorToolbar } from "./EditorToolbar";
 import { FindReplaceBar } from "./FindReplaceBar";
 import { ImageBubbleBar, type ImageAiPayload } from "./ImageBubbleBar";
+import { readAndOptimizeImageFile } from "./imageOptimize";
 import {
   InlineAiPopover,
   extractErrorMessage,
   stripOuterMarkdownFence,
   type AnchorRect,
 } from "./InlineAiPopover";
+import { LinkBubbleBar } from "./LinkBubbleBar";
 import { SearchHighlightExtension } from "./searchHighlightExtension";
 import {
   SelectionBubbleBar,
@@ -73,7 +80,7 @@ export interface TiptapMarkdownEditorHandle {
   blurEditor: () => void;
   scrollToTop: () => void;
   scrollToHeading: (index: number) => void;
-  openFindBar: () => void;
+  openFindBar: (options?: { focusReplace?: boolean }) => void;
   getHtml: () => string;
 }
 
@@ -86,6 +93,7 @@ export interface TiptapMarkdownEditorProps {
   onChange: (markdown: string) => void;
   onAskAi: (selectedText: string, instruction?: string) => void;
   onRunAiInstruction?: (instruction: string) => void;
+  onActiveHeadingChange?: (index: number | null) => void;
   readOnly?: boolean;
   pageWidth?: "standard" | "wide";
   layoutMode?: LayoutMode;
@@ -250,21 +258,6 @@ function replaceTableRangeWithMarkdown(
     .run();
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-      } else {
-        reject(new Error("Failed to read image as data URL"));
-      }
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
-    reader.readAsDataURL(file);
-  });
-}
-
 export const TiptapMarkdownEditor = forwardRef<
   TiptapMarkdownEditorHandle,
   TiptapMarkdownEditorProps
@@ -278,6 +271,7 @@ export const TiptapMarkdownEditor = forwardRef<
     onChange,
     onAskAi,
     onRunAiInstruction,
+    onActiveHeadingChange,
     readOnly = false,
     pageWidth = "standard",
     layoutMode = "desktop",
@@ -320,6 +314,7 @@ export const TiptapMarkdownEditor = forwardRef<
 
   const [findOpen, setFindOpen] = useState(false);
   const [findFocusTrigger, setFindFocusTrigger] = useState(0);
+  const [findFocusReplaceTrigger, setFindFocusReplaceTrigger] = useState(0);
   const [findInitialQuery, setFindInitialQuery] = useState<string | undefined>(
     undefined
   );
@@ -329,6 +324,19 @@ export const TiptapMarkdownEditor = forwardRef<
   );
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [, setMobileBarTick] = useState(0);
+  const onActiveHeadingChangeRef = useRef(onActiveHeadingChange);
+  onActiveHeadingChangeRef.current = onActiveHeadingChange;
+  const lastActiveHeadingRef = useRef<number | null>(null);
+  const externalSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (externalSyncTimerRef.current !== null) {
+        clearTimeout(externalSyncTimerRef.current);
+        externalSyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const insertImageFiles = useCallback(
     async (files: File[], dropPos?: number) => {
@@ -341,7 +349,7 @@ export const TiptapMarkdownEditor = forwardRef<
       for (let i = 0; i < imageFiles.length; i += 1) {
         const file = imageFiles[i];
         try {
-          const dataUrl = await readFileAsDataUrl(file);
+          const res = await readAndOptimizeImageFile(file);
           if (currentEditor.isDestroyed) return;
           const chain = currentEditor.chain().focus();
           if (i === 0 && typeof dropPos === "number") {
@@ -349,16 +357,25 @@ export const TiptapMarkdownEditor = forwardRef<
           }
           chain
             .setImage({
-              src: dataUrl,
+              src: res.dataUrl,
               alt: file.name || "image",
             })
             .run();
+          if (res.optimized) {
+            ctx?.ui.toast(
+              nt("toast.imageOptimized", {
+                before: res.beforeLabel,
+                after: res.afterLabel,
+              }),
+              "success"
+            );
+          }
         } catch {
           // Ignore unreadable image files gracefully
         }
       }
     },
-    []
+    [ctx]
   );
 
   const handleInsertImageUrl = useCallback((url: string, alt?: string) => {
@@ -379,12 +396,11 @@ export const TiptapMarkdownEditor = forwardRef<
   const extensions = useMemo(
     () => [
       // StarterKit v3 already bundles Underline and Link — do NOT register duplicate Underline.
-      // Disable built-in codeBlock so EnhancedCodeBlock (with language selector + copy) owns it cleanly.
+      // Disable built-in codeBlock, paragraph, and heading so our Markdown-roundtrip extensions own them cleanly.
       StarterKit.configure({
         codeBlock: false,
-        heading: {
-          levels: [1, 2, 3, 4],
-        },
+        paragraph: false,
+        heading: false,
         link: {
           openOnClick: false,
           autolink: true,
@@ -395,21 +411,25 @@ export const TiptapMarkdownEditor = forwardRef<
           },
         },
       }),
+      MarkdownParagraph,
+      MarkdownHeading.configure({
+        levels: [1, 2, 3, 4],
+      }),
       EnhancedCodeBlock.configure({
         enableTabIndentation: true,
         tabSize: 2,
       }),
       CalloutExtension,
-      TextStyle,
+      MarkdownTextStyle,
       Color,
-      Highlight.configure({
+      MarkdownHighlight.configure({
         multicolor: true,
       }),
       TextAlign.configure({
         types: ["heading", "paragraph"],
       }),
-      Subscript,
-      Superscript,
+      MarkdownSubscript,
+      MarkdownSuperscript,
       TaskList,
       TaskItem.configure({
         nested: true,
@@ -456,6 +476,17 @@ export const TiptapMarkdownEditor = forwardRef<
     contentType: "markdown",
     editable: !effectiveReadOnly,
     editorProps: {
+      handleClick: (_view, _pos, event) => {
+        if (!(event.ctrlKey || event.metaKey)) return false;
+        const target = event.target as HTMLElement | null;
+        const linkEl = target?.closest("a[href]") as HTMLAnchorElement | null;
+        if (!linkEl) return false;
+        const href = linkEl.getAttribute("href")?.trim();
+        if (!href) return false;
+        event.preventDefault();
+        window.open(href, "_blank", "noopener,noreferrer");
+        return true;
+      },
       handlePaste: (_view, event) => {
         if (readOnlyRef.current) return false;
         const clipboard = event.clipboardData;
@@ -855,24 +886,39 @@ export const TiptapMarkdownEditor = forwardRef<
     }
   }, [editor, effectiveReadOnly]);
 
-  const applyMarkdownToEditor = useCallback((ed: Editor, markdown: string) => {
-    isApplyingExternalRef.current = true;
-    try {
-      if (!markdown.trim()) {
-        ed.commands.setContent("", { emitUpdate: false });
-      } else {
-        ed.commands.setContent(markdown, {
-          contentType: "markdown",
-          emitUpdate: false,
-        });
+  const applyMarkdownToEditor = useCallback(
+    (ed: Editor, markdown: string, options?: { preserveSelection?: boolean }) => {
+      const prevFrom = options?.preserveSelection ? ed.state.selection.from : null;
+      const prevTo = options?.preserveSelection ? ed.state.selection.to : null;
+      isApplyingExternalRef.current = true;
+      try {
+        if (!markdown.trim()) {
+          ed.commands.setContent("", { emitUpdate: false });
+        } else {
+          ed.commands.setContent(markdown, {
+            contentType: "markdown",
+            emitUpdate: false,
+          });
+        }
+        if (prevFrom !== null && prevTo !== null && !ed.isDestroyed) {
+          const docSize = ed.state.doc.content.size;
+          const clampedFrom = Math.max(0, Math.min(prevFrom, docSize));
+          const clampedTo = Math.max(clampedFrom, Math.min(prevTo, docSize));
+          try {
+            ed.commands.setTextSelection({ from: clampedFrom, to: clampedTo });
+          } catch {
+            // Ignore selection clamp errors when document structure changes sharply
+          }
+        }
+      } finally {
+        isApplyingExternalRef.current = false;
+        setDocRevision((n) => (n + 1) % 100000);
       }
-    } finally {
-      isApplyingExternalRef.current = false;
-      setDocRevision((n) => (n + 1) % 100000);
-    }
-  }, []);
+    },
+    []
+  );
 
-  // Synchronize note switches, external value updates (AI / ledger sync),
+  // Synchronize note switches, external value updates (AI / ledger sync / split pane),
   // and mode switches (markdown -> rich) without triggering redundant onChange.
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -884,43 +930,122 @@ export const TiptapMarkdownEditor = forwardRef<
     prevModeRef.current = mode;
 
     if (noteChanged) {
+      if (externalSyncTimerRef.current !== null) {
+        clearTimeout(externalSyncTimerRef.current);
+        externalSyncTimerRef.current = null;
+      }
       lastEmittedMdRef.current = value;
       applyMarkdownToEditor(editor, value);
       setFindOpen(false);
       return;
     }
 
-    if (mode === "rich" && (value !== lastEmittedMdRef.current || switchedToRich)) {
+    if (mode !== "rich") {
+      if (externalSyncTimerRef.current !== null) {
+        clearTimeout(externalSyncTimerRef.current);
+        externalSyncTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (value !== lastEmittedMdRef.current || switchedToRich) {
+      if (externalSyncTimerRef.current !== null) {
+        clearTimeout(externalSyncTimerRef.current);
+        externalSyncTimerRef.current = null;
+      }
       if (value === lastEmittedMdRef.current) return;
+      if (!switchedToRich && !editor.isFocused) {
+        const nextMarkdown = value;
+        externalSyncTimerRef.current = setTimeout(() => {
+          externalSyncTimerRef.current = null;
+          if (editor.isDestroyed) return;
+          lastEmittedMdRef.current = nextMarkdown;
+          applyMarkdownToEditor(editor, nextMarkdown, { preserveSelection: true });
+        }, 160);
+        return;
+      }
       lastEmittedMdRef.current = value;
-      applyMarkdownToEditor(editor, value);
+      applyMarkdownToEditor(editor, value, { preserveSelection: !switchedToRich });
     }
   }, [editor, noteId, value, mode, applyMarkdownToEditor]);
 
-  const openFindBar = useCallback(() => {
-    let selectedSeed: string | undefined;
-    if (mode === "markdown") {
-      const ta = textareaRef.current;
-      if (ta && ta.selectionEnd > ta.selectionStart) {
-        const snippet = value.slice(ta.selectionStart, ta.selectionEnd);
-        if (snippet && !snippet.includes("\n") && snippet.length <= 80) {
-          selectedSeed = snippet;
-        }
-      }
-    } else if (editor && !editor.isDestroyed) {
-      const { from, to, empty } = editor.state.selection;
-      if (!empty) {
-        const snippet = editor.state.doc.textBetween(from, to, "\n");
-        if (snippet && !snippet.includes("\n") && snippet.length <= 80) {
-          selectedSeed = snippet;
-        }
-      }
+  // Outline ScrollSpy: report active heading index while scrolling in Rich mode
+  useEffect(() => {
+    const scrollEl = paperScrollRef.current;
+    if (!scrollEl || mode !== "rich" || !editor || editor.isDestroyed || !onActiveHeadingChange) {
+      return;
     }
 
-    setFindInitialQuery(selectedSeed);
-    setFindOpen(true);
-    setFindFocusTrigger((n) => n + 1);
-  }, [editor, mode, value]);
+    lastActiveHeadingRef.current = null;
+    let rafId: number | null = null;
+
+    const updateActiveHeading = () => {
+      rafId = null;
+      if (!editor || editor.isDestroyed) return;
+      const containerRect = scrollEl.getBoundingClientRect();
+      const threshold = containerRect.top + 96;
+      const headings = editor.view.dom.querySelectorAll("h1, h2, h3, h4");
+      let activeIdx: number | null = null;
+      for (let i = 0; i < headings.length; i += 1) {
+        const rect = headings[i].getBoundingClientRect();
+        if (rect.top <= threshold) {
+          activeIdx = i;
+        } else {
+          break;
+        }
+      }
+      if (activeIdx !== lastActiveHeadingRef.current) {
+        lastActiveHeadingRef.current = activeIdx;
+        onActiveHeadingChangeRef.current?.(activeIdx);
+      }
+    };
+
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(updateActiveHeading);
+    };
+
+    updateActiveHeading();
+    scrollEl.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      scrollEl.removeEventListener("scroll", handleScroll);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [editor, mode, noteId, docRevision, onActiveHeadingChange]);
+
+  const openFindBar = useCallback(
+    (options?: { focusReplace?: boolean }) => {
+      let selectedSeed: string | undefined;
+      if (mode === "markdown") {
+        const ta = textareaRef.current;
+        if (ta && ta.selectionEnd > ta.selectionStart) {
+          const snippet = value.slice(ta.selectionStart, ta.selectionEnd);
+          if (snippet && !snippet.includes("\n") && snippet.length <= 80) {
+            selectedSeed = snippet;
+          }
+        }
+      } else if (editor && !editor.isDestroyed) {
+        const { from, to, empty } = editor.state.selection;
+        if (!empty) {
+          const snippet = editor.state.doc.textBetween(from, to, "\n");
+          if (snippet && !snippet.includes("\n") && snippet.length <= 80) {
+            selectedSeed = snippet;
+          }
+        }
+      }
+
+      setFindInitialQuery(selectedSeed);
+      setFindOpen(true);
+      if (options?.focusReplace) {
+        setFindFocusReplaceTrigger((n) => n + 1);
+      } else {
+        setFindFocusTrigger((n) => n + 1);
+      }
+    },
+    [editor, mode, value]
+  );
 
   const handleToggleFind = useCallback(() => {
     if (findOpen) {
@@ -991,8 +1116,27 @@ export const TiptapMarkdownEditor = forwardRef<
           const lines = value.split("\n");
           let headingCount = 0;
           let charOffset = 0;
+          let activeFenceChar: "`" | "~" | null = null;
+          let activeFenceLen = 0;
           for (const line of lines) {
-            if (/^#{1,3}\s+/.test(line)) {
+            const trimmed = line.trimStart();
+            if (activeFenceChar) {
+              const closeRe = new RegExp(`^${activeFenceChar}{${activeFenceLen},}\\s*$`);
+              if (closeRe.test(trimmed)) {
+                activeFenceChar = null;
+                activeFenceLen = 0;
+              }
+              charOffset += line.length + 1;
+              continue;
+            }
+            const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+            if (fenceMatch) {
+              activeFenceChar = fenceMatch[1][0] as "`" | "~";
+              activeFenceLen = fenceMatch[1].length;
+              charOffset += line.length + 1;
+              continue;
+            }
+            if (/^#{1,4}\s+/.test(trimmed)) {
               if (headingCount === index) {
                 ta.focus();
                 ta.setSelectionRange(charOffset, charOffset + line.length);
@@ -1009,7 +1153,7 @@ export const TiptapMarkdownEditor = forwardRef<
         }
 
         if (!editor || editor.isDestroyed) return;
-        const headings = editor.view.dom.querySelectorAll("h1, h2, h3");
+        const headings = editor.view.dom.querySelectorAll("h1, h2, h3, h4");
         const target = headings[index];
         if (target) {
           target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1061,14 +1205,6 @@ export const TiptapMarkdownEditor = forwardRef<
     },
     [insertImageFiles]
   );
-
-  const handleShellKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      e.stopPropagation();
-      openFindBar();
-    }
-  };
 
   const handleMarkdownKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Tab" || effectiveReadOnly) return;
@@ -1191,8 +1327,7 @@ export const TiptapMarkdownEditor = forwardRef<
 
   return (
     <div
-      className={`uo-tiptap-shell${isMobile ? " uo-editor-mobile bg-white dark:bg-[#0D0E10]" : ""} flex-1 min-h-0 flex flex-col overflow-hidden`}
-      onKeyDown={handleShellKeyDown}
+      className={`uo-tiptap-shell${isMobile ? " uo-editor-mobile bg-light-background dark:bg-dark-background" : ""} flex-1 min-h-0 flex flex-col overflow-hidden`}
     >
       <input
         ref={fileInputRef}
@@ -1222,7 +1357,7 @@ export const TiptapMarkdownEditor = forwardRef<
         />
       )}
 
-      {/* 3. In-Note Find & Replace Bar (Ctrl+F, works in Rich + Markdown modes) */}
+      {/* 3. In-Note Find & Replace Bar (Ctrl+F / Ctrl+H, works in Rich + Markdown modes) */}
       <FindReplaceBar
         open={findOpen}
         mode={mode}
@@ -1232,6 +1367,7 @@ export const TiptapMarkdownEditor = forwardRef<
         textareaRef={textareaRef}
         initialQuery={findInitialQuery}
         focusTrigger={findFocusTrigger}
+        focusReplaceTrigger={findFocusReplaceTrigger}
         docRevision={docRevision}
         onChangeMarkdown={onChange}
         onClose={() => setFindOpen(false)}
@@ -1249,7 +1385,7 @@ export const TiptapMarkdownEditor = forwardRef<
         <div
           ref={paperScrollRef}
           className={`flex-1 min-h-0 overflow-y-auto ${
-            isMobile ? "px-5 pt-4 pb-6 bg-white dark:bg-[#0D0E10]" : "px-6 md:px-10 py-6"
+            isMobile ? "px-5 pt-4 pb-6 bg-light-background dark:bg-dark-background" : "px-6 md:px-10 py-6"
           } uo-paper-scroll`}
         >
           <div
@@ -1276,6 +1412,13 @@ export const TiptapMarkdownEditor = forwardRef<
                 readOnly={effectiveReadOnly}
                 disabled={mode !== "rich" || Boolean(inlineAiSession)}
                 onOpenInlineAi={handleOpenSelectionAi}
+              />
+
+              <LinkBubbleBar
+                editor={editor}
+                readOnly={effectiveReadOnly}
+                disabled={mode !== "rich" || Boolean(inlineAiSession)}
+                onNotify={(msg, v) => ctx?.ui.toast(msg, v)}
               />
 
               <TableFloatingControls

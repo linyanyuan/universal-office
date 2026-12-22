@@ -6,4 +6,14 @@ compatibility_date = "2025-12-01"
 UPSTREAM_REPO = "linyanyuan/universal-office-registry"
 UPSTREAM_BRANCH = "main"
 # 绑定自有域名后填入（例如 https://market.your-domain.com），这样生成的 downloadUrl / iconUrl 也可免梯子直连：
-PUBLIC_MIRROR_BASE_URL = "https://market.moyanlin.cn"
+PUBLIC_MIRROR_BASE_URL = "https://market.universaloffice.cc"
+
+# 可选（强烈推荐）：绑定 Cloudflare D1 数据库以启用下载统计、评分标签、异常上报与作者自助下架
+# 1. 运行 `npx wrangler d1 create universal-office-market` 创建数据库并复制输出的 database_id
+# 2. 运行 `npx wrangler d1 execute universal-office-market --remote --file=./schema.sql` 初始化表结构
+# 3. 取消下方注释、填入 database_id 后重新执行 `npx wrangler deploy`
+#
+# [[d1_databases]]
+# binding = "MARKET_DB"
+# database_name = "universal-office-market"
+# database_id = "<replace-after-wrangler-d1-create>"

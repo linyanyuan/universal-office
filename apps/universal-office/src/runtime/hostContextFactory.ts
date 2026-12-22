@@ -3,6 +3,7 @@ import type {
   AgentToolDefinition,
   Disposable,
   DroppedImageData,
+  DroppedTextFileData,
   HostContext,
   InlineAiRequest,
   InlineAiResult,
@@ -87,6 +88,57 @@ function assertPermission(
     const reqStr = Array.isArray(required) ? required.join(" | ") : required;
     throw new Error(
       `[PluginSandbox] 插件 "${pluginId}" 缺少权限 "${reqStr}"，已拦截操作：${actionLabel}`
+    );
+  }
+}
+
+function extractLowercaseExtension(filePath: string): string {
+  const name = filePath.split(/[\\/]/).pop() ?? filePath;
+  const dotIdx = name.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === name.length - 1) return "";
+  return name.slice(dotIdx).toLowerCase();
+}
+
+function collectAllowedFileExtensions(manifest: PluginManifest): Set<string> {
+  const allowed = new Set<string>();
+  const permissions = manifest.permissions ?? [];
+  for (const perm of permissions) {
+    if (perm === "files:open-handled-types") {
+      for (const handler of manifest.contributes?.fileHandlers ?? []) {
+        for (const ext of handler.extensions ?? []) {
+          const clean = ext.trim().toLowerCase();
+          if (clean) {
+            allowed.add(clean.startsWith(".") ? clean : `.${clean}`);
+          }
+        }
+      }
+      continue;
+    }
+    if (perm.startsWith("files:") && perm !== "files:self" && perm !== "files:*") {
+      const rawExts = perm.slice("files:".length);
+      for (const part of rawExts.split(",")) {
+        const clean = part.trim().toLowerCase();
+        if (clean) {
+          allowed.add(clean.startsWith(".") ? clean : `.${clean}`);
+        }
+      }
+    }
+  }
+  return allowed;
+}
+
+function assertDroppedTextFilePermission(
+  manifest: PluginManifest,
+  filePath: string
+): void {
+  const permissions = manifest.permissions ?? [];
+  if (permissions.includes("files:*")) return;
+
+  const ext = extractLowercaseExtension(filePath);
+  const allowed = collectAllowedFileExtensions(manifest);
+  if (!ext || !allowed.has(ext)) {
+    throw new Error(
+      `[PluginSandbox] 插件 "${manifest.id}" 缺少文件读取权限 "${ext || "files:*"}"，已拦截操作：files.readDroppedTextFile`
     );
   }
 }
@@ -191,6 +243,56 @@ export function createHostContext(
       },
       async readDroppedImage(path: string): Promise<DroppedImageData> {
         return tauriBridge.fileReadImageDataUrl(path);
+      },
+      async readDroppedTextFile(
+        path: string,
+        options?: { extensions?: string[]; maxBytes?: number }
+      ): Promise<DroppedTextFileData> {
+        assertDroppedTextFilePermission(manifest, path);
+        return tauriBridge.fileReadDroppedText(path, options?.extensions, options?.maxBytes);
+      },
+      async prepareNoteExternalFile(input) {
+        if (pluginId !== "com.uoffice.notes") {
+          throw new Error(
+            `[PluginSandbox] 权限拒绝：仅内置笔记插件可调用 files.prepareNoteExternalFile（当前插件 "${pluginId}"）`
+          );
+        }
+        return tauriBridge.notesPrepareExternalFile(
+          input.noteId,
+          input.title,
+          input.content,
+          Boolean(input.isPrivate)
+        );
+      },
+      async checkNoteExternalFile(input) {
+        if (pluginId !== "com.uoffice.notes") {
+          throw new Error(
+            `[PluginSandbox] 权限拒绝：仅内置笔记插件可调用 files.checkNoteExternalFile（当前插件 "${pluginId}"）`
+          );
+        }
+        return tauriBridge.notesCheckExternalFile(input.path, input.expectedSha256);
+      },
+      async revealInExplorer(path: string): Promise<void> {
+        if (
+          pluginId !== "com.uoffice.notes" &&
+          !hasPermission(permissions, "files:open-handled-types")
+        ) {
+          throw new Error(
+            `[PluginSandbox] 权限拒绝：插件 "${pluginId}" 缺少权限 "files:open-handled-types" 或 "files:*"，已拦截操作：files.revealInExplorer`
+          );
+        }
+        return tauriBridge.fileRevealInExplorer(path);
+      },
+      async openWithDefaultApp(path: string): Promise<void> {
+        if (
+          pluginId !== "com.uoffice.notes" &&
+          !hasPermission(permissions, "files:open-handled-types")
+        ) {
+          throw new Error(
+            `[PluginSandbox] 权限拒绝：插件 "${pluginId}" 缺少权限 "files:open-handled-types" 或 "files:*"，已拦截操作：files.openWithDefaultApp`
+          );
+        }
+        return tauriBridge.fileOpenDefault(path);
       },
     },
 

@@ -4,6 +4,11 @@ import { Search } from "lucide-react";
 import { useT } from "@/i18n";
 import { agentRuntime } from "@/runtime/agentRuntime";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
+import {
+  formatShortcutForDisplay,
+  getAllShortcutDescriptors,
+  resolveEffectiveShortcut,
+} from "@/runtime/shortcutRegistry";
 import { tauriBridge, type SearchHit } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -25,19 +30,28 @@ export function CommandPalette() {
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const setCopilotOpen = useWorkspaceStore((s) => s.setCopilotOpen);
   const toggleCopilot = useWorkspaceStore((s) => s.toggleCopilot);
-  const addNewNoteTab = useWorkspaceStore((s) => s.addNewNoteTab);
   const addToast = useWorkspaceStore((s) => s.addToast);
 
   const plugins = usePluginStore((s) => s.plugins);
   const theme = useSettingsStore((s) => s.theme);
   const toggleTheme = useSettingsStore((s) => s.toggleTheme);
+  const keybindings = useSettingsStore((s) => s.preferences.keybindings);
 
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
 
   const openSettingsSection = useCallback(
-    (section: "general" | "appearance" | "ai" | "sync" | "privacy" | "storage") => {
+    (
+      section:
+        | "general"
+        | "appearance"
+        | "shortcuts"
+        | "ai"
+        | "sync"
+        | "privacy"
+        | "storage"
+    ) => {
       if (typeof window !== "undefined") {
         const win = window as Window & { __uofficePendingSettingsSection?: string };
         win.__uofficePendingSettingsSection = section;
@@ -123,31 +137,35 @@ export function CommandPalette() {
     }
 
     // 3. Registered plugin commands + built-in host commands
+    const shortcutHintById = new Map<string, string>();
+    for (const desc of getAllShortcutDescriptors()) {
+      const effective = resolveEffectiveShortcut(desc, keybindings);
+      if (effective) {
+        shortcutHintById.set(desc.id, formatShortcutForDisplay(effective));
+      }
+    }
+
     for (const cmd of pluginRuntime.getCommands()) {
+      const resolvedHint =
+        shortcutHintById.get(cmd.id) ??
+        shortcutHintById.get(cmd.fullId) ??
+        (cmd.shortcut ? formatShortcutForDisplay(cmd.shortcut) : "");
       list.push({
         id: `pcmd-${cmd.fullId}`,
         group: groupCommands,
         label: cmd.title,
-        hint: cmd.shortcut ?? cmd.pluginId,
-        action: async () => {
-          await cmd.handler();
+        hint: resolvedHint || cmd.pluginId,
+        action: () => {
+          window.dispatchEvent(
+            new CustomEvent("uoffice:execute-command", {
+              detail: { commandId: cmd.fullId || cmd.id },
+            })
+          );
         },
       });
     }
 
     list.push(
-      {
-        id: "host-new-note",
-        group: groupCommands,
-        label: t("commandPalette.newNote"),
-        hint: locale === "en-US" ? "Notes" : "笔记本",
-        action: () => {
-          addNewNoteTab();
-          pluginRuntime.emitEvent("notes:create", {
-            title: t("commandPalette.newNote"),
-          });
-        },
-      },
       {
         id: "host-toggle-theme",
         group: groupCommands,
@@ -162,7 +180,7 @@ export function CommandPalette() {
         id: "host-toggle-copilot",
         group: groupCommands,
         label: t("commandPalette.toggleCopilot"),
-        hint: t("ai.title"),
+        hint: shortcutHintById.get("host.toggleCopilot") || t("ai.title"),
         action: () => toggleCopilot(),
       },
       {
@@ -183,6 +201,16 @@ export function CommandPalette() {
         action: () => openSettingsSection("appearance"),
       },
       {
+        id: "host-open-shortcuts-settings",
+        group: groupCommands,
+        label:
+          locale === "en-US"
+            ? "Open Shortcuts & Action Ring"
+            : "打开快捷键与圆盘设置",
+        hint: t("settings.nav.shortcuts"),
+        action: () => openSettingsSection("shortcuts"),
+      },
+      {
         id: "host-open-market",
         group: groupCommands,
         label: t("commandPalette.openMarketplace"),
@@ -193,7 +221,9 @@ export function CommandPalette() {
         id: "host-open-settings",
         group: groupCommands,
         label: t("commandPalette.openSettings"),
-        hint: t("commandPalette.openSettingsHint"),
+        hint:
+          shortcutHintById.get("host.openSettings") ||
+          t("commandPalette.openSettingsHint"),
         action: () => openSystemView("settings"),
       }
     );
@@ -262,11 +292,11 @@ export function CommandPalette() {
     plugins,
     query,
     theme,
+    keybindings,
     locale,
     t,
     toggleTheme,
     toggleCopilot,
-    addNewNoteTab,
     openPluginView,
     openSystemView,
     openSettingsSection,

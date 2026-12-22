@@ -1,13 +1,33 @@
 import { create } from "zustand";
 import type { Platform, PluginManifest, PluginModule } from "@uoffice/plugin-sdk";
+import {
+  MARKETPLACE_API_BASE_URL,
+  computeDeviceHash,
+  normalizeCategory,
+} from "@/components/marketplace/marketplaceConstants";
 import { BUNDLED_PLUGIN_CATALOG, pluginRuntime } from "@/runtime/pluginRuntime";
 import {
   isTauriRuntime,
   tauriBridge,
+  type AdminModerateResult,
+  type AdminModerationQueue,
+  type ManagedPublishedPlugin,
   type PluginInstallPreview,
+  type PluginRecord,
   type RemoteRegistryAuthor,
   type RemoteRegistryPlugin,
+  type SubmissionStatusItem,
+  type UnpublishResult,
+  type WithdrawSubmissionResult,
 } from "@/services/tauriBridge";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
+
+export type AdminModerationAction =
+  | "approve"
+  | "request_changes"
+  | "yank"
+  | "restore"
+  | "delete";
 
 export interface RegistrySource {
   id: string;
@@ -18,6 +38,29 @@ export interface RegistrySource {
 }
 
 export type PluginTrustTier = "official" | "community" | "local" | "dev";
+
+export interface YankedPluginInfo {
+  reason?: string;
+  updatedAt?: number;
+}
+
+export interface MyPluginRating {
+  score: number;
+  tags: string[];
+}
+
+export type PluginStatsOverride = Partial<
+  Pick<
+    CatalogPluginItem,
+    | "downloads"
+    | "ratingAvg"
+    | "ratingCount"
+    | "ratingDist"
+    | "topTags"
+    | "healthStatus"
+    | "yankedReason"
+  >
+>;
 
 export interface CatalogPluginItem {
   id: string;
@@ -30,6 +73,10 @@ export interface CatalogPluginItem {
   description: string;
   category: string;
   tags?: string[];
+  kind: "plugin" | "skill";
+  status?: "active" | "deprecated" | "yanked";
+  yankedReason?: string;
+  deprecatedReason?: string;
   sizeLabel: string;
   sizeBytes?: number;
   platforms: Platform[];
@@ -57,13 +104,70 @@ export interface CatalogPluginItem {
   sourceId?: string;
   sourceName?: string;
   devUrl?: string;
+  devDir?: string;
+  devAutoReload?: boolean;
   loadError?: string;
+  downloads: number;
+  ratingAvg: number | null;
+  ratingCount: number;
+  ratingDist?: [number, number, number, number, number];
+  topTags?: Record<string, number>;
+  githubStars?: number;
+  healthStatus?: "healthy" | "degraded" | "broken" | "yanked";
+  myRating?: MyPluginRating | null;
   manifest?: PluginManifest;
 }
 
 const HOST_PLUGIN_ID = "com.uoffice.host";
 const SOURCES_KV_KEY = "marketplace.sources.v1";
 const DEV_URLS_KV_KEY = "marketplace.dev_urls.v1";
+const DEV_DIRS_KV_KEY = "marketplace.dev_dirs.v1";
+const DISABLED_SKILLS_KV_KEY = "marketplace.disabled_skills.v1";
+const DISABLED_SKILLS_LS_KEY = "uoffice:marketplace:disabled_skills_v1";
+const MY_RATINGS_KV_KEY = "marketplace.my_ratings.v1";
+const CLIENT_UID_KV_KEY = "marketplace.client_uid.v1";
+const CLIENT_UID_LS_KEY = "uoffice:marketplace:client_uid_v1";
+const RAIL_ORDER_KV_KEY = "rail.order.v1";
+const RAIL_ORDER_LS_KEY = "uoffice:rail_order_v1";
+
+function isSkillManifest(manifest: PluginManifest | undefined): boolean {
+  return (manifest as (PluginManifest & { kind?: "plugin" | "skill" }) | undefined)?.kind === "skill";
+}
+
+function loadDisabledSkillsMirror(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(DISABLED_SKILLS_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDisabledSkillsMirror(keys: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DISABLED_SKILLS_LS_KEY, JSON.stringify(keys));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function generateClientUid(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `uo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+const INITIAL_DISABLED_SKILL_KEYS = loadDisabledSkillsMirror();
+if (INITIAL_DISABLED_SKILL_KEYS.length > 0) {
+  pluginRuntime.setDisabledSkillKeys(INITIAL_DISABLED_SKILL_KEYS);
+}
 
 export const OFFICIAL_REGISTRY_REPO_URL =
   "https://github.com/linyanyuan/universal-office-registry";
@@ -71,7 +175,7 @@ export const OFFICIAL_REGISTRY_REPO_URL =
 export const OFFICIAL_REGISTRY_SOURCE: RegistrySource = {
   id: "official-github",
   name: "Universal Office 官方市场",
-  url: "https://market.moyanlin.cn/mirror/dist/registry.json",
+  url: "https://market.universaloffice.cc/mirror/dist/registry.json",
   enabled: true,
   official: true,
 };
@@ -89,11 +193,21 @@ function persistPluginMeta(
           { installed?: boolean; enabled: boolean; sortOrder: number }
         >)
       : {};
-    const prev = state[pluginId] ?? { installed: true, enabled: true, sortOrder: 100 };
+    const existing = state[pluginId];
+    let fallbackSortOrder = existing?.sortOrder;
+    if (typeof fallbackSortOrder !== "number" || !Number.isFinite(fallbackSortOrder)) {
+      let maxOrder = 99;
+      for (const meta of Object.values(state)) {
+        if (typeof meta?.sortOrder === "number" && Number.isFinite(meta.sortOrder)) {
+          maxOrder = Math.max(maxOrder, meta.sortOrder);
+        }
+      }
+      fallbackSortOrder = maxOrder + 1;
+    }
     state[pluginId] = {
-      installed: patch.installed ?? prev.installed ?? true,
-      enabled: patch.enabled ?? prev.enabled,
-      sortOrder: patch.sortOrder ?? prev.sortOrder,
+      installed: patch.installed ?? existing?.installed ?? true,
+      enabled: patch.enabled ?? existing?.enabled ?? true,
+      sortOrder: patch.sortOrder ?? fallbackSortOrder,
     };
     window.localStorage.setItem("uoffice:plugin_state_v1", JSON.stringify(state));
   } catch {
@@ -147,20 +261,108 @@ const DEFAULT_RAIL_ORDER = [
   "com.uoffice.official-doc",
 ];
 
-function loadSavedRailOrder(): string[] {
-  const browserState = tauriBridge.getBrowserPluginState();
-  const entries = Object.entries(browserState)
-    .filter(([, meta]) => typeof meta.sortOrder === "number")
-    .sort((a, b) => a[1].sortOrder - b[1].sortOrder)
-    .map(([id]) => id);
-  if (entries.length > 0) {
-    const merged = [...entries];
-    for (const id of DEFAULT_RAIL_ORDER) {
-      if (!merged.includes(id)) merged.push(id);
-    }
-    return merged;
+function normalizeRailOrderIds(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of input) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    result.push(id);
   }
-  return [...DEFAULT_RAIL_ORDER];
+  return result;
+}
+
+function saveRailOrderMirror(ids: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      RAIL_ORDER_LS_KEY,
+      JSON.stringify(normalizeRailOrderIds(ids))
+    );
+  } catch {
+    // Ignore storage error
+  }
+}
+
+async function persistRailOrder(ids: string[]): Promise<void> {
+  const normalized = normalizeRailOrderIds(ids);
+  saveRailOrderMirror(normalized);
+  try {
+    await tauriBridge.storageKvSet(HOST_PLUGIN_ID, RAIL_ORDER_KV_KEY, normalized);
+  } catch {
+    // Mirror already persisted
+  }
+  try {
+    await tauriBridge.pluginReorder(normalized);
+  } catch {
+    // Bundled or dev-URL plugins may not exist in SQLite installed_plugins yet
+  }
+}
+
+function loadSavedRailOrder(): string[] {
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(RAIL_ORDER_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        const normalized = normalizeRailOrderIds(parsed);
+        if (normalized.length > 0) return normalized;
+      }
+    } catch {
+      // Fall through to legacy plugin state migration
+    }
+  }
+
+  const browserState = tauriBridge.getBrowserPluginState();
+  const isNotUninstalled = (id: string): boolean => {
+    const meta = browserState[id] as { installed?: boolean } | undefined;
+    return meta?.installed !== false;
+  };
+
+  const defaultEntries = DEFAULT_RAIL_ORDER.map((id) => ({
+    id,
+    meta: browserState[id] as { installed?: boolean; sortOrder?: number } | undefined,
+  }));
+  const allDefaultsHaveDistinctSortOrder =
+    defaultEntries.every(
+      (entry) =>
+        entry.meta &&
+        entry.meta.installed !== false &&
+        typeof entry.meta.sortOrder === "number" &&
+        Number.isFinite(entry.meta.sortOrder)
+    ) &&
+    new Set(defaultEntries.map((entry) => entry.meta!.sortOrder)).size ===
+      DEFAULT_RAIL_ORDER.length;
+
+  const baseline = allDefaultsHaveDistinctSortOrder
+    ? [...defaultEntries]
+        .sort((a, b) => a.meta!.sortOrder! - b.meta!.sortOrder!)
+        .map((entry) => entry.id)
+    : DEFAULT_RAIL_ORDER.filter(isNotUninstalled);
+
+  const defaultSet = new Set(DEFAULT_RAIL_ORDER);
+  const extras = Object.entries(browserState)
+    .filter(([id, meta]) => {
+      if (defaultSet.has(id)) return false;
+      return (meta as { installed?: boolean }).installed !== false;
+    })
+    .sort((a, b) => {
+      const sa =
+        typeof a[1].sortOrder === "number" && Number.isFinite(a[1].sortOrder)
+          ? a[1].sortOrder
+          : Number.MAX_SAFE_INTEGER;
+      const sb =
+        typeof b[1].sortOrder === "number" && Number.isFinite(b[1].sortOrder)
+          ? b[1].sortOrder
+          : Number.MAX_SAFE_INTEGER;
+      return sa - sb;
+    })
+    .map(([id]) => id);
+
+  return normalizeRailOrderIds([...baseline, ...extras]);
 }
 
 interface PluginStoreState {
@@ -172,13 +374,26 @@ interface PluginStoreState {
 
   sources: RegistrySource[];
   remotePlugins: RemoteRegistryPlugin[];
+  yankedPlugins: Record<string, YankedPluginInfo>;
+  disabledSkillKeys: string[];
+  myRatings: Record<string, MyPluginRating>;
+  localStatsOverrides: Record<string, PluginStatsOverride>;
+  managedPlugins: ManagedPublishedPlugin[];
+  submissionStatuses: Record<string, SubmissionStatusItem>;
+  loadingSubmissionStatuses: boolean;
+  adminUnlocked: boolean;
+  adminQueue: AdminModerationQueue;
+  loadingAdminQueue: boolean;
+  deletedPluginTombstones: Record<string, number>;
   marketplaceInitialized: boolean;
   registryLoading: boolean;
   registryLastSyncAt: number | null;
   registryFromCache: boolean;
   registryErrors: Record<string, string>;
   devHistoryUrls: string[];
+  devHistoryDirs: string[];
 
+  hydrateRailOrder: () => Promise<void>;
   syncFromRuntime: () => void;
   initMarketplace: () => Promise<void>;
   refreshMarketplace: (forceFresh?: boolean) => Promise<void>;
@@ -187,18 +402,88 @@ interface PluginStoreState {
   toggleRegistrySource: (sourceId: string) => Promise<void>;
   prepareRemoteInstall: (plugin: CatalogPluginItem) => Promise<PluginInstallPreview>;
 
+  toggleSkillEnabled: (pluginId: string, skillId: string) => Promise<boolean>;
+  getClientUid: () => Promise<string>;
+  recordInstallMetric: (pluginId: string, version: string, isUpgrade?: boolean) => Promise<void>;
+  submitRating: (
+    pluginId: string,
+    version: string,
+    score: number,
+    tags: string[]
+  ) => Promise<void>;
+  reportPluginIssue: (
+    pluginId: string,
+    version: string,
+    reason: string,
+    detail?: string
+  ) => Promise<{ healthStatus?: string }>;
+  refreshManagedPlugins: () => Promise<void>;
+  fetchSubmissionStatuses: (gatewayUrl?: string) => Promise<void>;
+  withdrawManagedSubmission: (
+    pluginId: string,
+    gatewayUrl?: string
+  ) => Promise<WithdrawSubmissionResult>;
+  refreshAdminStatus: () => Promise<boolean>;
+  unlockAdminMode: (token: string, gatewayUrl?: string) => Promise<boolean>;
+  lockAdminMode: () => Promise<void>;
+  fetchAdminQueue: (gatewayUrl?: string) => Promise<void>;
+  moderateMarketplacePlugin: (
+    pluginId: string,
+    action: AdminModerationAction,
+    options?: { reason?: string; prNumber?: number; gatewayUrl?: string }
+  ) => Promise<AdminModerateResult>;
+  unpublishManagedPlugin: (
+    pluginId: string,
+    reason: string,
+    gatewayUrl?: string
+  ) => Promise<UnpublishResult>;
+  trySkillInCopilot: (
+    plugin: CatalogPluginItem,
+    skill?: { skillId: string; name: string; description?: string }
+  ) => void;
+
   togglePluginEnabled: (pluginId: string) => Promise<boolean>;
   installCatalogPlugin: (pluginId: string) => Promise<void>;
   registerImportedPlugin: (manifest: PluginManifest) => Promise<void>;
   loadDevPluginFromUrl: (baseOrModuleUrl: string) => Promise<PluginManifest>;
   removeDevHistoryUrl: (url: string) => Promise<void>;
+  mountDevPluginDir: (dirPath: string) => Promise<PluginManifest>;
+  unmountDevPluginDir: (pluginId: string) => Promise<void>;
+  toggleDevAutoReload: (pluginId: string, enabled: boolean) => Promise<void>;
+  removeDevHistoryDir: (dirPath: string) => Promise<void>;
+  handleDevDirChanged: (pluginId: string) => Promise<void>;
   reloadPlugin: (pluginId: string) => Promise<void>;
   uninstallPlugin: (pluginId: string, purgeData?: boolean) => Promise<void>;
   reorderRail: (fromIndex: number, toIndex: number) => Promise<void>;
   getRailPlugins: () => CatalogPluginItem[];
 }
 
-export const usePluginStore = create<PluginStoreState>((set, get) => ({
+let cachedClientUid: string | null = null;
+const reloadingDevPluginIds = new Set<string>();
+const DELETE_TOMBSTONE_TTL_MS = 60_000;
+const restoredPluginTimestamps = new Map<string, number>();
+
+function pruneDeletedTombstones(
+  tombstones: Record<string, number>,
+  now = Date.now()
+): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (const [id, deletedAt] of Object.entries(tombstones)) {
+    if (typeof deletedAt === "number" && now - deletedAt < DELETE_TOMBSTONE_TTL_MS) {
+      next[id] = deletedAt;
+    }
+  }
+  return next;
+}
+
+export const usePluginStore = create<PluginStoreState>((set, get) => {
+  const appendNewPluginToRailEnd = (pluginId: string): void => {
+    const nextOrder = [...get().railOrder.filter((id) => id !== pluginId), pluginId];
+    set({ railOrder: nextOrder });
+    void persistRailOrder(nextOrder);
+  };
+
+  return {
   plugins: [],
   railOrder: loadSavedRailOrder(),
   enabledCount: 0,
@@ -207,25 +492,175 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
 
   sources: [OFFICIAL_REGISTRY_SOURCE],
   remotePlugins: [],
+  yankedPlugins: {},
+  disabledSkillKeys: INITIAL_DISABLED_SKILL_KEYS,
+  myRatings: {},
+  localStatsOverrides: {},
+  managedPlugins: [],
+  submissionStatuses: {},
+  loadingSubmissionStatuses: false,
+  adminUnlocked: false,
+  adminQueue: { pending: [], yanked: [] },
+  loadingAdminQueue: false,
+  deletedPluginTombstones: {},
   marketplaceInitialized: false,
   registryLoading: false,
   registryLastSyncAt: null,
   registryFromCache: false,
   registryErrors: {},
   devHistoryUrls: [],
+  devHistoryDirs: [],
+
+  async hydrateRailOrder() {
+    let kvOrder: string[] = [];
+    try {
+      const saved = await tauriBridge.storageKvGet<string[]>(
+        HOST_PLUGIN_ID,
+        RAIL_ORDER_KV_KEY
+      );
+      if (Array.isArray(saved)) {
+        kvOrder = normalizeRailOrderIds(saved);
+      }
+    } catch {
+      // Fall back to local railOrder mirror
+    }
+
+    let backendRecords: PluginRecord[] = [];
+    try {
+      const list = await tauriBridge.pluginList();
+      if (Array.isArray(list)) {
+        backendRecords = list;
+      }
+    } catch {
+      // Ignore backend listing error
+    }
+
+    const sortedBackend = [...backendRecords].sort((a, b) => {
+      const sa =
+        typeof a.sortOrder === "number" && Number.isFinite(a.sortOrder)
+          ? a.sortOrder
+          : Number.MAX_SAFE_INTEGER;
+      const sb =
+        typeof b.sortOrder === "number" && Number.isFinite(b.sortOrder)
+          ? b.sortOrder
+          : Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+      const ia =
+        typeof a.installedAt === "number" && Number.isFinite(a.installedAt)
+          ? a.installedAt
+          : 0;
+      const ib =
+        typeof b.installedAt === "number" && Number.isFinite(b.installedAt)
+          ? b.installedAt
+          : 0;
+      return ia - ib;
+    });
+
+    const runtimeNonSkillIds = pluginRuntime
+      .getPlugins()
+      .filter((entry) => !isSkillManifest(entry.manifest))
+      .map((entry) => entry.manifest.id);
+
+    let nextOrder =
+      kvOrder.length > 0 ? [...kvOrder] : normalizeRailOrderIds(get().railOrder);
+
+    const hasAnyBundled = DEFAULT_RAIL_ORDER.some((id) => nextOrder.includes(id));
+    if (!hasAnyBundled) {
+      const missingBundled = DEFAULT_RAIL_ORDER.filter(
+        (id) => runtimeNonSkillIds.includes(id) && !nextOrder.includes(id)
+      );
+      if (missingBundled.length > 0) {
+        nextOrder = [...missingBundled, ...nextOrder];
+      }
+    }
+
+    for (const rec of sortedBackend) {
+      if (isSkillManifest(rec.manifest)) continue;
+      if (rec.pluginId && !nextOrder.includes(rec.pluginId)) {
+        nextOrder.push(rec.pluginId);
+      }
+    }
+
+    for (const id of runtimeNonSkillIds) {
+      if (!nextOrder.includes(id)) {
+        nextOrder.push(id);
+      }
+    }
+
+    nextOrder = normalizeRailOrderIds(nextOrder);
+    set({ railOrder: nextOrder });
+    saveRailOrderMirror(nextOrder);
+
+    if (kvOrder.length === 0 && nextOrder.length > 0) {
+      try {
+        await tauriBridge.storageKvSet(HOST_PLUGIN_ID, RAIL_ORDER_KV_KEY, nextOrder);
+      } catch {
+        // Mirror already persisted
+      }
+    }
+  },
 
   syncFromRuntime() {
     const runtimeEntries = pluginRuntime.getPlugins();
     const allTools = pluginRuntime.getTools();
-    const allSkills = pluginRuntime.getSkills();
+    const allRegisteredSkills = pluginRuntime.getAllSkills();
+    const enabledSkills = pluginRuntime.getSkills();
     const loadErrors = pluginRuntime.getPluginLoadErrors();
-    const remoteList = get().remotePlugins;
+    const {
+      remotePlugins: remoteList,
+      yankedPlugins,
+      localStatsOverrides,
+      myRatings,
+      deletedPluginTombstones,
+    } = get();
+    const nowTs = Date.now();
     const remoteById = new Map<string, RemoteRegistryPlugin>();
     for (const rp of remoteList) {
       if (rp && typeof rp.id === "string" && !remoteById.has(rp.id)) {
+        const deletedAt = deletedPluginTombstones[rp.id];
+        if (deletedAt && nowTs - deletedAt < DELETE_TOMBSTONE_TTL_MS) continue;
         remoteById.set(rp.id, rp);
       }
     }
+
+    const resolveStats = (id: string, remote?: RemoteRegistryPlugin) => {
+      const yanked = yankedPlugins[id];
+      const override = localStatsOverrides[id];
+      const yankedReason = override?.yankedReason ?? yanked?.reason ?? remote?.yankedReason;
+      const isYanked = Boolean(
+        yanked ||
+          override?.yankedReason ||
+          override?.healthStatus === "yanked" ||
+          remote?.status === "yanked"
+      );
+      const status: "active" | "deprecated" | "yanked" = isYanked
+        ? "yanked"
+        : remote?.status === "deprecated"
+        ? "deprecated"
+        : "active";
+      const healthStatus: CatalogPluginItem["healthStatus"] = isYanked
+        ? "yanked"
+        : override?.healthStatus ?? remote?.healthStatus;
+      return {
+        status,
+        yankedReason,
+        deprecatedReason: remote?.deprecatedReason,
+        downloads: override?.downloads ?? (typeof remote?.downloads === "number" ? remote.downloads : 0),
+        ratingAvg:
+          override?.ratingAvg !== undefined
+            ? override.ratingAvg
+            : typeof remote?.ratingAvg === "number"
+            ? remote.ratingAvg
+            : null,
+        ratingCount:
+          override?.ratingCount ?? (typeof remote?.ratingCount === "number" ? remote.ratingCount : 0),
+        ratingDist: override?.ratingDist ?? remote?.ratingDist,
+        topTags: override?.topTags ?? remote?.topTags,
+        githubStars: remote?.githubStars,
+        healthStatus,
+        myRating: myRatings[id] ?? null,
+      };
+    };
 
     const map = new Map<string, CatalogPluginItem>();
 
@@ -233,22 +668,29 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     for (const entry of runtimeEntries) {
       const m = entry.manifest;
       const pTools = allTools.filter((t) => t.pluginId === m.id);
-      const pSkills = allSkills.filter((s) => s.pluginId === m.id);
+      const pSkills = allRegisteredSkills.filter((s) => s.pluginId === m.id);
       const declaredSkills = m.contributes?.skills?.length ?? 0;
       const remote = remoteById.get(m.id);
       const isBundled = m.id in BUNDLED_PLUGIN_CATALOG;
       const latestVersion = remote?.latestVersion;
       const hasUpdate = Boolean(
-        !isBundled && !entry.devUrl && latestVersion && compareSemver(latestVersion, m.version) > 0
+        !isBundled &&
+          !entry.devUrl &&
+          !entry.devDir &&
+          latestVersion &&
+          compareSemver(latestVersion, m.version) > 0
       );
+      const kind: "plugin" | "skill" =
+        isSkillManifest(m) || remote?.kind === "skill" ? "skill" : "plugin";
 
-      const trustTier: PluginTrustTier = entry.devUrl
-        ? "dev"
-        : isBundled || entry.builtin || remote?.trustTier === "official"
-        ? "official"
-        : remote?.trustTier === "community"
-        ? "community"
-        : "local";
+      const trustTier: PluginTrustTier =
+        entry.devUrl || entry.devDir
+          ? "dev"
+          : isBundled || entry.builtin || remote?.trustTier === "official"
+          ? "official"
+          : remote?.trustTier === "community"
+          ? "community"
+          : "local";
 
       map.set(m.id, {
         id: m.id,
@@ -259,16 +701,17 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         hasUpdate,
         tagline: remote?.tagline,
         description: m.description || remote?.description || "",
-        category: m.category ?? remote?.category ?? "文档办公",
+        category: normalizeCategory(m.category ?? remote?.category, kind),
         tags: remote?.tags,
+        kind,
         sizeLabel:
           m.sizeLabel ??
           remote?.sizeLabel ??
-          (formatBytesCompact(remote?.sizeBytes) || (isBundled ? "内置" : "本地安装")),
+          (formatBytesCompact(remote?.sizeBytes) || (isBundled ? "内置" : kind === "skill" ? "AI Skill" : "本地安装")),
         sizeBytes: remote?.sizeBytes,
         platforms: m.platforms ?? remote?.platforms ?? ["windows", "macos"],
         permissions: m.permissions ?? [],
-        icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? remote?.icon ?? "puzzle",
+        icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? remote?.icon ?? (kind === "skill" ? "sparkles" : "puzzle"),
         iconUrl: remote?.iconUrl,
         screenshots: remote?.screenshots,
         author:
@@ -282,10 +725,14 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         builtin: entry.builtin,
         installed: true,
         enabled: entry.enabled,
-        hasAiSkill: pSkills.length > 0 || declaredSkills > 0 || Boolean(entry.bundledSkillMd),
+        hasAiSkill:
+          kind === "skill" ||
+          pSkills.length > 0 ||
+          declaredSkills > 0 ||
+          Boolean(entry.bundledSkillMd),
         hasAiTools: pTools.length > 0 || m.permissions.includes("ai:register-tools"),
         aiToolsCount: pTools.length,
-        aiSkillsCount: Math.max(pSkills.length, declaredSkills),
+        aiSkillsCount: Math.max(pSkills.length, declaredSkills, kind === "skill" ? 1 : 0),
         changelog: remote?.changelog,
         releasedAt: remote?.releasedAt,
         minHostVersion: m.minHostVersion ?? remote?.minHostVersion,
@@ -297,7 +744,10 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         sourceId: remote?.sourceId,
         sourceName: remote?.sourceName,
         devUrl: entry.devUrl,
+        devDir: entry.devDir,
+        devAutoReload: entry.devAutoReload,
         loadError: loadErrors[m.id],
+        ...resolveStats(m.id, remote),
         manifest: m,
       });
     }
@@ -307,6 +757,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       if (map.has(id)) continue;
       const m = desc.manifest;
       const remote = remoteById.get(id);
+      const kind: "plugin" | "skill" = isSkillManifest(m) ? "skill" : "plugin";
       map.set(id, {
         id: m.id,
         name: m.name,
@@ -314,8 +765,9 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         version: m.version,
         tagline: remote?.tagline,
         description: m.description,
-        category: m.category ?? "文档办公",
+        category: normalizeCategory(m.category ?? remote?.category, kind),
         tags: remote?.tags,
+        kind,
         sizeLabel: m.sizeLabel ?? (desc.builtin ? "内置官方" : "官方预装"),
         platforms: m.platforms ?? ["windows", "macos"],
         permissions: m.permissions ?? [],
@@ -334,6 +786,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         minHostVersion: m.minHostVersion,
         repoUrl: remote?.repoUrl,
         license: remote?.license ?? "MIT",
+        ...resolveStats(m.id, remote),
         manifest: m,
       });
     }
@@ -341,7 +794,10 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     // 3. Real remote marketplace plugins from enabled registry sources
     for (const rp of remoteList) {
       if (!rp?.id || map.has(rp.id)) continue;
+      const deletedAt = deletedPluginTombstones[rp.id];
+      if (deletedAt && nowTs - deletedAt < DELETE_TOMBSTONE_TTL_MS) continue;
       const perms = Array.isArray(rp.permissions) ? rp.permissions : [];
+      const kind: "plugin" | "skill" = rp.kind === "skill" ? "skill" : "plugin";
       map.set(rp.id, {
         id: rp.id,
         name: rp.name || rp.id,
@@ -351,17 +807,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         hasUpdate: false,
         tagline: rp.tagline,
         description: rp.description || rp.tagline || "",
-        category: rp.category ?? "其他",
+        category: normalizeCategory(rp.category, kind),
         tags: rp.tags,
+        kind,
         sizeLabel:
-          rp.sizeLabel ?? (formatBytesCompact(rp.sizeBytes) || "在线安装包"),
+          rp.sizeLabel ?? (formatBytesCompact(rp.sizeBytes) || (kind === "skill" ? "AI Skill" : "在线安装包")),
         sizeBytes: rp.sizeBytes,
         platforms:
           Array.isArray(rp.platforms) && rp.platforms.length > 0
             ? rp.platforms
             : ["windows", "macos", "android"],
         permissions: perms,
-        icon: rp.icon ?? "puzzle",
+        icon: rp.icon ?? (kind === "skill" ? "sparkles" : "puzzle"),
         iconUrl: rp.iconUrl,
         screenshots: rp.screenshots,
         author: rp.author,
@@ -369,10 +826,10 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         builtin: false,
         installed: false,
         enabled: false,
-        hasAiSkill: Boolean(rp.hasAiSkills),
+        hasAiSkill: kind === "skill" || Boolean(rp.hasAiSkills),
         hasAiTools: Boolean(rp.hasAiTools || perms.includes("ai:register-tools")),
         aiToolsCount: rp.hasAiTools ? 1 : 0,
-        aiSkillsCount: rp.hasAiSkills ? 1 : 0,
+        aiSkillsCount: rp.hasAiSkills || kind === "skill" ? 1 : 0,
         changelog: rp.changelog,
         releasedAt: rp.releasedAt,
         minHostVersion: rp.minHostVersion ?? "0.1.0",
@@ -383,13 +840,14 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         license: rp.license,
         sourceId: rp.sourceId,
         sourceName: rp.sourceName,
+        ...resolveStats(rp.id, rp),
       });
     }
 
     const plugins = Array.from(map.values());
     const currentOrder = [...get().railOrder];
     for (const p of plugins) {
-      if (p.installed && !currentOrder.includes(p.id)) {
+      if (p.installed && p.kind !== "skill" && !currentOrder.includes(p.id)) {
         currentOrder.push(p.id);
       }
     }
@@ -398,7 +856,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       plugins,
       railOrder: currentOrder,
       enabledCount: plugins.filter((p) => p.installed && p.enabled).length,
-      skillsCount: allSkills.length,
+      skillsCount: enabledSkills.length,
       toolsCount: allTools.length,
     });
   },
@@ -407,10 +865,17 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     if (get().marketplaceInitialized) return;
     set({ marketplaceInitialized: true });
     try {
-      const [savedSources, savedDevUrls] = await Promise.all([
-        tauriBridge.storageKvGet<RegistrySource[]>(HOST_PLUGIN_ID, SOURCES_KV_KEY),
-        tauriBridge.storageKvGet<string[]>(HOST_PLUGIN_ID, DEV_URLS_KV_KEY),
-      ]);
+      const [savedSources, savedDevUrls, savedDevDirs, savedDisabledSkills, savedRatings] =
+        await Promise.all([
+          tauriBridge.storageKvGet<RegistrySource[]>(HOST_PLUGIN_ID, SOURCES_KV_KEY),
+          tauriBridge.storageKvGet<string[]>(HOST_PLUGIN_ID, DEV_URLS_KV_KEY),
+          tauriBridge.storageKvGet<string[]>(HOST_PLUGIN_ID, DEV_DIRS_KV_KEY),
+          tauriBridge.storageKvGet<string[]>(HOST_PLUGIN_ID, DISABLED_SKILLS_KV_KEY),
+          tauriBridge.storageKvGet<Record<string, MyPluginRating>>(
+            HOST_PLUGIN_ID,
+            MY_RATINGS_KV_KEY
+          ),
+        ]);
       const normalizedSources: RegistrySource[] =
         Array.isArray(savedSources) && savedSources.length > 0
           ? savedSources.map((s) =>
@@ -422,9 +887,20 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       if (!normalizedSources.some((s) => s.id === OFFICIAL_REGISTRY_SOURCE.id)) {
         normalizedSources.unshift(OFFICIAL_REGISTRY_SOURCE);
       }
+      const nextDisabledSkills = Array.isArray(savedDisabledSkills)
+        ? savedDisabledSkills.filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+        : get().disabledSkillKeys;
+      pluginRuntime.setDisabledSkillKeys(nextDisabledSkills);
+      saveDisabledSkillsMirror(nextDisabledSkills);
       set({
         sources: normalizedSources,
         devHistoryUrls: Array.isArray(savedDevUrls) ? savedDevUrls.slice(0, 8) : [],
+        devHistoryDirs: Array.isArray(savedDevDirs) ? savedDevDirs.slice(0, 8) : [],
+        disabledSkillKeys: nextDisabledSkills,
+        myRatings:
+          savedRatings && typeof savedRatings === "object" && !Array.isArray(savedRatings)
+            ? savedRatings
+            : {},
       });
     } catch {
       // Keep default official source
@@ -437,6 +913,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     if (enabledSources.length === 0) {
       set({
         remotePlugins: [],
+        yankedPlugins: {},
         registryLoading: false,
         registryErrors: {},
         registryFromCache: false,
@@ -448,10 +925,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     set({ registryLoading: true });
     const errors: Record<string, string> = {};
     const merged: RemoteRegistryPlugin[] = [];
+    const mergedYanked: Record<string, YankedPluginInfo> = {};
     const seen = new Set<string>();
     let anyCache = false;
     let latestFetchedAt: number | null = get().registryLastSyncAt;
 
+    const activeTombstones = pruneDeletedTombstones(get().deletedPluginTombstones);
+    const refreshNow = Date.now();
+    for (const [id, restoredAt] of restoredPluginTimestamps) {
+      if (refreshNow - restoredAt >= DELETE_TOMBSTONE_TTL_MS) {
+        restoredPluginTimestamps.delete(id);
+      }
+    }
     await Promise.all(
       enabledSources.map(async (source) => {
         try {
@@ -466,11 +951,26 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           if (res.fetchedAt && (!latestFetchedAt || res.fetchedAt > latestFetchedAt)) {
             latestFetchedAt = res.fetchedAt;
           }
+          if (res.yankedPlugins && typeof res.yankedPlugins === "object") {
+            for (const [pluginId, info] of Object.entries(res.yankedPlugins)) {
+              if (activeTombstones[pluginId]) continue;
+              if (restoredPluginTimestamps.has(pluginId)) continue;
+              if (!mergedYanked[pluginId]) {
+                mergedYanked[pluginId] = info;
+              }
+            }
+          }
           for (const raw of res.plugins ?? []) {
             if (!raw || typeof raw.id !== "string" || seen.has(raw.id)) continue;
+            if (activeTombstones[raw.id]) continue;
             seen.add(raw.id);
+            const recentlyRestored =
+              restoredPluginTimestamps.has(raw.id) && raw.status === "yanked";
             merged.push({
               ...raw,
+              ...(recentlyRestored
+                ? { status: "active", yankedReason: undefined, healthStatus: "healthy" }
+                : {}),
               trustTier:
                 source.official && raw.trustTier === "official"
                   ? "official"
@@ -489,6 +989,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
 
     set({
       remotePlugins: merged,
+      yankedPlugins: mergedYanked,
+      deletedPluginTombstones: activeTombstones,
       registryLoading: false,
       registryLastSyncAt: latestFetchedAt ?? Date.now(),
       registryFromCache: anyCache,
@@ -588,6 +1090,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     if (!bundled) {
       throw new Error("非内置插件请通过在线下载校验或本地 .uop 导入安装");
     }
+    const wasAlreadyInstalled = Boolean(pluginRuntime.getPlugin(pluginId));
     pluginRuntime.registerPlugin({
       manifest: bundled.manifest,
       module: bundled.module,
@@ -602,12 +1105,532 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       // Bundled plugin uses local metadata mirror
     }
     persistPluginMeta(pluginId, { installed: true, enabled: true });
+    if (!isSkillManifest(bundled.manifest) && !wasAlreadyInstalled) {
+      appendNewPluginToRailEnd(pluginId);
+    }
     get().syncFromRuntime();
+  },
+
+  async toggleSkillEnabled(pluginId, skillId) {
+    const key = `${pluginId}:${skillId}`;
+    const current = get().disabledSkillKeys;
+    const isCurrentlyDisabled = current.includes(key);
+    const nextDisabled = isCurrentlyDisabled
+      ? current.filter((k) => k !== key)
+      : [...current, key];
+    pluginRuntime.setDisabledSkillKeys(nextDisabled);
+    saveDisabledSkillsMirror(nextDisabled);
+    set({ disabledSkillKeys: nextDisabled });
+    try {
+      await tauriBridge.storageKvSet(HOST_PLUGIN_ID, DISABLED_SKILLS_KV_KEY, nextDisabled);
+    } catch {
+      // Mirror already persisted
+    }
+    get().syncFromRuntime();
+    return isCurrentlyDisabled;
+  },
+
+  async getClientUid() {
+    if (cachedClientUid) return cachedClientUid;
+    try {
+      const fromKv = await tauriBridge.storageKvGet<string>(HOST_PLUGIN_ID, CLIENT_UID_KV_KEY);
+      if (typeof fromKv === "string" && fromKv.trim()) {
+        cachedClientUid = fromKv.trim();
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(CLIENT_UID_LS_KEY, cachedClientUid);
+        }
+        return cachedClientUid;
+      }
+    } catch {
+      // Fall through to localStorage mirror
+    }
+    if (typeof window !== "undefined") {
+      try {
+        const fromLs = window.localStorage.getItem(CLIENT_UID_LS_KEY);
+        if (fromLs && fromLs.trim()) {
+          cachedClientUid = fromLs.trim();
+          void tauriBridge
+            .storageKvSet(HOST_PLUGIN_ID, CLIENT_UID_KV_KEY, cachedClientUid)
+            .catch(() => {});
+          return cachedClientUid;
+        }
+      } catch {
+        // Generate fresh UID below
+      }
+    }
+    const fresh = generateClientUid();
+    cachedClientUid = fresh;
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(CLIENT_UID_LS_KEY, fresh);
+      } catch {
+        // Ignore storage error
+      }
+    }
+    void tauriBridge.storageKvSet(HOST_PLUGIN_ID, CLIENT_UID_KV_KEY, fresh).catch(() => {});
+    return fresh;
+  },
+
+  async recordInstallMetric(pluginId, version, isUpgrade = false) {
+    try {
+      const uid = await get().getClientUid();
+      const deviceHash = await computeDeviceHash(uid, pluginId);
+      const res = await tauriBridge.pluginMarketApi<{
+        downloads?: number;
+        stats?: { downloads?: number };
+      }>(MARKETPLACE_API_BASE_URL, "/v1/install", "POST", {
+        pluginId,
+        version,
+        isUpgrade,
+        deviceHash,
+      });
+      const nextDownloads =
+        typeof res?.downloads === "number"
+          ? res.downloads
+          : typeof res?.stats?.downloads === "number"
+          ? res.stats.downloads
+          : undefined;
+      if (typeof nextDownloads === "number") {
+        set((s) => ({
+          localStatsOverrides: {
+            ...s.localStatsOverrides,
+            [pluginId]: {
+              ...s.localStatsOverrides[pluginId],
+              downloads: nextDownloads,
+            },
+          },
+        }));
+        get().syncFromRuntime();
+      }
+    } catch {
+      // Fire-and-forget telemetry must never block install UX
+    }
+  },
+
+  async submitRating(pluginId, version, score, tags) {
+    const clampedScore = Math.max(1, Math.min(5, Math.round(score)));
+    const normalizedTags = Array.from(new Set(tags.filter((t) => typeof t === "string" && t.trim())));
+    try {
+      const uid = await get().getClientUid();
+      const deviceHash = await computeDeviceHash(uid, pluginId);
+      const res = await tauriBridge.pluginMarketApi<{
+        ratingAvg?: number | null;
+        ratingCount?: number;
+        ratingDist?: [number, number, number, number, number];
+        topTags?: Record<string, number>;
+        stats?: {
+          ratingAvg?: number | null;
+          ratingCount?: number;
+          ratingDist?: [number, number, number, number, number];
+          topTags?: Record<string, number>;
+        };
+      }>(MARKETPLACE_API_BASE_URL, "/v1/ratings", "POST", {
+        pluginId,
+        version,
+        score: clampedScore,
+        tags: normalizedTags,
+        deviceHash,
+      });
+
+      const prevRating = get().myRatings[pluginId];
+      const nextMyRatings = {
+        ...get().myRatings,
+        [pluginId]: { score: clampedScore, tags: normalizedTags },
+      };
+
+      const existingPlugin = get().plugins.find((p) => p.id === pluginId);
+      const statsSrc = res?.stats ?? res;
+      let nextOverride: PluginStatsOverride = { ...get().localStatsOverrides[pluginId] };
+      if (typeof statsSrc?.ratingAvg === "number" || statsSrc?.ratingAvg === null) {
+        nextOverride.ratingAvg = statsSrc.ratingAvg;
+      } else if (existingPlugin) {
+        const prevCount = existingPlugin.ratingCount;
+        const prevSum = (existingPlugin.ratingAvg ?? 0) * prevCount;
+        const nextCount = prevRating ? prevCount : prevCount + 1;
+        const nextSum = prevRating ? prevSum - prevRating.score + clampedScore : prevSum + clampedScore;
+        nextOverride.ratingCount = nextCount;
+        nextOverride.ratingAvg = nextCount > 0 ? Number((nextSum / nextCount).toFixed(2)) : null;
+      }
+      if (typeof statsSrc?.ratingCount === "number") {
+        nextOverride.ratingCount = statsSrc.ratingCount;
+      }
+      if (Array.isArray(statsSrc?.ratingDist) && statsSrc.ratingDist.length === 5) {
+        nextOverride.ratingDist = statsSrc.ratingDist;
+      }
+      if (statsSrc?.topTags && typeof statsSrc.topTags === "object") {
+        nextOverride.topTags = statsSrc.topTags;
+      }
+
+      set((s) => ({
+        myRatings: nextMyRatings,
+        localStatsOverrides: {
+          ...s.localStatsOverrides,
+          [pluginId]: nextOverride,
+        },
+      }));
+      await tauriBridge.storageKvSet(HOST_PLUGIN_ID, MY_RATINGS_KV_KEY, nextMyRatings);
+      get().syncFromRuntime();
+    } catch (err) {
+      throw new Error(extractErrorMessage(err, "提交评分失败"));
+    }
+  },
+
+  async reportPluginIssue(pluginId, version, reason, detail) {
+    const uid = await get().getClientUid();
+    const deviceHash = await computeDeviceHash(uid, pluginId);
+    const res = await tauriBridge.pluginMarketApi<{
+      healthStatus?: string;
+      stats?: { healthStatus?: string };
+    }>(MARKETPLACE_API_BASE_URL, "/v1/report", "POST", {
+      pluginId,
+      version,
+      reason,
+      detail: detail?.trim() || undefined,
+      deviceHash,
+    });
+    const healthStatus = res?.healthStatus ?? res?.stats?.healthStatus;
+    if (
+      healthStatus === "healthy" ||
+      healthStatus === "degraded" ||
+      healthStatus === "broken" ||
+      healthStatus === "yanked"
+    ) {
+      set((s) => ({
+        localStatsOverrides: {
+          ...s.localStatsOverrides,
+          [pluginId]: {
+            ...s.localStatsOverrides[pluginId],
+            healthStatus,
+          },
+        },
+      }));
+      get().syncFromRuntime();
+    }
+    return { healthStatus };
+  },
+
+  async refreshManagedPlugins() {
+    try {
+      const list = await tauriBridge.pluginPublishListManaged();
+      set({ managedPlugins: Array.isArray(list) ? list : [] });
+    } catch {
+      // Keep previous list if unavailable
+    }
+  },
+
+  async fetchSubmissionStatuses(gatewayUrl) {
+    if (!isTauriRuntime()) return;
+    set({ loadingSubmissionStatuses: true });
+    try {
+      const targetGateway = gatewayUrl?.trim() || MARKETPLACE_API_BASE_URL;
+      const items = await tauriBridge.pluginPublishFetchStatuses(targetGateway);
+      const nextMap: Record<string, SubmissionStatusItem> = {};
+      for (const item of Array.isArray(items) ? items : []) {
+        if (item && typeof item.pluginId === "string" && item.pluginId.trim()) {
+          nextMap[item.pluginId] = item;
+        }
+      }
+      set({ submissionStatuses: nextMap });
+    } catch {
+      // Keep previous statuses when gateway is temporarily unreachable
+    } finally {
+      set({ loadingSubmissionStatuses: false });
+    }
+  },
+
+  async withdrawManagedSubmission(pluginId, gatewayUrl) {
+    const fallbackGateway = get().managedPlugins.find(
+      (item) => item.pluginId === pluginId
+    )?.gatewayUrl;
+    const targetGateway =
+      gatewayUrl?.trim() || fallbackGateway?.trim() || MARKETPLACE_API_BASE_URL;
+    const result = await tauriBridge.pluginPublishWithdraw(targetGateway, pluginId);
+    set((s) => ({
+      submissionStatuses: {
+        ...s.submissionStatuses,
+        [pluginId]: {
+          ...s.submissionStatuses[pluginId],
+          pluginId,
+          status: result.status || "withdrawn",
+          updatedAt: Date.now(),
+        },
+      },
+    }));
+    void get().refreshManagedPlugins();
+    void get().fetchSubmissionStatuses(targetGateway).catch(() => {});
+    void get().refreshMarketplace(true).catch(() => {});
+    return result;
+  },
+
+  async refreshAdminStatus() {
+    if (!isTauriRuntime()) {
+      set({ adminUnlocked: false, adminQueue: { pending: [], yanked: [] } });
+      return false;
+    }
+    try {
+      const status = await tauriBridge.pluginAdminStatus();
+      const unlocked = Boolean(status?.configured);
+      set(
+        unlocked
+          ? { adminUnlocked: true }
+          : { adminUnlocked: false, adminQueue: { pending: [], yanked: [] } }
+      );
+      return unlocked;
+    } catch {
+      return get().adminUnlocked;
+    }
+  },
+
+  async unlockAdminMode(token, gatewayUrl) {
+    const targetGateway = gatewayUrl?.trim() || MARKETPLACE_API_BASE_URL;
+    const status = await tauriBridge.pluginAdminSetToken(
+      targetGateway,
+      token.trim()
+    );
+    const unlocked = Boolean(status?.configured);
+    if (!unlocked) {
+      set({ adminUnlocked: false });
+      return false;
+    }
+    set({ adminUnlocked: true });
+    try {
+      await get().fetchAdminQueue(targetGateway);
+    } catch (err) {
+      useWorkspaceStore
+        .getState()
+        .addToast(
+          `管理员模式已解锁，但审核队列暂时拉取失败：${extractErrorMessage(err)}`,
+          "warning"
+        );
+    }
+    return true;
+  },
+
+  async lockAdminMode() {
+    await tauriBridge.pluginAdminClearToken();
+    set({ adminUnlocked: false, adminQueue: { pending: [], yanked: [] } });
+  },
+
+  async fetchAdminQueue(gatewayUrl) {
+    if (!get().adminUnlocked || !isTauriRuntime()) return;
+    set({ loadingAdminQueue: true });
+    try {
+      const targetGateway = gatewayUrl?.trim() || MARKETPLACE_API_BASE_URL;
+      const queue = await tauriBridge.pluginAdminListQueue(targetGateway);
+      set({
+        adminQueue: {
+          pending: Array.isArray(queue?.pending) ? queue.pending : [],
+          yanked: Array.isArray(queue?.yanked) ? queue.yanked : [],
+        },
+      });
+    } finally {
+      set({ loadingAdminQueue: false });
+    }
+  },
+
+  async moderateMarketplacePlugin(pluginId, action, options) {
+    const targetGateway = options?.gatewayUrl?.trim() || MARKETPLACE_API_BASE_URL;
+    const result = await tauriBridge.pluginAdminModerate(
+      targetGateway,
+      pluginId,
+      action,
+      options?.reason,
+      options?.prNumber
+    );
+    set((s) => {
+      const now = Date.now();
+      const nextYanked = { ...s.yankedPlugins };
+      const nextOverrides = { ...s.localStatsOverrides };
+      const nextTombstones = pruneDeletedTombstones(s.deletedPluginTombstones, now);
+      const nextStatuses = { ...s.submissionStatuses };
+      const prevStatus = nextStatuses[pluginId];
+      let nextPending = s.adminQueue.pending;
+      let nextAdminYanked = s.adminQueue.yanked;
+      let nextRemote = s.remotePlugins;
+
+      if (action === "delete" || result.status === "deleted") {
+        restoredPluginTimestamps.delete(pluginId);
+        nextTombstones[pluginId] = now;
+        delete nextYanked[pluginId];
+        delete nextOverrides[pluginId];
+        nextRemote = s.remotePlugins.filter((rp) => rp.id !== pluginId);
+        nextPending = s.adminQueue.pending.filter((item) => item.pluginId !== pluginId);
+        nextAdminYanked = s.adminQueue.yanked.filter((item) => item.pluginId !== pluginId);
+        nextStatuses[pluginId] = {
+          ...prevStatus,
+          pluginId,
+          status: "deleted",
+          updatedAt: now,
+        };
+      } else if (action === "restore" || result.status === "published") {
+        delete nextTombstones[pluginId];
+        restoredPluginTimestamps.set(pluginId, now);
+        delete nextYanked[pluginId];
+        const prev = nextOverrides[pluginId];
+        if (prev) {
+          const { yankedReason: _unusedReason, ...rest } = prev;
+          nextOverrides[pluginId] =
+            rest.healthStatus === "yanked"
+              ? { ...rest, healthStatus: "healthy" }
+              : rest;
+        }
+        nextRemote = s.remotePlugins.map((rp) =>
+          rp.id === pluginId && rp.status === "yanked"
+            ? { ...rp, status: "active", yankedReason: undefined, healthStatus: "healthy" }
+            : rp
+        );
+        nextPending = s.adminQueue.pending.filter((item) => item.pluginId !== pluginId);
+        nextAdminYanked = s.adminQueue.yanked.filter((item) => item.pluginId !== pluginId);
+        nextStatuses[pluginId] = {
+          ...prevStatus,
+          pluginId,
+          status: "published",
+          healthStatus: "healthy",
+          updatedAt: now,
+        };
+      } else if (action === "yank" || result.status === "yanked") {
+        restoredPluginTimestamps.delete(pluginId);
+        const reason = options?.reason?.trim() || undefined;
+        nextYanked[pluginId] = { reason, updatedAt: now };
+        nextOverrides[pluginId] = {
+          ...nextOverrides[pluginId],
+          healthStatus: "yanked",
+          yankedReason: reason,
+        };
+        nextRemote = s.remotePlugins.map((rp) =>
+          rp.id === pluginId
+            ? { ...rp, status: "yanked", yankedReason: reason, healthStatus: "yanked" }
+            : rp
+        );
+        const existingPending = s.adminQueue.pending.find(
+          (item) => item.pluginId === pluginId
+        );
+        nextPending = s.adminQueue.pending.filter((item) => item.pluginId !== pluginId);
+        const existingAdminYanked = s.adminQueue.yanked.find(
+          (item) => item.pluginId === pluginId
+        );
+        const yankedItem = {
+          ...(existingAdminYanked ?? existingPending ?? { pluginId }),
+          pluginId,
+          status: "yanked",
+          feedback: reason ?? existingAdminYanked?.feedback ?? existingPending?.feedback,
+          updatedAt: now,
+        };
+        nextAdminYanked = [
+          yankedItem,
+          ...s.adminQueue.yanked.filter((item) => item.pluginId !== pluginId),
+        ];
+        nextStatuses[pluginId] = {
+          ...prevStatus,
+          pluginId,
+          status: "yanked",
+          feedback: reason ?? prevStatus?.feedback,
+          healthStatus: "yanked",
+          updatedAt: now,
+        };
+      } else if (action === "request_changes" || result.status === "changes_requested") {
+        const reason = options?.reason?.trim() || undefined;
+        nextPending = s.adminQueue.pending.map((item) =>
+          item.pluginId === pluginId
+            ? {
+                ...item,
+                status: "changes_requested",
+                feedback: reason ?? item.feedback,
+                prNumber: options?.prNumber ?? item.prNumber,
+                updatedAt: now,
+              }
+            : item
+        );
+        nextStatuses[pluginId] = {
+          ...prevStatus,
+          pluginId,
+          status: "changes_requested",
+          feedback: reason ?? prevStatus?.feedback,
+          prNumber: options?.prNumber ?? prevStatus?.prNumber,
+          updatedAt: now,
+        };
+      }
+
+      return {
+        yankedPlugins: nextYanked,
+        localStatsOverrides: nextOverrides,
+        deletedPluginTombstones: nextTombstones,
+        remotePlugins: nextRemote,
+        adminQueue: {
+          pending: nextPending,
+          yanked: nextAdminYanked,
+        },
+        submissionStatuses: nextStatuses,
+      };
+    });
+    get().syncFromRuntime();
+    void get().fetchAdminQueue(targetGateway).catch(() => {});
+    void get().fetchSubmissionStatuses(targetGateway).catch(() => {});
+    void get().refreshMarketplace(true).catch(() => {});
+    return result;
+  },
+
+  async unpublishManagedPlugin(pluginId, reason, gatewayUrl = MARKETPLACE_API_BASE_URL) {
+    const result = await tauriBridge.pluginPublishUnpublish(
+      gatewayUrl.trim() || MARKETPLACE_API_BASE_URL,
+      pluginId,
+      reason
+    );
+    set((s) => ({
+      yankedPlugins: {
+        ...s.yankedPlugins,
+        [pluginId]: { reason, updatedAt: Date.now() },
+      },
+      localStatsOverrides: {
+        ...s.localStatsOverrides,
+        [pluginId]: {
+          ...s.localStatsOverrides[pluginId],
+          healthStatus: "yanked",
+          yankedReason: reason,
+        },
+      },
+    }));
+    get().syncFromRuntime();
+    void get().refreshManagedPlugins();
+    void get().fetchSubmissionStatuses(gatewayUrl).catch(() => {});
+    void get().refreshMarketplace(true).catch(() => {});
+    return result;
+  },
+
+  trySkillInCopilot(plugin, skill) {
+    const fallbackSkill = plugin.manifest?.contributes?.skills?.[0];
+    const skillId =
+      skill?.skillId ||
+      fallbackSkill?.id ||
+      `${plugin.id.split(".").pop() ?? "default"}-skill`;
+    const skillName = skill?.name || fallbackSkill?.name || plugin.name;
+    const hint = (skill?.description || plugin.tagline || plugin.description || "").trim();
+    const prompt = hint
+      ? `请使用「${skillName}」技能帮我完成一次演示任务（参考能力：${hint.slice(0, 60)}）。`
+      : `请使用「${skillName}」技能帮我完成一次演示任务。`;
+    const payload = { pluginId: plugin.id, skillId, skillName, prompt };
+
+    const ws = useWorkspaceStore.getState();
+    const wasOpen = ws.copilotOpen;
+    if (!wasOpen) {
+      ws.setCopilotOpen(true);
+    }
+    pluginRuntime.emitEvent("host:try-skill", payload);
+    if (!wasOpen && typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        pluginRuntime.emitEvent("host:try-skill", payload);
+      });
+      window.setTimeout(() => {
+        pluginRuntime.emitEvent("host:try-skill", payload);
+      }, 60);
+    }
   },
 
   async registerImportedPlugin(manifest) {
     let mod: PluginModule;
-    if (isTauriRuntime()) {
+    if (isSkillManifest(manifest)) {
+      mod = { manifest, activate: () => {} };
+    } else if (isTauriRuntime()) {
       // Never swallow real load errors into a fake stub module
       mod = await pluginRuntime.loadExternalPluginModule(manifest, true);
     } else if (manifest.id in BUNDLED_PLUGIN_CATALOG) {
@@ -616,7 +1639,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       throw new Error("浏览器预览模式无法执行本地 .uop 模块，请在桌面客户端中导入验证。");
     }
 
-    if (pluginRuntime.getPlugin(manifest.id)) {
+    const wasAlreadyInstalled = Boolean(pluginRuntime.getPlugin(manifest.id));
+    if (wasAlreadyInstalled) {
       await pluginRuntime.deactivatePlugin(manifest.id);
     }
     pluginRuntime.registerPlugin({
@@ -632,6 +1656,9 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       // Confirm install already sets enabled=1 in SQLite
     }
     persistPluginMeta(manifest.id, { installed: true, enabled: true });
+    if (!isSkillManifest(manifest) && (!wasAlreadyInstalled || !get().railOrder.includes(manifest.id))) {
+      appendNewPluginToRailEnd(manifest.id);
+    }
     get().syncFromRuntime();
   },
 
@@ -707,7 +1734,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       }
     }
 
-    if (pluginRuntime.getPlugin(loaded.manifest.id)) {
+    const wasAlreadyInstalled = Boolean(pluginRuntime.getPlugin(loaded.manifest.id));
+    if (wasAlreadyInstalled) {
       await pluginRuntime.deactivatePlugin(loaded.manifest.id);
     }
     pluginRuntime.registerPlugin({
@@ -718,6 +1746,13 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       devUrl: resolvedModuleUrl,
     });
     await pluginRuntime.activatePlugin(loaded.manifest.id);
+
+    if (
+      !isSkillManifest(loaded.manifest) &&
+      (!wasAlreadyInstalled || !get().railOrder.includes(loaded.manifest.id))
+    ) {
+      appendNewPluginToRailEnd(loaded.manifest.id);
+    }
 
     const nextHistory = [raw, ...get().devHistoryUrls.filter((u) => u !== raw)].slice(0, 8);
     set({ devHistoryUrls: nextHistory });
@@ -733,6 +1768,103 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     await tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_URLS_KV_KEY, next);
   },
 
+  async mountDevPluginDir(dirPath) {
+    const raw = dirPath.trim();
+    if (!raw) {
+      throw new Error("请选择有效的本地插件项目目录");
+    }
+    const mount = await tauriBridge.pluginDevMountDir(raw);
+    const manifest = mount.manifest;
+
+    let mod: PluginModule;
+    try {
+      mod = await pluginRuntime.loadExternalPluginModule(manifest, true);
+    } catch (err) {
+      await tauriBridge.pluginDevUnmountDir(manifest.id).catch(() => {});
+      throw err;
+    }
+
+    const wasAlreadyInstalled = Boolean(pluginRuntime.getPlugin(manifest.id));
+    if (wasAlreadyInstalled) {
+      await pluginRuntime.deactivatePlugin(manifest.id);
+    }
+    pluginRuntime.registerPlugin({
+      manifest,
+      module: mod,
+      builtin: false,
+      enabled: true,
+      devUrl: undefined,
+      devDir: mount.dirPath,
+      devAutoReload: mount.autoReload,
+    });
+    await pluginRuntime.activatePlugin(manifest.id);
+
+    if (
+      !isSkillManifest(manifest) &&
+      (!wasAlreadyInstalled || !get().railOrder.includes(manifest.id))
+    ) {
+      appendNewPluginToRailEnd(manifest.id);
+    }
+
+    const normalizedDir = mount.dirPath || raw;
+    const nextHistory = [
+      normalizedDir,
+      ...get().devHistoryDirs.filter((d) => d !== normalizedDir),
+    ].slice(0, 8);
+    set({ devHistoryDirs: nextHistory });
+    void tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_DIRS_KV_KEY, nextHistory).catch(() => {});
+
+    get().syncFromRuntime();
+    return manifest;
+  },
+
+  async unmountDevPluginDir(pluginId) {
+    await tauriBridge.pluginDevUnmountDir(pluginId).catch(() => {});
+    await pluginRuntime.unregisterPlugin(pluginId);
+    const nextOrder = get().railOrder.filter((id) => id !== pluginId);
+    set({ railOrder: nextOrder });
+    void persistRailOrder(nextOrder);
+    get().syncFromRuntime();
+  },
+
+  async toggleDevAutoReload(pluginId, enabled) {
+    const updated = await tauriBridge.pluginDevSetAutoReload(pluginId, enabled);
+    pluginRuntime.setDevAutoReload(pluginId, updated.autoReload);
+    get().syncFromRuntime();
+  },
+
+  async removeDevHistoryDir(dirPath) {
+    const next = get().devHistoryDirs.filter((d) => d !== dirPath);
+    set({ devHistoryDirs: next });
+    await tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_DIRS_KV_KEY, next);
+  },
+
+  async handleDevDirChanged(pluginId) {
+    const entry = pluginRuntime.getPlugin(pluginId);
+    if (!entry || !entry.devDir || entry.devAutoReload === false) return;
+    if (reloadingDevPluginIds.has(pluginId)) return;
+    reloadingDevPluginIds.add(pluginId);
+    try {
+      await pluginRuntime.reloadPlugin(pluginId);
+      get().syncFromRuntime();
+      const updated = pluginRuntime.getPlugin(pluginId);
+      const displayName = updated?.manifest.name ?? entry.manifest.name;
+      useWorkspaceStore
+        .getState()
+        .addToast(`已自动热重载本地插件：${displayName}`, "success");
+    } catch (err) {
+      get().syncFromRuntime();
+      useWorkspaceStore
+        .getState()
+        .addToast(
+          `本地插件自动热重载失败（${entry.manifest.name}）：${extractErrorMessage(err)}`,
+          "error"
+        );
+    } finally {
+      reloadingDevPluginIds.delete(pluginId);
+    }
+  },
+
   async reloadPlugin(pluginId) {
     await pluginRuntime.reloadPlugin(pluginId);
     get().syncFromRuntime();
@@ -741,6 +1873,9 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   async uninstallPlugin(pluginId, purgeData = false) {
     const target = get().plugins.find((p) => p.id === pluginId);
     if (!target || !target.installed) return;
+    if (target.devDir) {
+      await tauriBridge.pluginDevUnmountDir(pluginId).catch(() => {});
+    }
     await pluginRuntime.unregisterPlugin(pluginId);
     try {
       await tauriBridge.pluginUninstall(pluginId, purgeData);
@@ -748,9 +1883,9 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       // Bundled or dev-URL plugins may not be present in SQLite installed_plugins
     }
     persistPluginMeta(pluginId, { installed: false, enabled: false });
-    set((s) => ({
-      railOrder: s.railOrder.filter((id) => id !== pluginId),
-    }));
+    const nextOrder = get().railOrder.filter((id) => id !== pluginId);
+    set({ railOrder: nextOrder });
+    void persistRailOrder(nextOrder);
     get().syncFromRuntime();
   },
 
@@ -765,20 +1900,29 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     ) {
       return;
     }
-    const ids = railPlugins.map((p) => p.id);
-    const [moved] = ids.splice(fromIndex, 1);
-    ids.splice(toIndex, 0, moved);
-    set({ railOrder: ids });
-    try {
-      await tauriBridge.pluginReorder(ids);
-    } catch {
-      // Ignore if bundled plugins are not in SQLite yet
+    const visibleIds = railPlugins.map((p) => p.id);
+    const visibleSet = new Set(visibleIds);
+    const [moved] = visibleIds.splice(fromIndex, 1);
+    visibleIds.splice(toIndex, 0, moved);
+
+    const baseOrder = normalizeRailOrderIds(get().railOrder);
+    for (const id of visibleIds) {
+      if (!baseOrder.includes(id)) baseOrder.push(id);
     }
+
+    let cursor = 0;
+    const nextOrder = baseOrder.map((id) =>
+      visibleSet.has(id) ? visibleIds[cursor++] : id
+    );
+    set({ railOrder: nextOrder });
+    await persistRailOrder(nextOrder);
   },
 
   getRailPlugins() {
     const { plugins, railOrder } = get();
-    const enabledInstalled = plugins.filter((p) => p.installed && p.enabled);
+    const enabledInstalled = plugins.filter(
+      (p) => p.installed && p.enabled && p.kind !== "skill"
+    );
     return enabledInstalled.sort((a, b) => {
       const ia = railOrder.indexOf(a.id);
       const ib = railOrder.indexOf(b.id);
@@ -787,4 +1931,5 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       return orderA - orderB;
     });
   },
-}));
+  };
+});

@@ -104,7 +104,17 @@ export function createMockHostContext(
     (payload: unknown, callerPluginId: string) => Promise<unknown>
   >();
   const memoryFiles = new Map<string, Uint8Array>();
+  const externalNoteFiles = new Map<string, { content: string; mtimeMs: number; sha256: string }>();
   const disposables = new Set<Disposable>();
+
+  const computeMockHash = (text: string): string => {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `mock-${(h >>> 0).toString(16).padStart(8, "0")}-${text.length}`;
+  };
 
   const track = (disposeFn: () => void): Disposable => {
     let disposed = false;
@@ -193,6 +203,60 @@ export function createMockHostContext(
           sizeBytes: 0,
           dataUrl: "data:image/png;base64,",
         };
+      },
+      async readDroppedTextFile(path: string) {
+        const name = path.split(/[\\/]/).pop() || "note.md";
+        const dotIdx = name.lastIndexOf(".");
+        const extension = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : "";
+        return {
+          path,
+          name,
+          extension,
+          sizeBytes: 0,
+          content: "",
+        };
+      },
+      async prepareNoteExternalFile(input) {
+        const safeName = (input.title || input.noteId)
+          .replace(/[\\/:*?"<>|]/g, "_")
+          .trim() || input.noteId;
+        const path = `mock://notes/${safeName}.md`;
+        const mtimeMs = Date.now();
+        const sha256 = computeMockHash(input.content);
+        externalNoteFiles.set(path, { content: input.content, mtimeMs, sha256 });
+        return {
+          path,
+          isSyncedFile: false,
+          mtimeMs,
+          sha256,
+        };
+      },
+      async checkNoteExternalFile(input) {
+        const entry = externalNoteFiles.get(input.path);
+        if (!entry) {
+          return { exists: false, changed: false };
+        }
+        const changed = entry.sha256 !== input.expectedSha256;
+        return changed
+          ? {
+              exists: true,
+              changed: true,
+              content: entry.content,
+              mtimeMs: entry.mtimeMs,
+              sha256: entry.sha256,
+            }
+          : {
+              exists: true,
+              changed: false,
+              mtimeMs: entry.mtimeMs,
+              sha256: entry.sha256,
+            };
+      },
+      async revealInExplorer() {
+        // No-op in mock harness
+      },
+      async openWithDefaultApp() {
+        // No-op in mock harness
       },
     },
 

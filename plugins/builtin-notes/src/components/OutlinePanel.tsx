@@ -1,18 +1,22 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { LayoutMode } from "@uoffice/plugin-sdk";
 import { ListTree, X } from "lucide-react";
 import type { TocHeading } from "../markdownUtils";
 import { useNotesI18n } from "../i18n";
 
 export interface OutlinePanelProps {
+  noteId?: string;
   headings: TocHeading[];
+  activeHeadingIndex?: number | null;
   layoutMode?: LayoutMode;
   onSelectHeading: (index: number) => void;
   onClose?: () => void;
 }
 
 export const OutlinePanel: React.FC<OutlinePanelProps> = ({
+  noteId,
   headings,
+  activeHeadingIndex,
   layoutMode = "desktop",
   onSelectHeading,
   onClose,
@@ -20,6 +24,12 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
   const isMobile = layoutMode === "mobile";
   const { t } = useNotesI18n();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const effectiveActiveIndex =
+    activeHeadingIndex !== undefined ? activeHeadingIndex : activeIndex;
+
+  useEffect(() => {
+    setActiveIndex(null);
+  }, [noteId]);
 
   const handleSelect = (index: number) => {
     setActiveIndex(index);
@@ -83,13 +93,15 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
         ) : (
           <nav className="flex flex-col gap-0.5">
             {headings.map((heading) => {
-              const isSelected = activeIndex === heading.index;
+              const isSelected = effectiveActiveIndex === heading.index;
               const indentClass =
                 heading.level <= 1
                   ? "pl-2 font-medium text-light-on-surface dark:text-dark-on-surface"
                   : heading.level === 2
                     ? "pl-5 text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                    : "pl-8 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant";
+                    : heading.level === 3
+                      ? "pl-8 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      : "pl-10 text-[11.5px] text-light-outline dark:text-dark-outline";
 
               return (
                 <button
@@ -97,12 +109,18 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
                   type="button"
                   onClick={() => handleSelect(heading.index)}
                   title={heading.text}
-                  className={`group w-full text-left pr-2 py-1.5 rounded-sm text-body-sm transition-colors duration-150 flex items-baseline gap-1.5 ${indentClass} ${
+                  className={`relative group w-full text-left pr-2 py-1.5 rounded-sm text-body-sm transition-colors duration-150 flex items-baseline gap-1.5 ${indentClass} ${
                     isSelected
                       ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
                       : "hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
                   }`}
                 >
+                  {isSelected && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full bg-office-blue dark:bg-dark-primary"
+                    />
+                  )}
                   <span className="font-mono text-[10px] shrink-0 opacity-45 group-hover:opacity-75">
                     H{Math.min(Math.max(heading.level, 1), 6)}
                   </span>

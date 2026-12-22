@@ -3,7 +3,12 @@ import { Eye, EyeOff, KeyRound, Lock, LockOpen, ShieldCheck, X } from "lucide-re
 import { notesStore } from "../store";
 import { useNotesI18n } from "../i18n";
 
-export type PrivateLockModalMode = "setup" | "verify-remove" | "change";
+export type PrivateLockModalMode =
+  | "setup"
+  | "verify-create"
+  | "verify-enable"
+  | "verify-remove"
+  | "change";
 
 export interface PrivateLockModalProps {
   open: boolean;
@@ -60,6 +65,11 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
 
   if (!open) return null;
 
+  const isVerifyMode =
+    mode === "verify-create" ||
+    mode === "verify-enable" ||
+    mode === "verify-remove";
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
@@ -86,7 +96,7 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
       return;
     }
 
-    if (mode === "verify-remove") {
+    if (isVerifyMode) {
       if (!password) {
         setError(t("lockModal.errEnterPassword"));
         return;
@@ -142,34 +152,58 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
   const title =
     mode === "setup"
       ? t("lockModal.titleSetup")
-      : mode === "verify-remove"
-        ? t("lockModal.titleVerifyRemove")
-        : t("lockModal.titleChange");
+      : mode === "verify-create"
+        ? t("lockModal.titleVerifyCreate")
+        : mode === "verify-enable"
+          ? t("lockModal.titleVerifyEnable")
+          : mode === "verify-remove"
+            ? t("lockModal.titleVerifyRemoveReal")
+            : t("lockModal.titleChange");
 
   const description =
     mode === "setup"
       ? noteTitle
         ? t("lockModal.descSetupWithNote", { title: noteTitle })
         : t("lockModal.descSetup")
-      : mode === "verify-remove"
-        ? noteTitle
-          ? t("lockModal.descVerifyRemove", { title: noteTitle })
-          : t("lockModal.descVerifySession")
-        : t("lockModal.descChange");
+      : mode === "verify-create"
+        ? t("lockModal.descVerifyCreate")
+        : mode === "verify-enable"
+          ? t("lockModal.descVerifyEnable", {
+              title: noteTitle || t("common.currentNote"),
+            })
+          : mode === "verify-remove"
+            ? t("lockModal.descVerifyRemoveReal", {
+                title: noteTitle || t("common.currentNote"),
+              })
+            : t("lockModal.descChange");
 
   const submitLabel =
     mode === "setup"
       ? t("lockModal.submitSetup")
-      : mode === "verify-remove"
-        ? t("lockModal.submitVerifyRemove")
-        : t("lockModal.submitChange");
+      : mode === "verify-create"
+        ? t("lockModal.submitVerifyCreate")
+        : mode === "verify-enable"
+          ? t("lockModal.submitVerifyEnable")
+          : mode === "verify-remove"
+            ? t("lockModal.submitVerifyRemoveReal")
+            : t("lockModal.submitChange");
 
   const HeaderIcon =
-    mode === "setup"
+    mode === "setup" || mode === "verify-create"
       ? ShieldCheck
-      : mode === "verify-remove"
-        ? LockOpen
-        : KeyRound;
+      : mode === "verify-enable"
+        ? Lock
+        : mode === "verify-remove"
+          ? LockOpen
+          : KeyRound;
+
+  const isRemoveMode = mode === "verify-remove";
+  const headerIconClass = isRemoveMode
+    ? "bg-light-error-container/60 dark:bg-dark-error-container/40 text-light-error dark:text-dark-error"
+    : "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary";
+  const submitButtonClass = isRemoveMode
+    ? "bg-light-error hover:opacity-90 text-white"
+    : "bg-office-blue hover:bg-light-primary text-white";
 
   const inputBaseClass =
     "w-full h-9 pl-3 pr-9 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors duration-150";
@@ -190,7 +224,7 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
         {/* Header */}
         <div className="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-md shrink-0 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary flex items-center justify-center">
+            <div className={`w-9 h-9 rounded-md shrink-0 flex items-center justify-center ${headerIconClass}`}>
               <HeaderIcon className="w-4.5 h-4.5" />
             </div>
             <div className="min-w-0">
@@ -261,14 +295,14 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
               <label className="text-label-sm font-medium text-light-on-surface dark:text-dark-on-surface">
-                {mode === "verify-remove" ? t("lockModal.vaultPassword") : t("lockModal.newPassword")}
+                {isVerifyMode ? t("lockModal.vaultPassword") : t("lockModal.newPassword")}
               </label>
-              {mode === "verify-remove" && existingHint && (
+              {isVerifyMode && existingHint && (
                 <span className="text-[11px] text-light-outline dark:text-dark-outline truncate max-w-[210px]">
                   {t("lockModal.hintPrefix", { hint: existingHint })}
                 </span>
               )}
-              {mode !== "verify-remove" && (
+              {!isVerifyMode && (
                 <span className="text-[11px] text-light-outline dark:text-dark-outline">
                   {t("lockModal.minCharsHint")}
                 </span>
@@ -285,11 +319,11 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
                   if (error) setError(null);
                 }}
                 placeholder={
-                  mode === "verify-remove"
+                  isVerifyMode
                     ? t("lockModal.enterVaultPlaceholder")
                     : t("lockModal.setPasswordPlaceholder")
                 }
-                autoComplete={mode === "verify-remove" ? "current-password" : "new-password"}
+                autoComplete={isVerifyMode ? "current-password" : "new-password"}
                 className={inputBaseClass}
               />
               <button
@@ -309,7 +343,7 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
           </div>
 
           {/* Confirm Password & Hint (setup / change) */}
-          {mode !== "verify-remove" && (
+          {!isVerifyMode && (
             <>
               <div className="flex flex-col gap-1">
                 <label className="text-label-sm font-medium text-light-on-surface dark:text-dark-on-surface">
@@ -387,7 +421,7 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="h-8 px-4 rounded-sm bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-150 disabled:opacity-55"
+              className={`h-8 px-4 rounded-sm text-label-lg font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-150 disabled:opacity-55 ${submitButtonClass}`}
             >
               <span>{submitting ? t("common.processing") : submitLabel}</span>
             </button>

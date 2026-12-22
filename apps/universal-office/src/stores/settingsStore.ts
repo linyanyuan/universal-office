@@ -59,6 +59,11 @@ export interface AppPreferences {
   copilotStartup: CopilotStartupMode;
   aiSendShortcut: AiSendShortcut;
   closeBehavior: CloseBehavior;
+  keybindings: Record<string, string>;
+  actionRingEnabled: boolean;
+  actionRingTrigger: string;
+  actionRingMiddleClick: boolean;
+  actionRingSlotsByPlugin: Record<string, string[]>;
 }
 
 export interface FontPresetOption {
@@ -88,6 +93,11 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   copilotStartup: "auto",
   aiSendShortcut: "enter",
   closeBehavior: "exit",
+  keybindings: {},
+  actionRingEnabled: true,
+  actionRingTrigger: "Alt+Q",
+  actionRingMiddleClick: true,
+  actionRingSlotsByPlugin: {},
 };
 
 const UI_FALLBACK_STACK =
@@ -268,12 +278,65 @@ const DEFAULT_AUTOSTART_STATE: AutostartState = {
 const themeListeners = new Set<(theme: ThemeMode) => void>();
 const localeListeners = new Set<(locale: ResolvedLocale) => void>();
 
+function sanitizeKeybindings(
+  raw: unknown,
+  fallback: Record<string, string>
+): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...fallback };
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim().slice(0, 128);
+    if (!key || typeof v !== "string") continue;
+    out[key] = v.trim().slice(0, 64);
+  }
+  return out;
+}
+
+function sanitizeActionRingSlotsByPlugin(
+  raw: unknown,
+  fallback: Record<string, string[]>
+): Record<string, string[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    const clone: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(fallback)) {
+      clone[k] = [...v];
+    }
+    return clone;
+  }
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const pluginKey = k.trim().slice(0, 128);
+    if (!pluginKey || !Array.isArray(v)) continue;
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const item of v) {
+      if (typeof item !== "string") continue;
+      const id = item.trim().slice(0, 128);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      cleaned.push(id);
+      if (cleaned.length >= 16) break;
+    }
+    if (cleaned.length >= 2) {
+      out[pluginKey] = cleaned;
+    }
+  }
+  return out;
+}
+
 function sanitizePreferences(
   raw: unknown,
   base: AppPreferences = DEFAULT_APP_PREFERENCES
 ): AppPreferences {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ...base, version: 1 };
+    return {
+      ...base,
+      version: 1,
+      keybindings: { ...base.keybindings },
+      actionRingSlotsByPlugin: sanitizeActionRingSlotsByPlugin(base.actionRingSlotsByPlugin, {}),
+    };
   }
   const obj = raw as Record<string, unknown>;
 
@@ -373,6 +436,54 @@ function sanitizePreferences(
       ? (obj.closeBehavior as CloseBehavior)
       : base.closeBehavior;
 
+  const rawKeybindings =
+    obj.keybindings !== undefined
+      ? sanitizeKeybindings(obj.keybindings, base.keybindings)
+      : { ...base.keybindings };
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /mac|iphone|ipad|ipod/i.test(
+      `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`
+    );
+  const keybindings = { ...rawKeybindings };
+  if (
+    !isMac &&
+    keybindings["host.toggleActionRing"]?.trim().toLowerCase() === "alt+space"
+  ) {
+    keybindings["host.toggleActionRing"] = "Alt+Q";
+  }
+
+  const actionRingEnabled =
+    typeof obj.actionRingEnabled === "boolean"
+      ? obj.actionRingEnabled
+      : base.actionRingEnabled;
+
+  const rawRingTrigger =
+    typeof obj.actionRingTrigger === "string"
+      ? obj.actionRingTrigger.trim().slice(0, 64)
+      : base.actionRingTrigger;
+  const actionRingTrigger =
+    !isMac && rawRingTrigger.toLowerCase() === "alt+space"
+      ? "Alt+Q"
+      : rawRingTrigger;
+
+  if (
+    !Object.prototype.hasOwnProperty.call(keybindings, "host.toggleActionRing") &&
+    actionRingTrigger !== base.actionRingTrigger
+  ) {
+    keybindings["host.toggleActionRing"] = actionRingTrigger;
+  }
+
+  const actionRingMiddleClick =
+    typeof obj.actionRingMiddleClick === "boolean"
+      ? obj.actionRingMiddleClick
+      : base.actionRingMiddleClick;
+
+  const actionRingSlotsByPlugin =
+    obj.actionRingSlotsByPlugin !== undefined
+      ? sanitizeActionRingSlotsByPlugin(obj.actionRingSlotsByPlugin, base.actionRingSlotsByPlugin)
+      : sanitizeActionRingSlotsByPlugin(base.actionRingSlotsByPlugin, {});
+
   return {
     version: 1,
     locale,
@@ -393,6 +504,11 @@ function sanitizePreferences(
     copilotStartup,
     aiSendShortcut,
     closeBehavior,
+    keybindings,
+    actionRingEnabled,
+    actionRingTrigger,
+    actionRingMiddleClick,
+    actionRingSlotsByPlugin,
   };
 }
 
@@ -612,6 +728,14 @@ export interface SettingsState {
   resetWindowState: () => Promise<void>;
   setRequireWriteConfirmation: (enabled: boolean) => void;
   setAllowOfflineDemoMode: (enabled: boolean) => void;
+  setKeybinding: (commandId: string, combo: string) => void;
+  resetKeybinding: (commandId: string) => void;
+  resetAllKeybindings: () => void;
+  setActionRingEnabled: (enabled: boolean) => void;
+  setActionRingTrigger: (combo: string) => void;
+  setActionRingMiddleClick: (enabled: boolean) => void;
+  setActionRingSlotsForPlugin: (pluginId: string, commandIds: string[]) => void;
+  resetActionRingSlotsForPlugin: (pluginId: string) => void;
   loadProviders: () => Promise<void>;
   saveProvider: (
     provider: AiProviderConfig,
@@ -904,6 +1028,70 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       // Ignore
     }
     set({ allowOfflineDemoMode: enabled });
+  },
+
+  setKeybinding(commandId, combo) {
+    const id = commandId.trim();
+    if (!id) return;
+    const prevBindings = get().preferences.keybindings;
+    const nextBindings = { ...prevBindings, [id]: combo.trim() };
+    get().updatePreferences({ keybindings: nextBindings });
+  },
+
+  resetKeybinding(commandId) {
+    const id = commandId.trim();
+    if (!id) return;
+    const prevBindings = get().preferences.keybindings;
+    if (!(id in prevBindings)) return;
+    const nextBindings = { ...prevBindings };
+    delete nextBindings[id];
+    get().updatePreferences({ keybindings: nextBindings });
+  },
+
+  resetAllKeybindings() {
+    get().updatePreferences({ keybindings: {} });
+  },
+
+  setActionRingEnabled(enabled) {
+    get().updatePreferences({ actionRingEnabled: Boolean(enabled) });
+  },
+
+  setActionRingTrigger(combo) {
+    get().updatePreferences({ actionRingTrigger: combo.trim() });
+  },
+
+  setActionRingMiddleClick(enabled) {
+    get().updatePreferences({ actionRingMiddleClick: Boolean(enabled) });
+  },
+
+  setActionRingSlotsForPlugin(pluginId, commandIds) {
+    const key = pluginId.trim() || "global";
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const rawId of commandIds) {
+      const id = rawId.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      cleaned.push(id);
+      if (cleaned.length >= 16) break;
+    }
+    if (cleaned.length < 2) return;
+    const prevMap = get().preferences.actionRingSlotsByPlugin;
+    get().updatePreferences({
+      actionRingSlotsByPlugin: {
+        ...prevMap,
+        [key]: cleaned,
+      },
+    });
+  },
+
+  resetActionRingSlotsForPlugin(pluginId) {
+    const key = pluginId.trim() || "global";
+    const prevMap = get().preferences.actionRingSlotsByPlugin;
+    if (!(key in prevMap)) return;
+    const nextMap = { ...prevMap };
+    delete nextMap[key];
+    get().updatePreferences({ actionRingSlotsByPlugin: nextMap });
   },
 
   async loadProviders() {

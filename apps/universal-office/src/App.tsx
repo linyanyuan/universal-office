@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { LayoutMode } from "@uoffice/plugin-sdk";
 import { Blocks, Loader2 } from "lucide-react";
 import { AiSidebar } from "@/components/ai/AiSidebar";
 import { PluginCenter } from "@/components/marketplace/PluginCenter";
 import { SettingsView } from "@/components/settings/SettingsView";
+import { ActionRingOverlay } from "@/components/shell/ActionRingOverlay";
 import { ActivityRail } from "@/components/shell/ActivityRail";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { ConfirmModal } from "@/components/shell/ConfirmModal";
@@ -20,6 +21,12 @@ import {
 import { useT } from "@/i18n";
 import { agentRuntime } from "@/runtime/agentRuntime";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
+import {
+  getAllShortcutDescriptors,
+  matchesShortcut,
+  resolveEffectiveActionRingTrigger,
+  resolveEffectiveShortcut,
+} from "@/runtime/shortcutRegistry";
 import { isTauriRuntime, tauriBridge } from "@/services/tauriBridge";
 import { useAiStore } from "@/stores/aiStore";
 import { usePluginStore } from "@/stores/pluginStore";
@@ -107,7 +114,10 @@ function PluginWorkspaceSlot({ layoutMode }: { layoutMode: LayoutMode }) {
   const PluginComponent = registeredView.component;
 
   return (
-    <PluginErrorBoundary pluginId={targetPluginId}>
+    <PluginErrorBoundary
+      key={`${targetPluginId}:${pluginEntry.reloadCount}`}
+      pluginId={targetPluginId}
+    >
       <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
         <PluginComponent
           ctx={ctx}
@@ -125,10 +135,20 @@ export function App() {
   const isAndroid = useIsAndroid();
   const resolvedLocale = useSettingsStore((s) => s.resolvedLocale);
   const activeView = useWorkspaceStore((s) => s.activeView);
+  const activePluginId = useWorkspaceStore((s) => s.activePluginId);
+  const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const toggleCommandPalette = useWorkspaceStore((s) => s.toggleCommandPalette);
   const setCommandPaletteOpen = useWorkspaceStore((s) => s.setCommandPaletteOpen);
+  const preferences = useSettingsStore((s) => s.preferences);
 
   const [booting, setBooting] = useState(true);
+  const [actionRingOpen, setActionRingOpen] = useState(false);
+  const [actionRingOpenedByMiddleClick, setActionRingOpenedByMiddleClick] =
+    useState(false);
+  const [actionRingAnchor, setActionRingAnchor] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -201,6 +221,7 @@ export function App() {
           useSyncStore.getState().init(),
         ]);
         await pluginRuntime.bootstrap();
+        await usePluginStore.getState().hydrateRailOrder();
         usePluginStore.getState().syncFromRuntime();
         const { startupBehavior, startupPluginId, copilotStartup } =
           useSettingsStore.getState().preferences;
@@ -357,10 +378,25 @@ export function App() {
             useWorkspaceStore.getState().openSystemView("settings");
           }
         });
-        if (disposed) {
+        const unlistenDev = await listen<{
+          pluginId: string;
+          dirPath: string;
+          timestamp: number;
+        }>("uoffice:plugin-dev-changed", (event) => {
+          if (!disposed && event.payload?.pluginId) {
+            void usePluginStore
+              .getState()
+              .handleDevDirChanged(event.payload.pluginId);
+          }
+        });
+        const combinedUnlisten = () => {
           unlisten();
+          unlistenDev();
+        };
+        if (disposed) {
+          combinedUnlisten();
         } else {
-          unlistenFn = unlisten;
+          unlistenFn = combinedUnlisten;
         }
       } catch (err) {
         console.warn("[App] Failed to bind tray open-settings listener:", err);
@@ -396,8 +432,16 @@ export function App() {
 
     const onOpenSettingsSection = (event: Event) => {
       const detail = (event as CustomEvent<unknown>).detail;
-      if (typeof detail === "string" && detail.trim()) {
-        const sec = detail.trim();
+      const rawSection =
+        typeof detail === "string"
+          ? detail
+          : detail &&
+              typeof detail === "object" &&
+              typeof (detail as { section?: unknown }).section === "string"
+            ? (detail as { section: string }).section
+            : "";
+      if (rawSection.trim()) {
+        const sec = rawSection.trim();
         useWorkspaceStore.getState().setMobileSettingsSection(sec);
         useWorkspaceStore.getState().openSystemView("settings");
         if (layoutMode === "mobile") {
@@ -420,6 +464,12 @@ export function App() {
     const win = window as Window & { __uofficeHandleBack?: () => boolean };
     win.__uofficeHandleBack = () => {
       const ws = useWorkspaceStore.getState();
+      if (actionRingOpen) {
+        setActionRingOpen(false);
+        setActionRingOpenedByMiddleClick(false);
+        setActionRingAnchor(null);
+        return true;
+      }
       if (ws.commandPaletteOpen) {
         ws.setCommandPaletteOpen(false);
         return true;
@@ -457,21 +507,248 @@ export function App() {
     return () => {
       delete win.__uofficeHandleBack;
     };
-  }, [layoutMode]);
+  }, [layoutMode, actionRingOpen]);
 
-  // Global keyboard shortcuts (Ctrl+K / Cmd+K, Escape)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
+  const executeCommandById = useCallback(
+    (commandId: string) => {
+      if (commandId === "host.commandPalette") {
         toggleCommandPalette();
-      } else if (e.key === "Escape") {
+        return;
+      }
+      if (commandId === "host.toggleCopilot") {
+        useWorkspaceStore.getState().toggleCopilot();
+        return;
+      }
+      if (commandId === "host.openSettings") {
+        openSystemView("settings");
+        return;
+      }
+      if (commandId === "host.toggleActionRing") {
+        if (layoutMode === "mobile") return;
+        setActionRingAnchor(null);
+        setActionRingOpenedByMiddleClick(false);
+        setActionRingOpen((prev) => !prev);
+        return;
+      }
+      if (commandId.startsWith("host.switchPlugin.")) {
+        const slot = Number.parseInt(commandId.slice("host.switchPlugin.".length), 10);
+        if (Number.isFinite(slot) && slot >= 1 && slot <= 9) {
+          const enabledIds = pluginRuntime.getEnabledPluginIds();
+          const targetId = enabledIds[slot - 1];
+          if (targetId) {
+            const entry = pluginRuntime.getPlugin(targetId);
+            const firstView = entry?.manifest.contributes?.views?.[0];
+            useWorkspaceStore
+              .getState()
+              .openPluginView(
+                targetId,
+                firstView?.id,
+                undefined,
+                entry
+                  ? { title: entry.manifest.name, icon: firstView?.icon }
+                  : undefined
+              );
+          }
+        }
+        return;
+      }
+
+      const matchedCmd = pluginRuntime
+        .getCommands()
+        .find((cmd) => cmd.id === commandId || cmd.fullId === commandId);
+      if (!matchedCmd) return;
+
+      const ws = useWorkspaceStore.getState();
+      const entry = pluginRuntime.getPlugin(matchedCmd.pluginId);
+      if (
+        entry &&
+        entry.enabled &&
+        (ws.activeView !== "plugin" || ws.activePluginId !== matchedCmd.pluginId)
+      ) {
+        const firstView = entry.manifest.contributes?.views?.[0];
+        ws.openPluginView(
+          matchedCmd.pluginId,
+          firstView?.id,
+          undefined,
+          { title: entry.manifest.name, icon: firstView?.icon }
+        );
+      }
+      void matchedCmd.handler();
+    },
+    [toggleCommandPalette, openSystemView, layoutMode]
+  );
+
+  // Route custom command dispatch events (e.g. from CommandPalette) through executeCommandById
+  useEffect(() => {
+    const onExecuteCommand = (event: Event) => {
+      const detail = (event as CustomEvent<{ commandId?: unknown } | null>).detail;
+      const commandId = typeof detail?.commandId === "string" ? detail.commandId.trim() : "";
+      if (!commandId) return;
+      executeCommandById(commandId);
+    };
+    window.addEventListener("uoffice:execute-command", onExecuteCommand);
+    return () => {
+      window.removeEventListener("uoffice:execute-command", onExecuteCommand);
+    };
+  }, [executeCommandById]);
+
+  // Unified global & plugin keyboard shortcut dispatcher
+  useEffect(() => {
+    const keybindings = preferences.keybindings ?? {};
+    const onKeyDown = (e: KeyboardEvent) => {
+      const hasAnyModifier = e.ctrlKey || e.metaKey || e.altKey;
+      const isFunctionKey =
+        /^F([1-9]|1[0-2])$/i.test(e.key) || /^F([1-9]|1[0-2])$/i.test(e.code);
+      if (e.isComposing && !hasAnyModifier && !isFunctionKey) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+
+      if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
         setCommandPaletteOpen(false);
+        setActionRingOpen(false);
+        setActionRingOpenedByMiddleClick(false);
+        setActionRingAnchor(null);
+        return;
+      }
+
+      const ws = useWorkspaceStore.getState();
+      if (ws.confirmDialog !== null || ws.commandPaletteOpen) {
+        if (ws.commandPaletteOpen && ws.confirmDialog === null) {
+          const paletteDesc = getAllShortcutDescriptors().find(
+            (d) => d.id === "host.commandPalette"
+          );
+          const paletteCombo = paletteDesc
+            ? resolveEffectiveShortcut(paletteDesc, keybindings)
+            : "Mod+K";
+          if (paletteCombo && matchesShortcut(e, paletteCombo)) {
+            e.preventDefault();
+            setCommandPaletteOpen(false);
+          }
+        }
+        return;
+      }
+
+      const ringTrigger = resolveEffectiveActionRingTrigger(
+        keybindings,
+        preferences.actionRingTrigger
+      );
+
+      if (
+        layoutMode !== "mobile" &&
+        preferences.actionRingEnabled &&
+        ringTrigger &&
+        matchesShortcut(e, ringTrigger)
+      ) {
+        e.preventDefault();
+        setActionRingAnchor(null);
+        setActionRingOpenedByMiddleClick(false);
+        setActionRingOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.defaultPrevented) return;
+
+      const target = e.target as HTMLElement | null;
+      const isEditableTarget = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+      );
+
+      const isNotesActive =
+        ws.activeView === "plugin" && ws.activePluginId === "com.uoffice.notes";
+
+      for (const desc of getAllShortcutDescriptors()) {
+        if (desc.id === "host.toggleActionRing") continue;
+        if (desc.id.startsWith("notes.") && !isNotesActive) continue;
+        if (isEditableTarget) {
+          if (desc.id.startsWith("host.switchPlugin.")) continue;
+          if (!hasAnyModifier && !isFunctionKey) continue;
+        }
+        const effective = resolveEffectiveShortcut(desc, keybindings);
+        if (!effective || !matchesShortcut(e, effective)) continue;
+        e.preventDefault();
+        executeCommandById(desc.id);
+        return;
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleCommandPalette, setCommandPaletteOpen]);
+  }, [
+    preferences.keybindings,
+    preferences.actionRingEnabled,
+    preferences.actionRingTrigger,
+    layoutMode,
+    setCommandPaletteOpen,
+    executeCommandById,
+  ]);
+
+  // Desktop middle-click long-press (220ms) to open Action Ring at cursor
+  useEffect(() => {
+    if (
+      layoutMode === "mobile" ||
+      !preferences.actionRingEnabled ||
+      !preferences.actionRingMiddleClick
+    ) {
+      return;
+    }
+
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    let startX = 0;
+    let startY = 0;
+
+    const clearHold = () => {
+      if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 1) return;
+      const target = e.target as Element | null;
+      if (target?.closest?.("[data-middle-click-tab], a, button, input, textarea")) return;
+      e.preventDefault();
+      clearHold();
+      startX = e.clientX;
+      startY = e.clientY;
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        setActionRingAnchor({ x: startX, y: startY });
+        setActionRingOpenedByMiddleClick(true);
+        setActionRingOpen(true);
+      }, 220);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (holdTimer === null) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) >= 12) {
+        clearHold();
+      }
+    };
+
+    const onMouseUp = () => clearHold();
+    const onBlur = () => clearHold();
+
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("blur", onBlur);
+
+    return () => {
+      clearHold();
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [
+    layoutMode,
+    preferences.actionRingEnabled,
+    preferences.actionRingMiddleClick,
+  ]);
 
   const workspaceContent = booting ? (
     <div className="flex-1 flex flex-col items-center justify-center gap-2 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -523,6 +800,36 @@ export function App() {
       <CommandPalette />
       <ToastHost />
       <ConfirmModal />
+      <ActionRingOverlay
+        open={actionRingOpen}
+        anchor={actionRingAnchor}
+        activePluginId={activeView === "plugin" ? activePluginId : null}
+        openedByMiddleClick={actionRingOpenedByMiddleClick}
+        onClose={() => {
+          setActionRingOpen(false);
+          setActionRingOpenedByMiddleClick(false);
+          setActionRingAnchor(null);
+        }}
+        onExecuteCommand={executeCommandById}
+        onOpenCustomize={() => {
+          setActionRingOpen(false);
+          setActionRingOpenedByMiddleClick(false);
+          setActionRingAnchor(null);
+          if (typeof window !== "undefined") {
+            (
+              window as Window & { __uofficePendingSettingsSection?: string }
+            ).__uofficePendingSettingsSection = "shortcuts";
+          }
+          openSystemView("settings");
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("uoffice:open-settings-section", {
+                detail: { section: "shortcuts" },
+              })
+            );
+          }
+        }}
+      />
     </div>
   );
 }

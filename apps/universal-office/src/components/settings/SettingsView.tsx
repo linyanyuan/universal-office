@@ -13,6 +13,7 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  Keyboard,
   Loader2,
   Pencil,
   PlugZap,
@@ -42,6 +43,7 @@ import {
   SettingsRow,
   SettingsToggle,
 } from "@/components/settings/SettingsPrimitives";
+import { ShortcutsSettingsSection } from "@/components/settings/ShortcutsSettingsSection";
 import { SyncSettingsSection } from "@/components/settings/SyncSettingsSection";
 import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey } from "@/i18n";
@@ -61,13 +63,21 @@ import {
   getPermissionBadgeClasses,
 } from "@/utils/permissionLabels";
 
-type SettingsSection = "general" | "appearance" | "ai" | "sync" | "privacy" | "storage";
+type SettingsSection =
+  | "general"
+  | "appearance"
+  | "shortcuts"
+  | "ai"
+  | "sync"
+  | "privacy"
+  | "storage";
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   "general",
   "appearance",
+  "shortcuts",
   "ai",
   "sync",
   "privacy",
@@ -75,6 +85,14 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
 ]);
 
 function normalizeSettingsSection(value: unknown): SettingsSection | null {
+  if (
+    value &&
+    typeof value === "object" &&
+    "section" in value &&
+    typeof (value as { section?: unknown }).section === "string"
+  ) {
+    return normalizeSettingsSection((value as { section: string }).section);
+  }
   if (value === "plugins") return "privacy";
   if (typeof value === "string" && VALID_SETTINGS_SECTIONS.has(value as SettingsSection)) {
     return value as SettingsSection;
@@ -893,6 +911,13 @@ export function SettingsView() {
             Icon: Sun,
             keywords:
               "外观 主题 深色 浅色 护眼 强调色 字体 缩放 密度 appearance theme dark light warm eye accent font zoom scale density",
+          },
+          {
+            id: "shortcuts" as SettingsSection,
+            label: t("settings.nav.shortcuts"),
+            Icon: Keyboard,
+            keywords:
+              "快捷键 圆盘 动作环 按键 组合键 shortcut keybinding hotkey action ring radial",
           },
           {
             id: "ai" as SettingsSection,
@@ -1802,6 +1827,8 @@ export function SettingsView() {
             {section === "general" && <GeneralSettingsSection />}
 
             {section === "appearance" && <AppearanceSettingsSection />}
+
+            {section === "shortcuts" && <ShortcutsSettingsSection />}
 
             {section === "sync" && <SyncSettingsSection />}
 

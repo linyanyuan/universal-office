@@ -18,17 +18,28 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::{AppError, AppResult};
-use crate::llm_proxy::build_http_client;
-use crate::plugin_mgr::PluginManifest;
+use crate::llm_proxy::{build_http_client, send_with_direct_fallback};
+use crate::plugin_mgr::{
+    ensure_skill_frontmatter, is_executable_script_or_wasm, is_skill_markdown_path,
+    parse_skill_frontmatter, slugify_skill_id, PluginManifest,
+};
 use crate::secret_vault::SecretVault;
 use crate::storage::{validate_plugin_id, Storage};
 
 pub const DEFAULT_UPSTREAM_REGISTRY_REPO: &str = "linyanyuan/universal-office-registry";
+const DEFAULT_MARKETPLACE_GATEWAY_ORIGIN: &str = "https://market.universaloffice.cc";
+const MAX_SUBMISSION_STATUS_BATCH: usize = 25;
 const MAX_PUBLISH_UOP_BYTES: usize = 15 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 512 * 1024;
+const MAX_SKILL_MD_BYTES: usize = 512 * 1024;
 const KEYRING_SERVICE: &str = "com.uoffice.desktop";
 const KEYRING_GITHUB_ACCOUNT: &str = "marketplace:publish_github_token";
 const VAULT_GITHUB_KEY: &str = "marketplace:publish_github_token";
+const KEYRING_ADMIN_TOKEN_ACCOUNT: &str = "marketplace:admin_token";
+const VAULT_ADMIN_TOKEN_KEY: &str = "marketplace:admin_token";
+const KEYRING_MANAGE_TOKEN_PREFIX: &str = "marketplace:manage_token:";
+const HOST_PLUGIN_ID: &str = "com.uoffice.host";
+const MANAGED_PLUGINS_KV_KEY: &str = "marketplace.managed_plugins.v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,9 +54,10 @@ pub struct PublishPreflightCheck {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedPublishPackage {
     pub staging_id: String,
-    pub source_kind: String, // "dir" | "uop"
+    pub source_kind: String, // "dir" | "uop" | "skill-draft"
     pub source_path: String,
     pub file_name: String,
+    pub kind: String, // "plugin" | "skill"
     pub manifest: JsonValue,
     pub plugin_id: String,
     pub name: String,
@@ -106,6 +118,149 @@ pub struct PublishSubmitResult {
     pub version: String,
     pub sha256: String,
     pub message: String,
+    #[serde(default)]
+    pub manage_token_saved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDraftInput {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub category: String,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    pub skill_name: String,
+    pub skill_description: String,
+    pub skill_markdown: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPublishedPlugin {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub published_at: i64,
+    #[serde(default)]
+    pub gateway_url: Option<String>,
+    pub has_manage_token: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpublishResult {
+    pub ok: bool,
+    pub plugin_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmissionStatusItem {
+    pub plugin_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub health_status: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawSubmissionResult {
+    pub ok: bool,
+    pub plugin_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub released_id: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredAdminToken {
+    origin: String,
+    token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminTokenStatus {
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminQueueItem {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminModerationQueue {
+    #[serde(default)]
+    pub pending: Vec<AdminQueueItem>,
+    #[serde(default)]
+    pub yanked: Vec<AdminQueueItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminModerateResult {
+    pub ok: bool,
+    pub plugin_id: String,
+    pub action: String,
+    pub status: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagedPluginRecord {
+    plugin_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    published_at: i64,
+    #[serde(default)]
+    gateway_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +275,7 @@ pub struct GithubTokenStatus {
 struct StagedPublishEntry {
     uop_path: PathBuf,
     file_name: String,
+    kind: String, // "plugin" | "skill"
     plugin_id: String,
     version: String,
     sha256: String,
@@ -186,6 +342,150 @@ impl PluginPublisher {
         };
 
         let result = self.inspect_staged_uop(&uop_path, source_path, &source_kind);
+        if result.is_err() {
+            let _ = fs::remove_file(&uop_path);
+        }
+        result
+    }
+
+    pub fn prepare_skill_draft(&self, draft: &SkillDraftInput) -> AppResult<PreparedPublishPackage> {
+        let plugin_id = draft.id.trim();
+        validate_plugin_id(plugin_id)?;
+        let name = draft.name.trim();
+        if name.is_empty() {
+            return Err(AppError::Validation("技能包名称不能为空".into()));
+        }
+        let version = draft.version.trim();
+        if !is_valid_semver(version) {
+            return Err(AppError::Validation(format!(
+                "版本号 '{version}' 需符合语义化格式（如 1.0.0）"
+            )));
+        }
+        if draft.skill_markdown.trim().is_empty() {
+            return Err(AppError::Validation("SKILL.md 正文内容不能为空".into()));
+        }
+        if draft.skill_markdown.len() > MAX_SKILL_MD_BYTES {
+            return Err(AppError::Validation("SKILL.md 正文超过 512 KB 上限".into()));
+        }
+
+        let description = if draft.description.trim().is_empty() {
+            draft.skill_description.trim().to_string()
+        } else {
+            draft.description.trim().to_string()
+        };
+        let category = if draft.category.trim().is_empty() {
+            "通用效率".to_string()
+        } else {
+            draft.category.trim().to_string()
+        };
+        let skill_name = if draft.skill_name.trim().is_empty() {
+            name.to_string()
+        } else {
+            draft.skill_name.trim().to_string()
+        };
+        let skill_description = if draft.skill_description.trim().is_empty() {
+            description.clone()
+        } else {
+            draft.skill_description.trim().to_string()
+        };
+
+        let slug = {
+            let tail = plugin_id.rsplit('.').next().unwrap_or("");
+            let from_tail = slugify_skill_id(tail);
+            if !from_tail.is_empty() {
+                from_tail
+            } else {
+                let from_name = slugify_skill_id(&skill_name);
+                if !from_name.is_empty() {
+                    from_name
+                } else {
+                    format!("skill-{}", &compute_sha256_hex(draft.skill_markdown.as_bytes())[..8])
+                }
+            }
+        };
+        let skill_rel_path = format!("skills/{slug}/SKILL.md");
+        let skill_md_content =
+            ensure_skill_frontmatter(&draft.skill_markdown, &skill_name, &skill_description);
+
+        let raw_icon = draft
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sparkles");
+        let (manifest_icon, svg_bytes) = if raw_icon.len() >= 4 && raw_icon[..4].eq_ignore_ascii_case("<svg") {
+            if raw_icon.len() > MAX_ICON_BYTES {
+                return Err(AppError::Validation("自定义 SVG 图标超过 512 KB 上限".into()));
+            }
+            validate_safe_svg(raw_icon)?;
+            ("assets/icon.svg".to_string(), Some(raw_icon.as_bytes().to_vec()))
+        } else {
+            (raw_icon.to_string(), None)
+        };
+
+        let mut manifest_obj = serde_json::Map::new();
+        manifest_obj.insert("schemaVersion".into(), json!(1));
+        manifest_obj.insert("kind".into(), json!("skill"));
+        manifest_obj.insert("id".into(), json!(plugin_id));
+        manifest_obj.insert("name".into(), json!(name));
+        manifest_obj.insert("version".into(), json!(version));
+        manifest_obj.insert("minHostVersion".into(), json!("0.1.0"));
+        manifest_obj.insert("description".into(), json!(description));
+        manifest_obj.insert("icon".into(), json!(manifest_icon));
+        manifest_obj.insert("category".into(), json!(category));
+        if let Some(author) = draft
+            .author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            manifest_obj.insert("author".into(), json!({ "name": author }));
+        }
+        manifest_obj.insert("platforms".into(), json!(["windows", "macos", "android"]));
+        manifest_obj.insert(
+            "contributes".into(),
+            json!({
+                "skills": [
+                    {
+                        "id": slug,
+                        "path": skill_rel_path,
+                        "name": skill_name,
+                        "description": skill_description,
+                    }
+                ]
+            }),
+        );
+        manifest_obj.insert("permissions".into(), json!(["ai:register-skills"]));
+
+        let manifest_bytes = serde_json::to_vec_pretty(&JsonValue::Object(manifest_obj))?;
+
+        let staging_dir = self.storage.app_data_dir().join("staging").join("publish");
+        fs::create_dir_all(&staging_dir)?;
+        let uop_path = staging_dir.join(format!("skill-draft-{}.uop", Uuid::new_v4()));
+
+        let write_res = (|| -> AppResult<()> {
+            let out_file = fs::File::create(&uop_path)?;
+            let mut zip = ZipWriter::new(out_file);
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated);
+            zip.start_file("manifest.json", options)?;
+            zip.write_all(&manifest_bytes)?;
+            zip.start_file(&skill_rel_path, options)?;
+            zip.write_all(skill_md_content.as_bytes())?;
+            if let Some(ref icon_data) = svg_bytes {
+                zip.start_file("assets/icon.svg", options)?;
+                zip.write_all(icon_data)?;
+            }
+            zip.finish()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&uop_path);
+            return Err(err);
+        }
+
+        let result = self.inspect_staged_uop(&uop_path, &uop_path, "skill-draft");
         if result.is_err() {
             let _ = fs::remove_file(&uop_path);
         }
@@ -264,16 +564,7 @@ impl PluginPublisher {
             ));
         }
 
-        let parsed = Url::parse(trimmed)
-            .map_err(|e| AppError::Validation(format!("投稿网关 URL 格式无效: {e}")))?;
-        if parsed.scheme() != "https"
-            && !(parsed.scheme() == "http"
-                && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1")))
-        {
-            return Err(AppError::Validation(
-                "投稿网关仅支持 https://（或本地调试 http://localhost）".into(),
-            ));
-        }
+        let parsed = validate_gateway_url(trimmed)?;
 
         let entry = self.get_staged_entry(&meta.staging_id)?;
         let uop_bytes = fs::read(&entry.uop_path)?;
@@ -285,7 +576,7 @@ impl PluginPublisher {
         }
 
         let registry_entry = build_registry_entry_json(&entry, meta, None, None);
-        let payload = json!({
+        let mut payload = json!({
             "schemaVersion": 1,
             "pluginId": entry.plugin_id,
             "version": entry.version,
@@ -297,19 +588,21 @@ impl PluginPublisher {
             "iconBase64": entry.icon_bytes.as_ref().map(|b| BASE64_STANDARD.encode(b)),
             "metadata": registry_entry,
         });
+        if let Some(existing_token) = self.read_secret(&manage_token_key(&entry.plugin_id))? {
+            payload["manageToken"] = JsonValue::String(existing_token);
+        }
 
-        let client = build_http_client(Some(90), None)?;
-        let resp = client
-            .post(parsed)
-            .header("Accept", "application/json")
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                AppError::Network(format!(
-                    "连接投稿网关失败（请检查网络或确认网关域名已绑定部署）: {e}"
-                ))
-            })?;
+        let resp = send_with_direct_fallback(Some(90), |c| {
+            c.post(parsed.clone())
+                .header("Accept", "application/json")
+                .json(&payload)
+        })
+        .await
+        .map_err(|e| {
+            AppError::Network(format!(
+                "连接投稿网关失败（请检查网络或确认网关域名已绑定部署）: {e}"
+            ))
+        })?;
 
         let status = resp.status();
         let body_text = resp
@@ -319,21 +612,32 @@ impl PluginPublisher {
 
         let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
         if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-            let reason = parsed_body
-                .get("error")
-                .or_else(|| parsed_body.get("message"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    let snippet: String = body_text.trim().chars().take(160).collect();
-                    if snippet.is_empty() {
-                        format!("HTTP {}", status.as_u16())
-                    } else {
-                        format!("HTTP {}: {}", status.as_u16(), snippet)
-                    }
-                });
+            let reason = extract_gateway_error(&parsed_body, &body_text, status);
             return Err(AppError::Network(format!("投稿网关拒绝请求：{reason}")));
+        }
+
+        let mut manage_token_saved = false;
+        if let Some(new_token) = parsed_body
+            .get("manageToken")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match self.write_secret(&manage_token_key(&entry.plugin_id), new_token) {
+                Ok(()) => manage_token_saved = true,
+                Err(err) => warn!(%err, plugin_id = %entry.plugin_id, "Failed saving manageToken"),
+            }
+        }
+
+        if let Err(err) = self.upsert_managed_plugin_record(ManagedPluginRecord {
+            plugin_id: entry.plugin_id.clone(),
+            name: Some(meta.name.trim().to_string()),
+            version: Some(entry.version.clone()),
+            kind: Some(entry.kind.clone()),
+            published_at: Utc::now().timestamp_millis(),
+            gateway_url: Some(trimmed.to_string()),
+        }) {
+            warn!(%err, plugin_id = %entry.plugin_id, "Failed updating managed plugins KV");
         }
 
         let submission_id = parsed_body
@@ -369,7 +673,417 @@ impl PluginPublisher {
             version: entry.version,
             sha256: entry.sha256,
             message,
+            manage_token_saved,
         })
+    }
+
+    pub fn list_managed_plugins(&self) -> AppResult<Vec<ManagedPublishedPlugin>> {
+        let mut records = self.read_managed_plugin_records()?;
+        records.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+        Ok(records
+            .into_iter()
+            .map(|rec| {
+                let has_manage_token = self
+                    .read_secret(&manage_token_key(&rec.plugin_id))
+                    .ok()
+                    .flatten()
+                    .is_some();
+                ManagedPublishedPlugin {
+                    plugin_id: rec.plugin_id,
+                    name: rec.name,
+                    version: rec.version,
+                    kind: rec.kind,
+                    published_at: rec.published_at,
+                    gateway_url: rec.gateway_url,
+                    has_manage_token,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn unpublish_via_gateway(
+        &self,
+        gateway_url: &str,
+        plugin_id: &str,
+        reason: &str,
+    ) -> AppResult<UnpublishResult> {
+        let clean_id = plugin_id.trim();
+        validate_plugin_id(clean_id)?;
+        let endpoint = derive_gateway_endpoint(gateway_url, "/v1/unpublish")?;
+        let token = self
+            .read_secret(&manage_token_key(clean_id))?
+            .ok_or_else(|| {
+                AppError::Auth(format!(
+                    "未找到插件 '{clean_id}' 的管理密钥，无法通过网关发起下架"
+                ))
+            })?;
+
+        let payload = json!({
+            "pluginId": clean_id,
+            "manageToken": token,
+            "reason": reason.trim(),
+        });
+        let resp = send_with_direct_fallback(Some(30), |c| {
+            c.post(endpoint.clone())
+                .header("Accept", "application/json")
+                .json(&payload)
+        })
+        .await
+        .map_err(|e| AppError::Network(format!("请求下架接口失败: {e}")))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
+        if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let err_reason = extract_gateway_error(&parsed_body, &body_text, status);
+            return Err(AppError::Network(format!("下架请求被拒绝：{err_reason}")));
+        }
+
+        let resp_status = parsed_body
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("submitted")
+            .to_string();
+        let pr_url = parsed_body
+            .get("prUrl")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        let message = parsed_body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("已提交下架申请")
+            .to_string();
+
+        Ok(UnpublishResult {
+            ok: true,
+            plugin_id: clean_id.to_string(),
+            status: resp_status,
+            pr_url,
+            message,
+        })
+    }
+
+    pub async fn fetch_submission_statuses(
+        &self,
+        gateway_url: &str,
+    ) -> AppResult<Vec<SubmissionStatusItem>> {
+        let managed = self.list_managed_plugins()?;
+        if managed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let target_origin = normalize_gateway_origin(gateway_url)?;
+        let mut items = Vec::new();
+        for plugin in managed {
+            if !managed_record_matches_origin(plugin.gateway_url.as_deref(), &target_origin) {
+                continue;
+            }
+            if let Some(token) = self.read_secret(&manage_token_key(&plugin.plugin_id))? {
+                items.push(json!({
+                    "pluginId": plugin.plugin_id,
+                    "manageToken": token,
+                }));
+            }
+        }
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let endpoint = derive_gateway_endpoint(gateway_url, "/v1/submissions/status")?;
+        let mut all_statuses = Vec::new();
+        for chunk in items.chunks(MAX_SUBMISSION_STATUS_BATCH) {
+            let payload = json!({ "items": chunk });
+            let resp = send_with_direct_fallback(Some(25), |c| {
+                c.post(endpoint.clone())
+                    .header("Accept", "application/json")
+                    .json(&payload)
+            })
+            .await
+            .map_err(|e| AppError::Network(format!("查询投稿状态失败: {e}")))?;
+
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
+            if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false)
+            {
+                let reason = extract_gateway_error(&parsed_body, &body_text, status);
+                return Err(AppError::Network(format!("查询投稿状态被拒绝：{reason}")));
+            }
+
+            let statuses_val = parsed_body
+                .get("statuses")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let mut batch_statuses: Vec<SubmissionStatusItem> =
+                serde_json::from_value(statuses_val)
+                    .map_err(|e| AppError::Network(format!("解析投稿状态响应失败: {e}")))?;
+            all_statuses.append(&mut batch_statuses);
+        }
+        Ok(all_statuses)
+    }
+
+    pub async fn withdraw_submission(
+        &self,
+        gateway_url: &str,
+        plugin_id: &str,
+    ) -> AppResult<WithdrawSubmissionResult> {
+        let clean_id = plugin_id.trim();
+        validate_plugin_id(clean_id)?;
+        let endpoint = derive_gateway_endpoint(gateway_url, "/v1/submissions/withdraw")?;
+        let token = self
+            .read_secret(&manage_token_key(clean_id))?
+            .ok_or_else(|| {
+                AppError::Auth(format!(
+                    "未找到插件 '{clean_id}' 的管理密钥，无法撤回投稿"
+                ))
+            })?;
+
+        let payload = json!({
+            "pluginId": clean_id,
+            "manageToken": token,
+        });
+        let resp = send_with_direct_fallback(Some(30), |c| {
+            c.post(endpoint.clone())
+                .header("Accept", "application/json")
+                .json(&payload)
+        })
+        .await
+        .map_err(|e| AppError::Network(format!("请求撤回投稿接口失败: {e}")))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
+        if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let reason = extract_gateway_error(&parsed_body, &body_text, status);
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(AppError::Auth(format!("撤回投稿鉴权失败：{reason}")));
+            }
+            return Err(AppError::Network(format!("撤回投稿被拒绝：{reason}")));
+        }
+
+        let resp_status = parsed_body
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("withdrawn")
+            .to_string();
+        let released_id = parsed_body
+            .get("releasedId")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let message = parsed_body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("已撤回该插件投稿")
+            .to_string();
+
+        if released_id {
+            if let Err(err) = self.delete_secret(&manage_token_key(clean_id)) {
+                warn!(%err, plugin_id = %clean_id, "Failed deleting invalidated manageToken after withdraw");
+            }
+            if let Err(err) = self.remove_managed_plugin_record(clean_id) {
+                warn!(%err, plugin_id = %clean_id, "Failed removing managed plugin record after withdraw");
+            }
+        }
+
+        Ok(WithdrawSubmissionResult {
+            ok: true,
+            plugin_id: clean_id.to_string(),
+            status: resp_status,
+            released_id,
+            message,
+        })
+    }
+
+    pub fn admin_status(&self) -> AppResult<AdminTokenStatus> {
+        let configured = self.read_admin_token()?.is_some();
+        Ok(AdminTokenStatus { configured })
+    }
+
+    pub async fn admin_set_token(
+        &self,
+        gateway_url: &str,
+        token: &str,
+    ) -> AppResult<AdminTokenStatus> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("管理员密钥不能为空".into()));
+        }
+
+        let endpoint = derive_gateway_endpoint(gateway_url, "/v1/admin/verify")?;
+        let origin = normalize_gateway_origin(gateway_url)?;
+        let resp = send_with_direct_fallback(Some(20), |c| {
+            c.post(endpoint.clone())
+                .header("Accept", "application/json")
+                .header("Authorization", format!("Bearer {trimmed}"))
+                .json(&json!({}))
+        })
+        .await
+        .map_err(|e| AppError::Network(format!("验证管理员密钥失败: {e}")))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
+        if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let reason = extract_gateway_error(&parsed_body, &body_text, status);
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(AppError::Auth(format!(
+                    "管理员密钥无效或无权限：{reason}"
+                )));
+            }
+            return Err(AppError::Network(format!("管理员密钥校验失败：{reason}")));
+        }
+
+        self.write_admin_token(&origin, trimmed)?;
+        Ok(AdminTokenStatus { configured: true })
+    }
+
+    pub fn admin_clear_token(&self) -> AppResult<AdminTokenStatus> {
+        self.delete_admin_token()?;
+        Ok(AdminTokenStatus { configured: false })
+    }
+
+    pub async fn admin_list_queue(
+        &self,
+        gateway_url: &str,
+    ) -> AppResult<AdminModerationQueue> {
+        let endpoint = derive_gateway_endpoint(gateway_url, "/v1/admin/queue")?;
+        let token = self.read_admin_token_for_origin(gateway_url)?;
+        let resp = send_with_direct_fallback(Some(25), |c| {
+            c.get(endpoint.clone())
+                .header("Accept", "application/json")
+                .header("Authorization", format!("Bearer {token}"))
+        })
+        .await
+        .map_err(|e| AppError::Network(format!("拉取审核队列失败: {e}")))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
+        if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let reason = extract_gateway_error(&parsed_body, &body_text, status);
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(AppError::Auth(format!("管理员鉴权失败：{reason}")));
+            }
+            return Err(AppError::Network(format!("拉取审核队列失败：{reason}")));
+        }
+
+        serde_json::from_value(parsed_body)
+            .map_err(|e| AppError::Network(format!("解析审核队列响应失败: {e}")))
+    }
+
+    pub async fn admin_moderate(
+        &self,
+        gateway_url: &str,
+        plugin_id: &str,
+        action: &str,
+        reason: Option<&str>,
+        pr_number: Option<u64>,
+    ) -> AppResult<AdminModerateResult> {
+        let clean_id = plugin_id.trim();
+        validate_plugin_id(clean_id)?;
+        let clean_action = action.trim();
+        if !matches!(
+            clean_action,
+            "approve" | "request_changes" | "yank" | "restore" | "delete"
+        ) {
+            return Err(AppError::Validation(format!(
+                "不支持的审核操作 '{clean_action}'"
+            )));
+        }
+
+        let endpoint = derive_gateway_endpoint(gateway_url, "/v1/admin/moderate")?;
+        let token = self.read_admin_token_for_origin(gateway_url)?;
+        let payload = json!({
+            "pluginId": clean_id,
+            "action": clean_action,
+            "reason": reason.map(str::trim).filter(|s| !s.is_empty()),
+            "prNumber": pr_number,
+        });
+        let resp = send_with_direct_fallback(Some(30), |c| {
+            c.post(endpoint.clone())
+                .header("Accept", "application/json")
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&payload)
+        })
+        .await
+        .map_err(|e| AppError::Network(format!("执行审核操作失败: {e}")))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let parsed_body: JsonValue = serde_json::from_str(&body_text).unwrap_or(JsonValue::Null);
+        if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let err_reason = extract_gateway_error(&parsed_body, &body_text, status);
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(AppError::Auth(format!("管理员鉴权失败：{err_reason}")));
+            }
+            return Err(AppError::Network(format!("审核操作被拒绝：{err_reason}")));
+        }
+
+        let resp_status = parsed_body
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or(clean_action)
+            .to_string();
+        let message = parsed_body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("审核操作已执行")
+            .to_string();
+
+        Ok(AdminModerateResult {
+            ok: true,
+            plugin_id: clean_id.to_string(),
+            action: clean_action.to_string(),
+            status: resp_status,
+            message,
+        })
+    }
+
+    pub async fn market_api_request(
+        &self,
+        gateway_base_url: &str,
+        path: &str,
+        method: &str,
+        payload: Option<JsonValue>,
+    ) -> AppResult<JsonValue> {
+        let target = build_market_api_url(gateway_base_url, path)?;
+        let method_upper = method.trim().to_ascii_uppercase();
+        let req_method = match method_upper.as_str() {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            other => {
+                return Err(AppError::Validation(format!(
+                    "不支持的 HTTP 方法 '{other}'，仅允许 GET 或 POST"
+                )));
+            }
+        };
+
+        let body_payload = payload.unwrap_or_else(|| json!({}));
+        let resp = send_with_direct_fallback(Some(20), |c| {
+            let mut req = c
+                .request(req_method.clone(), target.clone())
+                .header("Accept", "application/json");
+            if req_method == reqwest::Method::POST {
+                req = req.json(&body_payload);
+            }
+            req
+        })
+        .await
+        .map_err(|e| AppError::Network(format!("请求市场网关 API 失败: {e}")))?;
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let parsed_body: JsonValue = if body_text.trim().is_empty() && status.is_success() {
+            json!({ "ok": true })
+        } else {
+            serde_json::from_str(&body_text).unwrap_or(JsonValue::Null)
+        };
+
+        if !status.is_success() || parsed_body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let reason = extract_gateway_error(&parsed_body, &body_text, status);
+            return Err(AppError::Network(format!("市场网关返回错误：{reason}")));
+        }
+
+        Ok(parsed_body)
     }
 
     pub async fn publish_via_github(
@@ -633,6 +1347,7 @@ impl PluginPublisher {
             version: entry.version,
             sha256: entry.sha256,
             message: "已自动提交 Pull Request 到官方插件市场仓库，审核合并后即对全部用户生效".into(),
+            manage_token_saved: false,
         })
     }
 
@@ -666,43 +1381,66 @@ impl PluginPublisher {
         let mut files_to_pack: HashMap<String, PathBuf> = HashMap::new();
         files_to_pack.insert("manifest.json".to_string(), manifest_path);
 
-        for subdir in ["ui", "skills", "assets"] {
-            let sub = dir_path.join(subdir);
-            if sub.is_dir() {
-                collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
+        if manifest.is_skill_only() {
+            if dir_path.join("ui").exists() {
+                return Err(AppError::Plugin(
+                    "纯技能包 (kind: \"skill\") 不允许包含 ui/ 目录".into(),
+                ));
             }
-        }
+            for subdir in ["skills", "assets"] {
+                let sub = dir_path.join(subdir);
+                if sub.is_dir() {
+                    collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
+                }
+            }
+        } else {
+            for subdir in ["ui", "skills", "assets"] {
+                let sub = dir_path.join(subdir);
+                if sub.is_dir() {
+                    collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
+                }
+            }
 
-        // Ensure entry.module exists and is packed
-        let entry_rel = sanitize_relative_path(&manifest.entry.module)?;
-        let entry_abs = dir_path.join(&entry_rel);
-        if !entry_abs.is_file() {
-            return Err(AppError::Plugin(format!(
-                "未找到已构建的入口文件 '{}'，请先在插件目录运行 npm run build（或让 AI 构建产物）",
-                manifest.entry.module
-            )));
-        }
-        let canonical_entry = fs::canonicalize(&entry_abs)?;
-        if !canonical_entry.starts_with(&canonical_dir) {
-            return Err(AppError::PathTraversal(
-                "entry.module 路径越界，禁止指向插件目录之外".into(),
-            ));
-        }
-        files_to_pack.insert(path_to_slash(&entry_rel), canonical_entry);
+            let entry_module = manifest
+                .entry
+                .as_ref()
+                .and_then(|e| e.module.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::Plugin("manifest.json 缺少必填的 entry.module 字段".into())
+                })?;
+            // Ensure entry.module exists and is packed
+            let entry_rel = sanitize_relative_path(entry_module)?;
+            let entry_abs = dir_path.join(&entry_rel);
+            if !entry_abs.is_file() {
+                return Err(AppError::Plugin(format!(
+                    "未找到已构建的入口文件 '{}'，请先在插件目录运行 npm run build（或让 AI 构建产物）",
+                    entry_module
+                )));
+            }
+            let canonical_entry = fs::canonicalize(&entry_abs)?;
+            if !canonical_entry.starts_with(&canonical_dir) {
+                return Err(AppError::PathTraversal(
+                    "entry.module 路径越界，禁止指向插件目录之外".into(),
+                ));
+            }
+            files_to_pack.insert(path_to_slash(&entry_rel), canonical_entry);
 
-        // Optional entry.style
-        if let Some(ref style) = manifest.entry.style {
-            if !style.trim().is_empty() {
-                let style_rel = sanitize_relative_path(style)?;
-                let style_abs = dir_path.join(&style_rel);
-                if style_abs.is_file() {
-                    let canonical_style = fs::canonicalize(&style_abs)?;
-                    if !canonical_style.starts_with(&canonical_dir) {
-                        return Err(AppError::PathTraversal(
-                            "entry.style 路径越界，禁止指向插件目录之外".into(),
-                        ));
+            // Optional entry.style
+            if let Some(style) = manifest.entry.as_ref().and_then(|e| e.style.as_deref()) {
+                if !style.trim().is_empty() {
+                    let style_rel = sanitize_relative_path(style)?;
+                    let style_abs = dir_path.join(&style_rel);
+                    if style_abs.is_file() {
+                        let canonical_style = fs::canonicalize(&style_abs)?;
+                        if !canonical_style.starts_with(&canonical_dir) {
+                            return Err(AppError::PathTraversal(
+                                "entry.style 路径越界，禁止指向插件目录之外".into(),
+                            ));
+                        }
+                        files_to_pack.insert(path_to_slash(&style_rel), canonical_style);
                     }
-                    files_to_pack.insert(path_to_slash(&style_rel), canonical_style);
                 }
             }
         }
@@ -800,61 +1538,205 @@ impl PluginPublisher {
             });
         }
 
-        // Check 2: Entry file & size limit
-        let entry_norm = manifest
-            .entry
-            .module
-            .trim()
-            .trim_start_matches("./")
-            .trim_start_matches('/')
-            .replace('\\', "/");
-        let entry_exists = file_names.contains(&entry_norm);
-        let style_norm = manifest
-            .entry
-            .style
-            .as_deref()
-            .map(|s| s.trim().trim_start_matches("./").trim_start_matches('/').replace('\\', "/"))
-            .filter(|s| !s.is_empty());
-        let style_ok = style_norm.as_deref().map(|s| file_names.contains(s)).unwrap_or(true);
+        let is_skill = manifest.is_skill_only();
+        let kind = if is_skill {
+            "skill".to_string()
+        } else {
+            "plugin".to_string()
+        };
         let size_ok = bytes.len() <= MAX_PUBLISH_UOP_BYTES;
 
-        if entry_exists && style_ok && size_ok {
-            let style_hint = style_norm
-                .as_deref()
-                .map(|s| format!(" + {s}"))
-                .unwrap_or_default();
-            checks.push(PublishPreflightCheck {
-                id: "bundle".into(),
-                label: "入口文件与包体体积合规".into(),
-                status: "pass".into(),
-                detail: format!(
-                    "{}{} · {}",
-                    entry_norm,
-                    style_hint,
-                    format_bytes(size_bytes)
-                ),
-            });
+        // Check 2: Entry file / skill layout & size limit
+        if is_skill {
+            if size_ok {
+                checks.push(PublishPreflightCheck {
+                    id: "bundle".into(),
+                    label: "技能包体体积合规".into(),
+                    status: "pass".into(),
+                    detail: format!("纯技能包 · {}", format_bytes(size_bytes)),
+                });
+            } else {
+                checks.push(PublishPreflightCheck {
+                    id: "bundle".into(),
+                    label: "技能包体积超限".into(),
+                    status: "fail".into(),
+                    detail: format!(
+                        "包体 {} 超出 {} MB 上限",
+                        format_bytes(size_bytes),
+                        MAX_PUBLISH_UOP_BYTES / (1024 * 1024)
+                    ),
+                });
+            }
+
+            let mut forbidden_files: Vec<String> = file_names
+                .iter()
+                .filter(|f| is_executable_script_or_wasm(f))
+                .cloned()
+                .collect();
+            forbidden_files.sort();
+            let mut skill_files: Vec<String> = file_names
+                .iter()
+                .filter(|f| is_skill_markdown_path(f))
+                .cloned()
+                .collect();
+            skill_files.sort();
+
+            if !forbidden_files.is_empty() {
+                checks.push(PublishPreflightCheck {
+                    id: "skill_check".into(),
+                    label: "纯技能包包含禁止的可执行文件".into(),
+                    status: "fail".into(),
+                    detail: format!("检测到脚本或 WASM：{}", forbidden_files.join(", ")),
+                });
+            } else if skill_files.is_empty() {
+                checks.push(PublishPreflightCheck {
+                    id: "skill_check".into(),
+                    label: "缺少 SKILL.md 技能文件".into(),
+                    status: "fail".into(),
+                    detail: "纯技能包至少需要包含一个 skills/<id>/SKILL.md".into(),
+                });
+            } else {
+                let mut invalid_fm = Vec::new();
+                for sf in &skill_files {
+                    match read_zip_text(&mut archive, sf) {
+                        Some(text) => {
+                            let (fm_name, fm_desc) = parse_skill_frontmatter(&text);
+                            let ok_name = fm_name.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+                            let ok_desc = fm_desc.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+                            if !ok_name || !ok_desc {
+                                invalid_fm.push(sf.clone());
+                            }
+                        }
+                        None => invalid_fm.push(sf.clone()),
+                    }
+                }
+                if !invalid_fm.is_empty() {
+                    checks.push(PublishPreflightCheck {
+                        id: "skill_check".into(),
+                        label: "SKILL.md Frontmatter 不完整".into(),
+                        status: "fail".into(),
+                        detail: format!(
+                            "以下文件缺少 name 或 description：{}",
+                            invalid_fm.join(", ")
+                        ),
+                    });
+                } else {
+                    checks.push(PublishPreflightCheck {
+                        id: "skill_check".into(),
+                        label: "纯技能包结构与 Frontmatter 合规".into(),
+                        status: "pass".into(),
+                        detail: format!("{} 个技能 · 零可执行脚本", skill_files.len()),
+                    });
+                }
+            }
         } else {
-            let mut reasons = Vec::new();
-            if !entry_exists {
-                reasons.push(format!("缺少入口 {entry_norm}"));
+            let entry_norm = manifest
+                .entry
+                .as_ref()
+                .and_then(|e| e.module.as_deref())
+                .map(|s| s.trim().trim_start_matches("./").trim_start_matches('/').replace('\\', "/"))
+                .unwrap_or_default();
+            let entry_exists = !entry_norm.is_empty() && file_names.contains(&entry_norm);
+            let style_norm = manifest
+                .entry
+                .as_ref()
+                .and_then(|e| e.style.as_deref())
+                .map(|s| s.trim().trim_start_matches("./").trim_start_matches('/').replace('\\', "/"))
+                .filter(|s| !s.is_empty());
+            let style_ok = style_norm.as_deref().map(|s| file_names.contains(s)).unwrap_or(true);
+
+            if entry_exists && style_ok && size_ok {
+                let style_hint = style_norm
+                    .as_deref()
+                    .map(|s| format!(" + {s}"))
+                    .unwrap_or_default();
+                checks.push(PublishPreflightCheck {
+                    id: "bundle".into(),
+                    label: "入口文件与包体体积合规".into(),
+                    status: "pass".into(),
+                    detail: format!(
+                        "{}{} · {}",
+                        entry_norm,
+                        style_hint,
+                        format_bytes(size_bytes)
+                    ),
+                });
+            } else {
+                let mut reasons = Vec::new();
+                if entry_norm.is_empty() {
+                    reasons.push("manifest 缺少 entry.module".into());
+                } else if !entry_exists {
+                    reasons.push(format!("缺少入口 {entry_norm}"));
+                }
+                if !style_ok {
+                    reasons.push("缺少声明的样式文件".into());
+                }
+                if !size_ok {
+                    reasons.push(format!(
+                        "包体 {} 超出 {} MB 上限",
+                        format_bytes(size_bytes),
+                        MAX_PUBLISH_UOP_BYTES / (1024 * 1024)
+                    ));
+                }
+                checks.push(PublishPreflightCheck {
+                    id: "bundle".into(),
+                    label: "入口或体积校验未通过".into(),
+                    status: "fail".into(),
+                    detail: reasons.join("；"),
+                });
             }
-            if !style_ok {
-                reasons.push("缺少声明的样式文件".into());
+
+            if entry_exists {
+                let entry_js = read_zip_text(&mut archive, &entry_norm).unwrap_or_default();
+                if entry_js.trim().is_empty() {
+                    checks.push(PublishPreflightCheck {
+                        id: "runtime_sanity".into(),
+                        label: "入口脚本内容为空".into(),
+                        status: "fail".into(),
+                        detail: format!("'{entry_norm}' 为空文件，无法加载插件"),
+                    });
+                } else if let Some(builtin) = find_node_builtin_import(&entry_js) {
+                    checks.push(PublishPreflightCheck {
+                        id: "runtime_sanity".into(),
+                        label: "检测到禁止的 Node 内置模块引用".into(),
+                        status: "fail".into(),
+                        detail: format!(
+                            "'{entry_norm}' 引用了 '{builtin}'，跨端插件仅支持 Web API / WASM 或 HostContext"
+                        ),
+                    });
+                } else {
+                    let mut warns = Vec::new();
+                    let bundled_react = entry_js
+                        .contains("__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED")
+                        || (entry_js.contains("createContext")
+                            && entry_js.contains("useState")
+                            && !entry_js.contains("__UOFFICE_SHARED__"));
+                    if bundled_react {
+                        warns.push(
+                            "疑似打包了独立 React 副本（可能导致 hooks 异常），建议复用 globalThis.__UOFFICE_SHARED__"
+                                .to_string(),
+                        );
+                    }
+                    if !entry_js.contains("activate") {
+                        warns.push("未检测到 activate 导出，运行时可能无法激活插件".to_string());
+                    }
+                    if warns.is_empty() {
+                        checks.push(PublishPreflightCheck {
+                            id: "runtime_sanity".into(),
+                            label: "入口脚本运行时静态检查通过".into(),
+                            status: "pass".into(),
+                            detail: format!("{entry_norm} · 无 Node 原生依赖"),
+                        });
+                    } else {
+                        checks.push(PublishPreflightCheck {
+                            id: "runtime_sanity".into(),
+                            label: "入口脚本存在兼容性提醒".into(),
+                            status: "warn".into(),
+                            detail: warns.join("；"),
+                        });
+                    }
+                }
             }
-            if !size_ok {
-                reasons.push(format!(
-                    "包体 {} 超出 {} MB 上限",
-                    format_bytes(size_bytes),
-                    MAX_PUBLISH_UOP_BYTES / (1024 * 1024)
-                ));
-            }
-            checks.push(PublishPreflightCheck {
-                id: "bundle".into(),
-                label: "入口或体积校验未通过".into(),
-                status: "fail".into(),
-                detail: reasons.join("；"),
-            });
         }
 
         // Check 3: Icon resolution & preview extraction
@@ -993,7 +1875,13 @@ impl PluginPublisher {
             .category
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "效率工具".into());
+            .unwrap_or_else(|| {
+                if is_skill {
+                    "通用效率".into()
+                } else {
+                    "效率工具".into()
+                }
+            });
 
         let ready = checks.iter().all(|c| c.status != "fail");
         let file_name = format!("{}-{}.uop", manifest.id, manifest.version);
@@ -1009,6 +1897,7 @@ impl PluginPublisher {
                 StagedPublishEntry {
                     uop_path: uop_path.to_path_buf(),
                     file_name: file_name.clone(),
+                    kind: kind.clone(),
                     plugin_id: manifest.id.clone(),
                     version: manifest.version.clone(),
                     sha256: sha256.clone(),
@@ -1034,6 +1923,7 @@ impl PluginPublisher {
             source_kind: source_kind.to_string(),
             source_path: source_path.to_string_lossy().into_owned(),
             file_name,
+            kind,
             manifest: manifest_json,
             plugin_id: manifest.id,
             name: manifest.name,
@@ -1057,31 +1947,31 @@ impl PluginPublisher {
         })
     }
 
-    fn write_github_token(&self, token: &str) -> AppResult<()> {
+    fn write_secret(&self, key: &str, value: &str) -> AppResult<()> {
         #[cfg(not(target_os = "android"))]
         if self.use_os_keyring {
-            match keyring::Entry::new(KEYRING_SERVICE, KEYRING_GITHUB_ACCOUNT) {
-                Ok(entry) => match entry.set_password(token) {
+            match keyring::Entry::new(KEYRING_SERVICE, key) {
+                Ok(entry) => match entry.set_password(value) {
                     Ok(()) => {
-                        let _ = self.secret_vault.delete(VAULT_GITHUB_KEY);
+                        let _ = self.secret_vault.delete(key);
                         return Ok(());
                     }
                     Err(err) => {
-                        warn!(%err, "OS keyring set failed for GitHub token; falling back to SecretVault");
+                        warn!(%err, %key, "OS keyring set failed; falling back to SecretVault");
                     }
                 },
                 Err(err) => {
-                    warn!(%err, "OS keyring init failed for GitHub token; falling back to SecretVault");
+                    warn!(%err, %key, "OS keyring init failed; falling back to SecretVault");
                 }
             }
         }
-        self.secret_vault.set(VAULT_GITHUB_KEY, token)
+        self.secret_vault.set(key, value)
     }
 
-    fn read_github_token(&self) -> AppResult<Option<String>> {
+    fn read_secret(&self, key: &str) -> AppResult<Option<String>> {
         #[cfg(not(target_os = "android"))]
         if self.use_os_keyring {
-            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_GITHUB_ACCOUNT) {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
                 if let Ok(secret) = entry.get_password() {
                     if !secret.trim().is_empty() {
                         return Ok(Some(secret));
@@ -1089,19 +1979,410 @@ impl PluginPublisher {
                 }
             }
         }
-        let val = self.secret_vault.get(VAULT_GITHUB_KEY)?;
+        let val = self.secret_vault.get(key)?;
         Ok(val.filter(|s| !s.trim().is_empty()))
     }
 
-    fn delete_github_token(&self) -> AppResult<()> {
+    fn delete_secret(&self, key: &str) -> AppResult<()> {
         #[cfg(not(target_os = "android"))]
         if self.use_os_keyring {
-            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_GITHUB_ACCOUNT) {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
                 let _ = entry.delete_credential();
             }
         }
-        self.secret_vault.delete(VAULT_GITHUB_KEY)
+        self.secret_vault.delete(key)
     }
+
+    fn write_github_token(&self, token: &str) -> AppResult<()> {
+        debug_assert_eq!(KEYRING_GITHUB_ACCOUNT, VAULT_GITHUB_KEY);
+        self.write_secret(VAULT_GITHUB_KEY, token)
+    }
+
+    fn read_github_token(&self) -> AppResult<Option<String>> {
+        self.read_secret(VAULT_GITHUB_KEY)
+    }
+
+    fn delete_github_token(&self) -> AppResult<()> {
+        self.delete_secret(VAULT_GITHUB_KEY)
+    }
+
+    fn write_admin_token(&self, origin: &str, token: &str) -> AppResult<()> {
+        debug_assert_eq!(KEYRING_ADMIN_TOKEN_ACCOUNT, VAULT_ADMIN_TOKEN_KEY);
+        let payload = serde_json::to_string(&StoredAdminToken {
+            origin: normalize_gateway_origin(origin)?,
+            token: token.trim().to_string(),
+        })?;
+        self.write_secret(VAULT_ADMIN_TOKEN_KEY, &payload)
+    }
+
+    fn read_admin_token(&self) -> AppResult<Option<StoredAdminToken>> {
+        let Some(raw) = self.read_secret(VAULT_ADMIN_TOKEN_KEY)? else {
+            return Ok(None);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed.starts_with('{') {
+            let Ok(parsed) = serde_json::from_str::<StoredAdminToken>(trimmed) else {
+                return Ok(None);
+            };
+            let clean_token = parsed.token.trim();
+            if clean_token.is_empty() {
+                return Ok(None);
+            }
+            let Ok(origin) = normalize_gateway_origin(&parsed.origin) else {
+                return Ok(None);
+            };
+            return Ok(Some(StoredAdminToken {
+                origin,
+                token: clean_token.to_string(),
+            }));
+        }
+        // Legacy plaintext token: restrict to the default official marketplace gateway origin.
+        Ok(Some(StoredAdminToken {
+            origin: DEFAULT_MARKETPLACE_GATEWAY_ORIGIN.to_string(),
+            token: trimmed.to_string(),
+        }))
+    }
+
+    fn read_admin_token_for_origin(&self, gateway_url: &str) -> AppResult<String> {
+        let target_origin = normalize_gateway_origin(gateway_url)?;
+        let stored = self
+            .read_admin_token()?
+            .ok_or_else(|| AppError::Auth("请先配置并验证管理员密钥".into()))?;
+        if stored.origin != target_origin {
+            return Err(AppError::Auth(
+                "当前管理员密钥绑定于其他市场网关，请先重新验证".into(),
+            ));
+        }
+        Ok(stored.token)
+    }
+
+    fn delete_admin_token(&self) -> AppResult<()> {
+        self.delete_secret(VAULT_ADMIN_TOKEN_KEY)
+    }
+
+    fn read_managed_plugin_records(&self) -> AppResult<Vec<ManagedPluginRecord>> {
+        let Some(val) = self.storage.kv_get(HOST_PLUGIN_ID, MANAGED_PLUGINS_KV_KEY)? else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    fn upsert_managed_plugin_record(&self, record: ManagedPluginRecord) -> AppResult<()> {
+        let mut records = self.read_managed_plugin_records()?;
+        records.retain(|r| r.plugin_id != record.plugin_id);
+        records.push(record);
+        let value = serde_json::to_value(&records)?;
+        self.storage
+            .kv_set(HOST_PLUGIN_ID, MANAGED_PLUGINS_KV_KEY, &value)
+    }
+
+    fn remove_managed_plugin_record(&self, plugin_id: &str) -> AppResult<()> {
+        let mut records = self.read_managed_plugin_records()?;
+        let before = records.len();
+        records.retain(|r| r.plugin_id != plugin_id);
+        if records.len() == before {
+            return Ok(());
+        }
+        let value = serde_json::to_value(&records)?;
+        self.storage
+            .kv_set(HOST_PLUGIN_ID, MANAGED_PLUGINS_KV_KEY, &value)
+    }
+}
+
+fn manage_token_key(plugin_id: &str) -> String {
+    format!("{KEYRING_MANAGE_TOKEN_PREFIX}{plugin_id}")
+}
+
+fn normalize_gateway_origin(gateway_url: &str) -> AppResult<String> {
+    let parsed = Url::parse(gateway_url.trim())
+        .map_err(|e| AppError::Validation(format!("投稿网关 URL 格式无效: {e}")))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(AppError::Validation(
+            "投稿网关 URL 协议仅支持 http:// 或 https://".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::Validation("投稿网关 URL 缺少主机名".into()))?
+        .to_ascii_lowercase();
+    let origin = match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+    Ok(origin)
+}
+
+fn managed_record_matches_origin(record_gateway_url: Option<&str>, target_origin: &str) -> bool {
+    match record_gateway_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rec_url) => normalize_gateway_origin(rec_url)
+            .map(|rec_origin| rec_origin == target_origin)
+            .unwrap_or(false),
+        None => target_origin == DEFAULT_MARKETPLACE_GATEWAY_ORIGIN,
+    }
+}
+
+fn validate_gateway_url(raw: &str) -> AppResult<Url> {
+    let parsed = Url::parse(raw.trim())
+        .map_err(|e| AppError::Validation(format!("投稿网关 URL 格式无效: {e}")))?;
+    if parsed.scheme() != "https"
+        && !(parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1")))
+    {
+        return Err(AppError::Validation(
+            "投稿网关仅支持 https://（或本地调试 http://localhost）".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn derive_gateway_endpoint(gateway_url: &str, endpoint_path: &str) -> AppResult<Url> {
+    let mut parsed = validate_gateway_url(gateway_url)?;
+    let orig_path = parsed.path().trim_end_matches('/');
+    let new_path = if let Some(prefix) = orig_path.strip_suffix("/v1/submit") {
+        format!("{prefix}{endpoint_path}")
+    } else if let Some((prefix, _)) = orig_path.split_once("/v1/") {
+        format!("{prefix}{endpoint_path}")
+    } else {
+        format!("{orig_path}{endpoint_path}")
+    };
+    parsed.set_path(&new_path);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed)
+}
+
+fn build_market_api_url(gateway_base_url: &str, path: &str) -> AppResult<Url> {
+    let base = validate_gateway_url(gateway_base_url)?;
+    let trimmed_path = path.trim();
+    if !trimmed_path.starts_with("/v1/") {
+        return Err(AppError::Validation("市场 API 路径必须以 /v1/ 开头".into()));
+    }
+    if trimmed_path.contains("..")
+        || trimmed_path.contains('\\')
+        || trimmed_path.contains('\0')
+        || trimmed_path.contains("://")
+    {
+        return Err(AppError::PathTraversal(
+            "市场 API 路径包含非法字符或越界片段".into(),
+        ));
+    }
+
+    let orig_path = base.path().trim_end_matches('/');
+    let prefix = orig_path.strip_suffix("/v1/submit").unwrap_or(orig_path);
+    let (path_only, query_opt) = match trimmed_path.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (trimmed_path, None),
+    };
+    let mut target = base.clone();
+    target.set_path(&format!("{prefix}{path_only}"));
+    target.set_query(query_opt);
+    target.set_fragment(None);
+
+    if target.scheme() != base.scheme() || target.host_str() != base.host_str() {
+        return Err(AppError::PathTraversal("市场 API 请求目标主机越界".into()));
+    }
+    Ok(target)
+}
+
+fn extract_gateway_error(
+    parsed_body: &JsonValue,
+    body_text: &str,
+    status: reqwest::StatusCode,
+) -> String {
+    parsed_body
+        .get("error")
+        .or_else(|| parsed_body.get("message"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let snippet: String = body_text.trim().chars().take(160).collect();
+            if snippet.is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                format!("HTTP {}: {}", status.as_u16(), snippet)
+            }
+        })
+}
+
+fn validate_safe_svg(svg: &str) -> AppResult<()> {
+    let lower = svg.to_ascii_lowercase();
+    if lower.contains("<script") {
+        return Err(AppError::Validation(
+            "SVG 图标不允许包含 <script> 标签".into(),
+        ));
+    }
+    if lower.contains("javascript:") {
+        return Err(AppError::Validation(
+            "SVG 图标不允许包含 javascript: 协议".into(),
+        ));
+    }
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        let prev_is_boundary = i == 0
+            || matches!(bytes[i - 1], b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'/');
+        if prev_is_boundary && bytes[i] == b'o' && bytes[i + 1] == b'n' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > i + 2 {
+                let mut k = j;
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'=' {
+                    return Err(AppError::Validation(
+                        "SVG 图标不允许包含内联事件处理器 (on*=)".into(),
+                    ));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn strip_js_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            out.push(' ');
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_node_builtin_import(js: &str) -> Option<String> {
+    const NODE_BUILTINS: &[&str] = &[
+        "fs",
+        "fs/promises",
+        "path",
+        "path/posix",
+        "path/win32",
+        "os",
+        "child_process",
+        "cluster",
+        "crypto",
+        "dgram",
+        "dns",
+        "dns/promises",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "perf_hooks",
+        "process",
+        "readline",
+        "readline/promises",
+        "repl",
+        "stream",
+        "stream/promises",
+        "tls",
+        "tty",
+        "v8",
+        "vm",
+        "worker_threads",
+        "zlib",
+        "electron",
+    ];
+
+    let stripped = strip_js_comments(js);
+    let is_forbidden = |spec: &str| -> bool {
+        if spec.starts_with("node:") {
+            return true;
+        }
+        NODE_BUILTINS.contains(&spec)
+    };
+
+    let bytes = stripped.as_bytes();
+    let extract_quoted = |start: usize| -> Option<String> {
+        let mut i = start;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
+            return None;
+        }
+        let quote = bytes[i];
+        i += 1;
+        let begin = i;
+        while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == quote {
+            stripped.get(begin..i).map(ToString::to_string)
+        } else {
+            None
+        }
+    };
+
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'$');
+        if prev_ok {
+            if stripped[i..].starts_with("from")
+                && bytes.get(i + 4).map(|b| b.is_ascii_whitespace() || *b == b'"' || *b == b'\'').unwrap_or(false)
+            {
+                if let Some(spec) = extract_quoted(i + 4) {
+                    if is_forbidden(&spec) {
+                        return Some(spec);
+                    }
+                }
+            } else if stripped[i..].starts_with("require") {
+                let mut k = i + 7;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'(' {
+                    if let Some(spec) = extract_quoted(k + 1) {
+                        if is_forbidden(&spec) {
+                            return Some(spec);
+                        }
+                    }
+                }
+            } else if stripped[i..].starts_with("import") {
+                let mut k = i + 6;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'(' {
+                    if let Some(spec) = extract_quoted(k + 1) {
+                        if is_forbidden(&spec) {
+                            return Some(spec);
+                        }
+                    }
+                }
+            }
+        }
+        let ch = stripped[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    None
 }
 
 fn build_registry_entry_json(
@@ -1141,6 +2422,7 @@ fn build_registry_entry_json(
 
     let mut obj = serde_json::Map::new();
     obj.insert("id".into(), JsonValue::String(entry.plugin_id.clone()));
+    obj.insert("kind".into(), JsonValue::String(entry.kind.clone()));
     obj.insert("name".into(), JsonValue::String(meta.name.trim().to_string()));
     if let Some(ref en) = meta.name_en {
         if !en.trim().is_empty() {
@@ -1596,5 +2878,566 @@ mod tests {
             parse_github_repo("https://github.com/linyanyuan/universal-office-registry.git").unwrap(),
             ("linyanyuan".into(), "universal-office-registry".into())
         );
+    }
+
+    #[test]
+    fn prepare_skill_draft_builds_valid_package_and_validates_svg() {
+        let tmp = std::env::temp_dir().join(format!("uo-skill-draft-test-{}", Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        let draft = SkillDraftInput {
+            id: "com.demo.skill.meeting-notes".into(),
+            name: "会议复盘助手".into(),
+            version: "1.0.0".into(),
+            description: "提取会议纪要中的决议与待办".into(),
+            category: "会议复盘".into(),
+            author_name: Some("Alice".into()),
+            skill_name: "会议复盘".into(),
+            skill_description: "自动提炼纪要行动项".into(),
+            skill_markdown: "# 执行步骤\n1. 提取决议\n2. 列出行动项".into(),
+            icon: Some(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>"#.into()),
+        };
+        let prepared = publisher.prepare_skill_draft(&draft).unwrap();
+        assert!(prepared.ready, "checks: {:?}", prepared.checks);
+        assert_eq!(prepared.kind, "skill");
+        assert_eq!(prepared.plugin_id, "com.demo.skill.meeting-notes");
+        assert!(prepared.checks.iter().any(|c| c.id == "skill_check" && c.status == "pass"));
+        assert!(prepared
+            .icon_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/svg+xml;base64,"));
+
+        // Reject unsafe SVG with <script> or on*=
+        let mut bad_script = draft.clone();
+        bad_script.icon = Some("<svg><script>alert(1)</script></svg>".into());
+        assert!(publisher.prepare_skill_draft(&bad_script).is_err());
+
+        let mut bad_handler = draft;
+        bad_handler.icon = Some(r#"<svg onload="alert(1)"></svg>"#.into());
+        assert!(publisher.prepare_skill_draft(&bad_handler).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn runtime_sanity_preflight_checks_node_builtins_and_react_warnings() {
+        let tmp = std::env::temp_dir().join(format!("uo-runtime-sanity-{}", Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        let build_plugin = |label: &str, js: &str| {
+            let dir = tmp.join(label);
+            fs::create_dir_all(dir.join("ui")).unwrap();
+            fs::write(
+                dir.join("manifest.json"),
+                r#"{
+                  "schemaVersion": 1,
+                  "id": "com.demo.sanity",
+                  "name": "Sanity",
+                  "version": "1.0.0",
+                  "description": "test",
+                  "platforms": ["windows"],
+                  "entry": { "module": "ui/index.js" },
+                  "permissions": []
+                }"#,
+            )
+            .unwrap();
+            fs::write(dir.join("ui/index.js"), js).unwrap();
+            publisher.prepare_package(&dir, true).unwrap()
+        };
+
+        let empty = build_plugin("empty", "   ");
+        assert!(!empty.ready);
+        assert!(empty
+            .checks
+            .iter()
+            .any(|c| c.id == "runtime_sanity" && c.status == "fail"));
+
+        let node_fs = build_plugin("node-fs", "import fs from \"node:fs\"; export function activate() {}");
+        assert!(!node_fs.ready);
+        assert!(node_fs
+            .checks
+            .iter()
+            .any(|c| c.id == "runtime_sanity" && c.status == "fail" && c.detail.contains("node:fs")));
+
+        let react_bundle = build_plugin(
+            "react-bundle",
+            "const x = __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED; export function activate() { return x; }",
+        );
+        assert!(react_bundle.ready);
+        assert!(react_bundle
+            .checks
+            .iter()
+            .any(|c| c.id == "runtime_sanity" && c.status == "warn"));
+
+        let clean = build_plugin("clean", "export default { activate() {} };");
+        assert!(clean.ready);
+        assert!(clean
+            .checks
+            .iter()
+            .any(|c| c.id == "runtime_sanity" && c.status == "pass"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gateway_endpoint_and_market_api_url_validation() {
+        assert_eq!(
+            derive_gateway_endpoint("https://market.moyanlin.cn", "/v1/unpublish")
+                .unwrap()
+                .as_str(),
+            "https://market.moyanlin.cn/v1/unpublish"
+        );
+        assert_eq!(
+            derive_gateway_endpoint("https://market.moyanlin.cn/v1/submit", "/v1/unpublish")
+                .unwrap()
+                .as_str(),
+            "https://market.moyanlin.cn/v1/unpublish"
+        );
+        assert_eq!(
+            build_market_api_url("https://market.moyanlin.cn/v1/submit", "/v1/stats?pluginId=a")
+                .unwrap()
+                .as_str(),
+            "https://market.moyanlin.cn/v1/stats?pluginId=a"
+        );
+        assert!(build_market_api_url("http://evil.example.com", "/v1/stats").is_err());
+        assert!(build_market_api_url("https://market.moyanlin.cn", "/api/other").is_err());
+        assert!(build_market_api_url("https://market.moyanlin.cn", "/v1/../secret").is_err());
+    }
+
+    fn spawn_mock_http_server(
+        routes: Vec<(String, String, u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String, String, String)>>) {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let expected_count = routes.len();
+
+        let handle = std::thread::spawn(move || {
+            let mut recorded = Vec::new();
+            for _ in 0..expected_count {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+
+                let hend = header_end.unwrap_or(buf.len());
+                let header_text = String::from_utf8_lossy(&buf[..hend]).to_string();
+                let body_text = String::from_utf8_lossy(&buf[hend..]).to_string();
+                let first_line = header_text.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let auth = header_text
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("authorization") {
+                            Some(v.trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+
+                recorded.push((method.clone(), path.clone(), auth, body_text));
+
+                let (status, resp_body) = routes
+                    .iter()
+                    .find(|(m, p, _, _)| m == &method && p == &path)
+                    .map(|(_, _, s, b)| (*s, b.clone()))
+                    .unwrap_or((404, r#"{"ok":false,"error":"not found"}"#.to_string()));
+
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+            recorded
+        });
+
+        (base_url, handle)
+    }
+
+    #[tokio::test]
+    async fn submission_status_withdraw_and_admin_moderation_flow() {
+        let tmp = std::env::temp_dir().join(format!("uo-admin-flow-{}", Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        // No managed plugins -> empty list without hitting network.
+        assert!(publisher
+            .fetch_submission_statuses("http://127.0.0.1:9")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!publisher.admin_status().unwrap().configured);
+
+        // Invalid moderation action rejected before network call.
+        assert!(matches!(
+            publisher
+                .admin_moderate("http://127.0.0.1:9", "com.demo.a", "drop_db", None, None)
+                .await
+                .unwrap_err(),
+            AppError::Validation(_)
+        ));
+
+        let (base_url, server) = spawn_mock_http_server(vec![
+            (
+                "POST".into(),
+                "/v1/submissions/status".into(),
+                200,
+                r#"{"ok":true,"statuses":[{"pluginId":"com.demo.a","status":"pending_review","prNumber":12,"prUrl":"https://github.com/x/y/pull/12","feedback":null,"healthStatus":"healthy","updatedAt":1700000000000}]}"#.into(),
+            ),
+            (
+                "POST".into(),
+                "/v1/submissions/withdraw".into(),
+                200,
+                r#"{"ok":true,"pluginId":"com.demo.a","status":"withdrawn","releasedId":false,"message":"已撤回"}"#.into(),
+            ),
+            (
+                "POST".into(),
+                "/v1/admin/verify".into(),
+                401,
+                r#"{"ok":false,"error":"bad token"}"#.into(),
+            ),
+        ]);
+
+        // Seed managed plugin + manageToken bound to this mock gateway origin.
+        publisher
+            .write_secret(&manage_token_key("com.demo.a"), "mgr-secret-1")
+            .unwrap();
+        publisher
+            .upsert_managed_plugin_record(ManagedPluginRecord {
+                plugin_id: "com.demo.a".into(),
+                name: Some("Demo A".into()),
+                version: Some("1.0.0".into()),
+                kind: Some("plugin".into()),
+                published_at: 1000,
+                gateway_url: Some(base_url.clone()),
+            })
+            .unwrap();
+
+        let statuses = publisher.fetch_submission_statuses(&base_url).await.unwrap();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].plugin_id, "com.demo.a");
+        assert_eq!(statuses[0].status, "pending_review");
+        assert_eq!(statuses[0].updated_at, Some(1700000000000));
+        assert_eq!(statuses[0].pr_number, Some(12));
+
+        let withdrawn = publisher
+            .withdraw_submission(&base_url, "com.demo.a")
+            .await
+            .unwrap();
+        assert!(withdrawn.ok);
+        assert_eq!(withdrawn.status, "withdrawn");
+        assert!(!withdrawn.released_id);
+        assert!(publisher
+            .read_secret(&manage_token_key("com.demo.a"))
+            .unwrap()
+            .is_some());
+
+        // Failed admin verify MUST NOT persist token.
+        let bad_verify = publisher.admin_set_token(&base_url, "wrong-tok").await;
+        assert!(matches!(bad_verify, Err(AppError::Auth(_))));
+        assert!(!publisher.admin_status().unwrap().configured);
+
+        let recorded = server.join().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert!(recorded[0].3.contains("mgr-secret-1"));
+        assert!(recorded[1].3.contains("mgr-secret-1"));
+        assert_eq!(recorded[2].2, "Bearer wrong-tok");
+
+        // Valid admin verify, queue fetch, moderate, clear.
+        let (base_url2, server2) = spawn_mock_http_server(vec![
+            ("POST".into(), "/v1/admin/verify".into(), 200, r#"{"ok":true}"#.into()),
+            (
+                "GET".into(),
+                "/v1/admin/queue".into(),
+                200,
+                r#"{"ok":true,"pending":[{"pluginId":"com.demo.a","name":"Demo A","version":"1.0.0","kind":"plugin","author":"Alice","status":"pending_review","prNumber":12,"updatedAt":1700000000000}],"yanked":[]}"#.into(),
+            ),
+            (
+                "POST".into(),
+                "/v1/admin/moderate".into(),
+                200,
+                r#"{"ok":true,"pluginId":"com.demo.a","action":"approve","status":"approved","message":"已通过"}"#.into(),
+            ),
+        ]);
+
+        assert!(publisher.admin_set_token(&base_url2, "good-adm").await.unwrap().configured);
+        assert!(publisher.admin_status().unwrap().configured);
+        let stored_raw = publisher.read_secret(VAULT_ADMIN_TOKEN_KEY).unwrap().unwrap();
+        let stored_json: JsonValue = serde_json::from_str(&stored_raw).unwrap();
+        assert_eq!(stored_json.get("origin").and_then(|v| v.as_str()), Some(base_url2.as_str()));
+        assert_eq!(stored_json.get("token").and_then(|v| v.as_str()), Some("good-adm"));
+
+        // Mismatched origin must be blocked before hitting network.
+        let mismatch_err = publisher
+            .admin_list_queue("https://other-gateway.example.com")
+            .await
+            .unwrap_err();
+        assert!(matches!(mismatch_err, AppError::Auth(_)));
+        assert!(mismatch_err.to_string().contains("绑定于其他市场网关"));
+
+        let mismatch_mod = publisher
+            .admin_moderate("https://other-gateway.example.com", "com.demo.a", "approve", None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(mismatch_mod, AppError::Auth(_)));
+        assert!(mismatch_mod.to_string().contains("绑定于其他市场网关"));
+
+        let queue = publisher.admin_list_queue(&base_url2).await.unwrap();
+        assert_eq!(queue.pending.len(), 1);
+        assert_eq!(queue.pending[0].plugin_id, "com.demo.a");
+        assert_eq!(queue.pending[0].status, "pending_review");
+        assert_eq!(queue.pending[0].updated_at, Some(1700000000000));
+
+        let mod_res = publisher
+            .admin_moderate(&base_url2, "com.demo.a", "approve", Some("LGTM"), Some(12))
+            .await
+            .unwrap();
+        assert!(mod_res.ok);
+        assert_eq!(mod_res.status, "approved");
+
+        assert!(!publisher.admin_clear_token().unwrap().configured);
+        assert!(publisher.admin_list_queue(&base_url2).await.is_err());
+
+        let recorded2 = server2.join().unwrap();
+        assert_eq!(recorded2[0].2, "Bearer good-adm");
+        assert_eq!(recorded2[1].2, "Bearer good-adm");
+        assert_eq!(recorded2[2].2, "Bearer good-adm");
+        assert!(recorded2[2].3.contains("\"action\":\"approve\""));
+        assert!(recorded2[2].3.contains("\"prNumber\":12"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn gateway_origin_binding_legacy_token_chunking_and_withdraw_cleanup() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        assert_eq!(
+            normalize_gateway_origin("HTTPS://MARKET.UniversalOffice.CC:443/v1/submit?foo=1").unwrap(),
+            "https://market.universaloffice.cc"
+        );
+        assert_eq!(
+            normalize_gateway_origin("http://127.0.0.1:8787/api/v1/submit").unwrap(),
+            "http://127.0.0.1:8787"
+        );
+        assert!(normalize_gateway_origin("ftp://example.com/v1").is_err());
+        assert!(managed_record_matches_origin(None, DEFAULT_MARKETPLACE_GATEWAY_ORIGIN));
+        assert!(!managed_record_matches_origin(None, "http://127.0.0.1:8787"));
+        assert!(managed_record_matches_origin(
+            Some("https://market.universaloffice.cc/v1/submit"),
+            "https://market.universaloffice.cc"
+        ));
+        assert!(!managed_record_matches_origin(
+            Some("https://other.example.com/v1/submit"),
+            "https://market.universaloffice.cc"
+        ));
+
+        let tmp = std::env::temp_dir().join(format!("uo-origin-chunk-{}", Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        // Legacy plaintext admin token only matches default official gateway origin.
+        publisher
+            .write_secret(VAULT_ADMIN_TOKEN_KEY, "legacy-plain-admin")
+            .unwrap();
+        assert!(publisher.admin_status().unwrap().configured);
+        let parsed_legacy = publisher.read_admin_token().unwrap().unwrap();
+        assert_eq!(parsed_legacy.origin, DEFAULT_MARKETPLACE_GATEWAY_ORIGIN);
+        assert_eq!(parsed_legacy.token, "legacy-plain-admin");
+        let legacy_err = publisher
+            .admin_list_queue("http://127.0.0.1:9")
+            .await
+            .unwrap_err();
+        assert!(matches!(legacy_err, AppError::Auth(_)));
+        assert!(legacy_err.to_string().contains("绑定于其他市场网关"));
+
+        // Dynamic server verifying chunked POST /v1/submissions/status (25 + 5 = 30)
+        // and excluding None / mismatched-origin records.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+
+        // 1 legacy (None) + 1 other origin + 30 matching origin
+        publisher
+            .write_secret(&manage_token_key("com.legacy.none"), "tok-legacy")
+            .unwrap();
+        publisher
+            .upsert_managed_plugin_record(ManagedPluginRecord {
+                plugin_id: "com.legacy.none".into(),
+                name: None,
+                version: None,
+                kind: None,
+                published_at: 1,
+                gateway_url: None,
+            })
+            .unwrap();
+        publisher
+            .write_secret(&manage_token_key("com.other.gw"), "tok-other")
+            .unwrap();
+        publisher
+            .upsert_managed_plugin_record(ManagedPluginRecord {
+                plugin_id: "com.other.gw".into(),
+                name: None,
+                version: None,
+                kind: None,
+                published_at: 2,
+                gateway_url: Some("https://other.example.com/v1/submit".into()),
+            })
+            .unwrap();
+        for i in 0..30 {
+            let pid = format!("com.batch.p{i:02}");
+            publisher
+                .write_secret(&manage_token_key(&pid), &format!("tok-{i}"))
+                .unwrap();
+            publisher
+                .upsert_managed_plugin_record(ManagedPluginRecord {
+                    plugin_id: pid,
+                    name: None,
+                    version: None,
+                    kind: None,
+                    published_at: 100 + i as i64,
+                    gateway_url: Some(format!("{base_url}/v1/submit")),
+                })
+                .unwrap();
+        }
+
+        let handle = std::thread::spawn(move || {
+            let mut batch_sizes = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+                let hend = header_end.unwrap_or(buf.len());
+                let body: JsonValue = serde_json::from_slice(&buf[hend..]).unwrap();
+                let items = body.get("items").and_then(|v| v.as_array()).unwrap();
+                batch_sizes.push(items.len());
+                let statuses: Vec<JsonValue> = items
+                    .iter()
+                    .map(|it| {
+                        let pid = it.get("pluginId").and_then(|v| v.as_str()).unwrap();
+                        assert_ne!(pid, "com.legacy.none");
+                        assert_ne!(pid, "com.other.gw");
+                        json!({
+                            "pluginId": pid,
+                            "status": "pending_review",
+                            "updatedAt": 1700000000000i64,
+                        })
+                    })
+                    .collect();
+                let resp_body = json!({ "ok": true, "statuses": statuses }).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+            batch_sizes
+        });
+
+        let statuses = publisher.fetch_submission_statuses(&base_url).await.unwrap();
+        assert_eq!(statuses.len(), 30);
+        let batch_sizes = handle.join().unwrap();
+        assert_eq!(batch_sizes, vec![25, 5]);
+
+        // Withdraw with releasedId: true deletes local manageToken and managed record.
+        let (withdraw_url, withdraw_server) = spawn_mock_http_server(vec![(
+            "POST".into(),
+            "/v1/submissions/withdraw".into(),
+            200,
+            r#"{"ok":true,"pluginId":"com.batch.p00","status":"withdrawn","releasedId":true,"message":"已释放"}"#.into(),
+        )]);
+        let withdrawn = publisher
+            .withdraw_submission(&withdraw_url, "com.batch.p00")
+            .await
+            .unwrap();
+        withdraw_server.join().unwrap();
+        assert!(withdrawn.released_id);
+        assert!(publisher
+            .read_secret(&manage_token_key("com.batch.p00"))
+            .unwrap()
+            .is_none());
+        assert!(!publisher
+            .list_managed_plugins()
+            .unwrap()
+            .iter()
+            .any(|p| p.plugin_id == "com.batch.p00"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

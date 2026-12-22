@@ -2575,17 +2575,12 @@ html.dark .uo-editor-mobile .uo-tiptap-editor .ProseMirror .tableWrapper {
   padding: 4px 8px;
   padding-bottom: max(4px, env(safe-area-inset-bottom));
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.96);
+  background: color-mix(in srgb, var(--uo-bg-surface) 96%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border-top: 1px solid rgba(17, 19, 21, 0.08);
+  border-top: 1px solid var(--uo-border);
   user-select: none;
   z-index: 25;
-}
-
-html.dark .uo-mobile-bottom-bar {
-  background: rgba(20, 22, 26, 0.96);
-  border-top-color: rgba(255, 255, 255, 0.1);
 }
 
 .uo-mobile-bottom-bar-scroll {
@@ -2609,7 +2604,7 @@ html.dark .uo-mobile-bottom-bar {
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #374151;
+  color: var(--uo-text-secondary);
   font-family: var(--uo-font-sans);
   font-size: 13px;
   font-weight: 600;
@@ -2618,26 +2613,18 @@ html.dark .uo-mobile-bottom-bar {
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-html.dark .uo-mobile-fmt-btn {
-  color: #d1d5db;
-}
-
 .uo-mobile-fmt-btn:active:not(:disabled) {
-  background: rgba(17, 19, 21, 0.06);
-}
-
-html.dark .uo-mobile-fmt-btn:active:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--uo-bg-muted);
+  color: var(--uo-text-primary);
 }
 
 .uo-mobile-fmt-btn.is-active {
-  background: rgba(26, 86, 219, 0.12);
-  color: #1a56db;
+  background: color-mix(in srgb, var(--uo-accent) 14%, transparent);
+  color: var(--uo-accent);
 }
 
 html.dark .uo-mobile-fmt-btn.is-active {
-  background: rgba(96, 165, 250, 0.18);
-  color: #60a5fa;
+  background: color-mix(in srgb, var(--uo-accent) 18%, transparent);
 }
 
 .uo-mobile-fmt-btn:disabled {
@@ -2649,11 +2636,7 @@ html.dark .uo-mobile-fmt-btn.is-active {
   align-items: center;
   flex-shrink: 0;
   padding-left: 6px;
-  border-left: 1px solid rgba(17, 19, 21, 0.08);
-}
-
-html.dark .uo-mobile-bottom-bar-done-wrap {
-  border-left-color: rgba(255, 255, 255, 0.1);
+  border-left: 1px solid var(--uo-border);
 }
 
 .uo-mobile-done-btn {
@@ -2666,7 +2649,7 @@ html.dark .uo-mobile-bottom-bar-done-wrap {
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #1a56db;
+  color: var(--uo-accent);
   font-family: var(--uo-font-sans);
   font-size: 14px;
   font-weight: 600;
@@ -2676,10 +2659,280 @@ html.dark .uo-mobile-bottom-bar-done-wrap {
   transition: background-color 120ms ease;
 }
 
-html.dark .uo-mobile-done-btn {
-  color: #60a5fa;
+.uo-mobile-done-btn:active {
+  background: color-mix(in srgb, var(--uo-accent) 14%, transparent);
 }
 
-.uo-mobile-done-btn:active {
-  background: rgba(26, 86, 219, 0.12);
+/* =========================================================================
+   LinkBubbleBar
+   ========================================================================= */
+
+.uo-link-bubble {
+  position: fixed;
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--uo-bg-elevated);
+  border: 1px solid var(--uo-border);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+  color: var(--uo-text-primary);
+  font-family: var(--uo-font-sans);
+  user-select: none;
+  animation: uo-pop-in 110ms ease-out;
+}
+
+html.dark .uo-link-bubble {
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.uo-link-bubble-url {
+  max-width: 220px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--uo-font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--uo-text-secondary);
+}
+
+.uo-link-bubble-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--uo-text-secondary);
+  font-family: var(--uo-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.uo-link-bubble-btn:hover:not(:disabled) {
+  background: var(--uo-bg-muted);
+  color: var(--uo-text-primary);
+}
+
+.uo-link-bubble-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.uo-link-bubble-btn.is-primary {
+  background: color-mix(in srgb, var(--uo-accent) 12%, transparent);
+  color: var(--uo-accent);
+  font-weight: 600;
+}
+
+.uo-link-bubble-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--uo-accent) 20%, transparent);
+  color: var(--uo-accent);
+}
+
+.uo-link-bubble-btn.is-danger {
+  color: var(--uo-error);
+}
+
+.uo-link-bubble-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--uo-error) 12%, transparent);
+  color: var(--uo-error);
+}
+
+.uo-link-bubble-input {
+  width: 220px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--uo-border);
+  background: var(--uo-bg-subtle);
+  color: var(--uo-text-primary);
+  font-family: var(--uo-font-mono);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.uo-link-bubble-input:focus {
+  border-color: var(--uo-accent);
+  background: var(--uo-bg-surface);
+}
+
+.uo-link-bubble-input::placeholder {
+  color: var(--uo-text-muted);
+}
+
+/* =========================================================================
+   CodeBlockView Custom Portal Language Dropdown
+   ========================================================================= */
+
+.uo-codeblock-lang-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--uo-text-secondary);
+  font-family: var(--uo-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.uo-codeblock-lang-btn:hover:not(:disabled),
+.uo-codeblock-lang-btn[aria-expanded="true"] {
+  background: var(--uo-bg-muted);
+  border-color: var(--uo-border);
+  color: var(--uo-text-primary);
+}
+
+.uo-codeblock-lang-btn:focus-visible {
+  outline: none;
+  border-color: var(--uo-accent);
+}
+
+.uo-codeblock-lang-menu {
+  position: fixed;
+  z-index: 85;
+  width: 208px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: 8px;
+  background: var(--uo-bg-elevated);
+  border: 1px solid var(--uo-border);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  color: var(--uo-text-primary);
+  font-family: var(--uo-font-sans);
+  user-select: none;
+  animation: uo-pop-in 105ms ease-out;
+}
+
+html.dark .uo-codeblock-lang-menu {
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.34);
+}
+
+.uo-codeblock-lang-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--uo-border);
+  background: var(--uo-bg-subtle);
+  color: var(--uo-text-primary);
+  font-family: var(--uo-font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.uo-codeblock-lang-search:focus {
+  border-color: var(--uo-accent);
+  background: var(--uo-bg-surface);
+}
+
+.uo-codeblock-lang-search::placeholder {
+  color: var(--uo-text-muted);
+}
+
+.uo-codeblock-lang-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+.uo-codeblock-lang-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--uo-text-primary);
+  font-family: var(--uo-font-sans);
+  font-size: 12px;
+  font-weight: 450;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.uo-codeblock-lang-option:hover:not(:disabled) {
+  background: var(--uo-bg-muted);
+}
+
+.uo-codeblock-lang-option.is-active {
+  background: color-mix(in srgb, var(--uo-accent) 12%, transparent);
+  color: var(--uo-accent);
+  font-weight: 600;
+}
+
+.uo-codeblock-lang-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--uo-text-muted);
+}
+
+/* =========================================================================
+   FindReplaceBar Match Toggles
+   ========================================================================= */
+
+.uo-find-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--uo-text-muted);
+  font-family: var(--uo-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.uo-find-toggle-btn:hover:not(:disabled) {
+  background: var(--uo-bg-muted);
+  color: var(--uo-text-primary);
+}
+
+.uo-find-toggle-btn.is-active {
+  background: color-mix(in srgb, var(--uo-accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--uo-accent) 45%, transparent);
+  color: var(--uo-accent);
 }

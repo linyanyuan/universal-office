@@ -2,7 +2,7 @@ import { getNotesLocale, nt, type LocaleCode } from "./i18n";
 
 export interface TocHeading {
   index: number;
-  level: 1 | 2 | 3;
+  level: 1 | 2 | 3 | 4;
   text: string;
 }
 
@@ -19,7 +19,7 @@ function stripInlineMarkdown(text: string): string {
 }
 
 /**
- * Extracts level 1–3 ATX headings from GFM Markdown while skipping fenced code blocks.
+ * Extracts level 1–4 ATX headings from GFM Markdown while skipping fenced code blocks.
  */
 export function extractTocHeadings(markdown: string): TocHeading[] {
   if (!markdown) return [];
@@ -48,9 +48,9 @@ export function extractTocHeadings(markdown: string): TocHeading[] {
       continue;
     }
 
-    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+?)\s*#*$/);
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
     if (headingMatch) {
-      const level = headingMatch[1].length as 1 | 2 | 3;
+      const level = headingMatch[1].length as 1 | 2 | 3 | 4;
       const text = stripInlineMarkdown(headingMatch[2]);
       if (text) {
         headings.push({

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginViewProps } from "@uoffice/plugin-sdk";
 import {
+  AlertTriangle,
   FileText,
   FileUp,
   Hash,
@@ -15,8 +16,10 @@ import {
 import {
   notesStore,
   useNotesState,
+  type NotePaneId,
   type NoteRecord,
   type NoteSnapshot,
+  type NoteTabGroupState,
 } from "./store";
 import {
   countWords,
@@ -25,7 +28,13 @@ import {
   formatRelativeTime,
 } from "./markdownUtils";
 import type { NoteTemplate } from "./templates";
-import { nt, useNotesI18n } from "./i18n";
+import { nt, useNotesI18n, type NotesMessageKey } from "./i18n";
+import {
+  copyNoteAsMarkdown,
+  copyNoteAsRichText,
+  exportNoteAsHtml,
+  exportNoteAsMarkdown,
+} from "./exportUtils";
 import {
   TiptapMarkdownEditor,
   type TiptapMarkdownEditorHandle,
@@ -43,9 +52,106 @@ import { PrivateNoteGate } from "./components/PrivateNoteGate";
 import { VersionHistoryDrawer } from "./components/VersionHistoryDrawer";
 import { TemplatePickerModal } from "./components/TemplatePickerModal";
 
-function sanitizeFilename(title: string): string {
-  const cleaned = title.replace(/[\\/:*?"<>|]+/g, "_").trim();
-  return cleaned || nt("common.untitledNote");
+const IMPORTABLE_NOTE_EXTENSIONS = [".md", ".markdown", ".txt"];
+const NOTE_FILE_EXT_RE = /\.(md|markdown|txt)$/i;
+const MAX_DROPPED_NOTE_BYTES = 5 * 1024 * 1024;
+const BINARY_PROBE_BYTES = 8 * 1024;
+
+interface NativeFileDragPayload {
+  kind: "enter" | "over" | "leave" | "drop";
+  paths: string[];
+  x: number;
+  y: number;
+}
+
+function isImportableNoteFile(filePathOrName: string): boolean {
+  return NOTE_FILE_EXT_RE.test(filePathOrName.trim());
+}
+
+function isNativeFileDragPayload(raw: unknown): raw is NativeFileDragPayload {
+  if (!raw || typeof raw !== "object") return false;
+  const rec = raw as Record<string, unknown>;
+  return (
+    (rec.kind === "enter" ||
+      rec.kind === "over" ||
+      rec.kind === "leave" ||
+      rec.kind === "drop") &&
+    Array.isArray(rec.paths) &&
+    typeof rec.x === "number" &&
+    typeof rec.y === "number"
+  );
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (err && typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    for (const key of ["detail", "message", "error"]) {
+      const val = rec[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+  }
+  return nt("toast.importFailed");
+}
+
+function hasUnexpectedNullBytes(bytes: Uint8Array): boolean {
+  if (bytes.length >= 2) {
+    // Allow UTF-16LE / UTF-16BE BOM encoded text files
+    if (
+      (bytes[0] === 0xff && bytes[1] === 0xfe) ||
+      (bytes[0] === 0xfe && bytes[1] === 0xff)
+    ) {
+      return false;
+    }
+  }
+  const probeLen = Math.min(bytes.length, BINARY_PROBE_BYTES);
+  for (let i = 0; i < probeLen; i += 1) {
+    if (bytes[i] === 0) return true;
+  }
+  return false;
+}
+
+function decodeImportedFileBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+    }
+  }
+  const utf8 = new TextDecoder("utf-8").decode(bytes);
+  if (utf8.includes("\uFFFD")) {
+    try {
+      return new TextDecoder("gb18030").decode(bytes);
+    } catch {
+      // Fallback to UTF-8 decoded text when gb18030 is unavailable
+    }
+  }
+  return utf8;
+}
+
+function hasDraggedNoteCandidate(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  const types = Array.from(dt.types ?? []);
+  if (!types.includes("Files")) return false;
+  if (dt.files && dt.files.length > 0) {
+    return Array.from(dt.files).some((f) => isImportableNoteFile(f.name));
+  }
+  if (dt.items && dt.items.length > 0) {
+    const fileItems = Array.from(dt.items).filter((item) => item.kind === "file");
+    if (fileItems.length === 0) return false;
+    return fileItems.some(
+      (item) =>
+        !item.type.startsWith("image/") &&
+        (item.type === "" ||
+          item.type === "text/markdown" ||
+          item.type === "text/x-markdown" ||
+          item.type === "text/plain")
+    );
+  }
+  return false;
 }
 
 function parseImportedMarkdown(
@@ -79,13 +185,28 @@ function parseImportedMarkdown(
   };
 }
 
-function buildExportMarkdown(note: NoteRecord): string {
-  const title = note.title.trim() || nt("common.untitledNote");
-  const content = note.content;
-  if (content.trimStart().startsWith("# ")) {
-    return content;
-  }
-  return content.trim() ? `# ${title}\n\n${content}` : `# ${title}\n`;
+function resolveSnapshotLabel(label: string): string {
+  const clean = label.trim();
+  if (!clean) return nt("snapshot.default");
+  const knownMap: Record<string, NotesMessageKey> = {
+    手动快照: "snapshot.manual",
+    Manual: "snapshot.manual",
+    自动快照: "snapshot.auto",
+    Auto: "snapshot.auto",
+    恢复前备份: "snapshot.beforeRestore",
+    "Pre-restore": "snapshot.beforeRestore",
+  };
+  const key = knownMap[clean];
+  return key ? nt(key) : clean;
+}
+
+function formatSnapshotTime(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+    d.getMinutes()
+  )}`;
 }
 
 interface ContextMenuState {
@@ -97,8 +218,26 @@ interface LockModalState {
   mode: PrivateLockModalMode;
   targetNoteId?: string;
   createPrivateAfterSetup?: boolean;
-  createPrivateAfterVerify?: boolean;
-  enablePrivateAfterVerify?: boolean;
+}
+
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+interface ExternalEditSession {
+  noteId: string;
+  path: string;
+  sha256: string;
+  baseContent: string;
+  isSyncedFile: boolean;
+}
+
+interface ExternalConflictItem {
+  noteId: string;
+  path: string;
+  sha256: string;
+  externalContent: string;
+  noteTitle: string;
 }
 
 export const NotesView: React.FC<PluginViewProps> = ({
@@ -109,28 +248,62 @@ export const NotesView: React.FC<PluginViewProps> = ({
 }) => {
   const { locale, t } = useNotesI18n(ctx);
   const state = useNotesState();
-  const editorRef = useRef<TiptapMarkdownEditorHandle | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const notesRootRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const leftEditorRef = useRef<TiptapMarkdownEditorHandle | null>(null);
+  const rightEditorRef = useRef<TiptapMarkdownEditorHandle | null>(null);
+  const leftTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const rightTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const draggingSplitRef = useRef(false);
+  const externalSessionsRef = useRef<Map<string, ExternalEditSession>>(new Map());
+  const checkingExternalRef = useRef(false);
   const lastOpenedHandleRef = useRef<string | null>(null);
+  const lastNativeDragHasNotesRef = useRef(false);
   const focusModeMountedRef = useRef(false);
   const focusModeActiveRef = useRef(state.focusMode);
   focusModeActiveRef.current = state.focusMode;
 
+  const [isDraggingNoteFile, setIsDraggingNoteFile] = useState(false);
   const [addingTag, setAddingTag] = useState(false);
+  const [addingTagPane, setAddingTagPane] = useState<NotePaneId>("left");
   const [tagDraft, setTagDraft] = useState("");
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [renamingNoteId, setRenamingNoteId] = useState<string | null>(null);
   const [lockModal, setLockModal] = useState<LockModalState | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [activeHeadingIndex, setActiveHeadingIndex] = useState<number | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
   const [mobileScreen, setMobileScreen] = useState<"list" | "doc">(() =>
     params?.noteId || openedFile ? "doc" : "list"
   );
   const [mobileEditing, setMobileEditing] = useState(false);
+  const [externalConflicts, setExternalConflicts] = useState<ExternalConflictItem[]>([]);
 
   const isMobile = layoutMode === "mobile";
+  const isSplitMode = !isMobile && state.panes.right !== null;
+
+  const isSplitModeRef = useRef(isSplitMode);
+  isSplitModeRef.current = isSplitMode;
+  const focusedPaneRef = useRef<NotePaneId>(state.focusedPane);
+  focusedPaneRef.current = state.focusedPane;
+
+  const getActiveEditorRef = useCallback(
+    () =>
+      isSplitModeRef.current && focusedPaneRef.current === "right"
+        ? rightEditorRef
+        : leftEditorRef,
+    []
+  );
+
+  const getActiveTitleInputRef = useCallback(
+    () =>
+      isSplitModeRef.current && focusedPaneRef.current === "right"
+        ? rightTitleInputRef
+        : leftTitleInputRef,
+    []
+  );
 
   // Refs for stable host event subscriptions (host:mobile-back / notes:open / notes:create)
   const isMobileRef = useRef(isMobile);
@@ -226,7 +399,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
         return;
       }
       if (mobileEditingRef.current) {
-        editorRef.current?.blurEditor();
+        getActiveEditorRef().current?.blurEditor();
         setMobileEditing(false);
         markHandled();
         return;
@@ -327,7 +500,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
     void (async () => {
       try {
         const bytes = await ctx.files.readBinary(openedFile);
-        const text = new TextDecoder("utf-8").decode(bytes);
+        const text = decodeImportedFileBytes(bytes);
         const { title, content } = parseImportedMarkdown(text, openedFile.name);
         const created = notesStore.createNote({
           title,
@@ -347,10 +520,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
     })();
   }, [ctx, openedFile, state.activeFolderId]);
 
-  // Reset inline tag composer when switching notes
+  // Reset inline tag composer and ScrollSpy heading index when switching notes
   useEffect(() => {
     setAddingTag(false);
     setTagDraft("");
+    setActiveHeadingIndex(null);
   }, [state.activeNoteId]);
 
   const visibleNotes = useMemo(
@@ -373,10 +547,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
     !state.activeTag &&
     !state.searchQuery.trim();
 
-  // Resolve the note displayed on canvas:
-  // - In Unified Tree Mode, keep the active non-trashed note open even when clicking folders
-  // - In Flat List / Filtered Mode, stay strictly within visibleNotes
-  const activeNote: NoteRecord | null = useMemo(() => {
+  const notesById = useMemo(
+    () => new Map(state.notes.map((n) => [n.id, n])),
+    [state.notes]
+  );
+
+  // Single-pane fallback note resolution (preserves existing tree/filter behavior)
+  const singlePaneNote: NoteRecord | null = useMemo(() => {
     if (isTreeMode) {
       const nonTrashed = state.notes.filter((n) => !n.trashed);
       if (nonTrashed.length === 0) return null;
@@ -390,6 +567,32 @@ export const NotesView: React.FC<PluginViewProps> = ({
     const exact = visibleNotes.find((n) => n.id === state.activeNoteId);
     return exact ?? visibleNotes[0] ?? notesStore.getActiveNote() ?? null;
   }, [isTreeMode, state.notes, visibleNotes, state.activeNoteId]);
+
+  const leftNote: NoteRecord | null = useMemo(() => {
+    if (!isSplitMode) return singlePaneNote;
+    const g = state.panes.left;
+    if (g.tabs.length === 0) return null;
+    const id = g.tabs[Math.max(0, Math.min(g.activeIndex, g.tabs.length - 1))];
+    return notesById.get(id) ?? null;
+  }, [isSplitMode, singlePaneNote, state.panes.left, notesById]);
+
+  const rightNote: NoteRecord | null = useMemo(() => {
+    if (!isSplitMode || !state.panes.right) return null;
+    const g = state.panes.right;
+    if (g.tabs.length === 0) return null;
+    const id = g.tabs[Math.max(0, Math.min(g.activeIndex, g.tabs.length - 1))];
+    return notesById.get(id) ?? null;
+  }, [isSplitMode, state.panes.right, notesById]);
+
+  const activeNote: NoteRecord | null = isSplitMode
+    ? state.focusedPane === "right"
+      ? rightNote ?? leftNote
+      : leftNote ?? rightNote
+    : singlePaneNote;
+
+  const isSameNoteInBothPanes = Boolean(
+    isSplitMode && leftNote && rightNote && leftNote.id === rightNote.id
+  );
 
   const isActiveNoteLocked = useMemo(
     () => Boolean(activeNote && notesStore.isNoteLocked(activeNote)),
@@ -447,16 +650,61 @@ export const NotesView: React.FC<PluginViewProps> = ({
     [lockModal, state.notes]
   );
 
-  const focusTitleSoon = useCallback(() => {
-    requestAnimationFrame(() => {
-      titleInputRef.current?.focus();
-      titleInputRef.current?.select();
-    });
-  }, []);
+  const focusTitleSoon = useCallback(
+    (pane?: NotePaneId) => {
+      requestAnimationFrame(() => {
+        const ref =
+          pane === "right" && isSplitModeRef.current
+            ? rightTitleInputRef
+            : pane === "left"
+              ? leftTitleInputRef
+              : getActiveTitleInputRef();
+        ref.current?.focus();
+        ref.current?.select();
+      });
+    },
+    [getActiveTitleInputRef]
+  );
 
   const getEditorHtml = useCallback(
-    () => editorRef.current?.getHtml() ?? "",
-    []
+    () => getActiveEditorRef().current?.getHtml() ?? "",
+    [getActiveEditorRef]
+  );
+
+  const handleCreateNoteInPane = useCallback(
+    (pane: NotePaneId, folderId?: string) => {
+      if (state.searchQuery.trim()) {
+        notesStore.setSearchQuery("");
+      }
+      if (
+        state.quickFilter === "starred" ||
+        state.quickFilter === "trash" ||
+        state.quickFilter === "private"
+      ) {
+        notesStore.setQuickFilter("all");
+      }
+
+      const targetFolderId = folderId ?? state.activeFolderId ?? undefined;
+      const created = notesStore.createNote({
+        title: nt("common.untitledNote"),
+        content: "",
+        folderId: targetFolderId,
+        tags: state.activeTag ? [state.activeTag] : [],
+        openInNewTab: true,
+        pane,
+      });
+
+      ctx.ui.toast(nt("toast.noteCreated", { title: created.title }), "success");
+      focusTitleSoon(pane);
+    },
+    [
+      ctx,
+      focusTitleSoon,
+      state.activeFolderId,
+      state.activeTag,
+      state.quickFilter,
+      state.searchQuery,
+    ]
   );
 
   const handleCreateNote = useCallback(
@@ -566,7 +814,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
     if (!notesStore.hasSessionPassword()) {
       ctx.ui.toast(nt("toast.verifyPrivatePassword"), "info");
-      setLockModal({ mode: "verify-remove", createPrivateAfterVerify: true });
+      setLockModal({ mode: "verify-create" });
       return;
     }
 
@@ -599,83 +847,585 @@ export const NotesView: React.FC<PluginViewProps> = ({
     state.searchQuery,
   ]);
 
-  const handleImportMarkdown = useCallback(async () => {
-    try {
-      const picked = await ctx.files.pickFile({
-        extensions: [".md", ".txt"],
-        multiple: true,
-      });
-      if (!picked || picked.length === 0) return;
+  const importTextEntries = useCallback(
+    (entries: Array<{ name: string; content: string }>) => {
+      if (entries.length === 0) return;
 
-      if (state.searchQuery.trim()) {
+      const current = notesStore.getState();
+      if (current.searchQuery.trim()) {
         notesStore.setSearchQuery("");
       }
       if (
-        state.quickFilter === "trash" ||
-        state.quickFilter === "starred" ||
-        state.quickFilter === "private"
+        current.quickFilter === "trash" ||
+        current.quickFilter === "starred" ||
+        current.quickFilter === "private"
       ) {
         notesStore.setQuickFilter("all");
       }
 
       let lastCreated: NoteRecord | null = null;
-      for (const file of picked) {
-        const bytes = await ctx.files.readBinary(file);
-        const text = new TextDecoder("utf-8").decode(bytes);
-        const { title, content } = parseImportedMarkdown(text, file.name);
+      for (const entry of entries) {
+        const { title, content } = parseImportedMarkdown(entry.content, entry.name);
         lastCreated = notesStore.createNote({
           title,
           content,
-          folderId: state.activeFolderId ?? undefined,
-          tags: state.activeTag ? [state.activeTag] : [],
+          folderId: current.activeFolderId ?? undefined,
+          tags: current.activeTag ? [current.activeTag] : [],
         });
       }
 
       if (lastCreated) {
-        if (isMobile) {
+        if (isMobileRef.current) {
           setMobileOutlineOpen(false);
           setHistoryOpen(false);
           setMobileEditing(false);
           setMobileScreen("doc");
         }
         ctx.ui.toast(
-          picked.length > 1
-            ? nt("toast.importedMultiple", { count: picked.length })
+          entries.length > 1
+            ? nt("toast.importedMultiple", { count: entries.length })
             : nt("toast.importedNote", { title: lastCreated.title }),
           "success"
         );
       }
-    } catch {
-      ctx.ui.toast(nt("toast.importFailed"), "error");
+    },
+    [ctx]
+  );
+
+  // Clear note drop overlay if a blocking modal opens
+  useEffect(() => {
+    if (lockModal || templateModalOpen) {
+      lastNativeDragHasNotesRef.current = false;
+      setIsDraggingNoteFile(false);
     }
-  }, [
-    ctx,
-    isMobile,
-    state.activeFolderId,
-    state.activeTag,
-    state.quickFilter,
-    state.searchQuery,
-  ]);
+  }, [lockModal, templateModalOpen]);
+
+  // Subscribe to Tauri native OS file drag-and-drop events for .md / .markdown / .txt import
+  useEffect(() => {
+    const sub = ctx.events.on("host:native-file-drag", (rawPayload) => {
+      if (!isNativeFileDragPayload(rawPayload)) return;
+      const { kind, paths, x, y } = rawPayload;
+
+      if (kind === "leave" || lockModalRef.current || templateModalOpenRef.current) {
+        lastNativeDragHasNotesRef.current = false;
+        setIsDraggingNoteFile(false);
+        return;
+      }
+
+      const container = notesRootRef.current;
+      const rect = container?.getBoundingClientRect();
+      const isInside = Boolean(
+        rect &&
+          x >= rect.left &&
+          x <= rect.right &&
+          y >= rect.top &&
+          y <= rect.bottom
+      );
+
+      if (kind === "enter" || kind === "over") {
+        if (paths.length > 0) {
+          lastNativeDragHasNotesRef.current = paths.some(isImportableNoteFile);
+        }
+        setIsDraggingNoteFile(isInside && lastNativeDragHasNotesRef.current);
+        return;
+      }
+
+      if (kind === "drop") {
+        lastNativeDragHasNotesRef.current = false;
+        setIsDraggingNoteFile(false);
+        if (!isInside || paths.length === 0) return;
+
+        const notePaths = paths.filter(isImportableNoteFile);
+        if (notePaths.length === 0) return;
+
+        if (!ctx.files.readDroppedTextFile) {
+          ctx.ui.toast(nt("toast.importFailed"), "error");
+          return;
+        }
+
+        void (async () => {
+          const importedEntries: Array<{ name: string; content: string }> = [];
+          for (const filePath of notePaths) {
+            try {
+              const res = await ctx.files.readDroppedTextFile!(filePath, {
+                extensions: IMPORTABLE_NOTE_EXTENSIONS,
+              });
+              importedEntries.push({ name: res.name, content: res.content });
+            } catch (err) {
+              ctx.ui.toast(
+                nt("toast.dropNoteFailed", { error: extractErrorMessage(err) }),
+                "error"
+              );
+            }
+          }
+          if (importedEntries.length > 0) {
+            importTextEntries(importedEntries);
+          }
+        })();
+      }
+    });
+
+    return () => {
+      sub.dispose();
+    };
+  }, [ctx, importTextEntries]);
+
+  const handleRootDragEnter = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (lockModalRef.current || templateModalOpenRef.current) return;
+    if (!hasDraggedNoteCandidate(e.dataTransfer)) return;
+    e.preventDefault();
+    setIsDraggingNoteFile(true);
+  }, []);
+
+  const handleRootDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (lockModalRef.current || templateModalOpenRef.current) return;
+      if (!hasDraggedNoteCandidate(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      if (!isDraggingNoteFile) {
+        setIsDraggingNoteFile(true);
+      }
+    },
+    [isDraggingNoteFile]
+  );
+
+  const handleRootDragLeave = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!isDraggingNoteFile) return;
+      const related = e.relatedTarget as Node | null;
+      if (related && e.currentTarget.contains(related)) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (
+        e.clientX > rect.left &&
+        e.clientX < rect.right &&
+        e.clientY > rect.top &&
+        e.clientY < rect.bottom
+      ) {
+        return;
+      }
+      setIsDraggingNoteFile(false);
+    },
+    [isDraggingNoteFile]
+  );
+
+  const handleRootDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      setIsDraggingNoteFile(false);
+      if (lockModalRef.current || templateModalOpenRef.current) return;
+
+      const rawFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (rawFiles.length === 0) return;
+
+      const noteFiles = rawFiles.filter((f) => isImportableNoteFile(f.name));
+      if (noteFiles.length === 0) {
+        // Prevent browser navigation on unsupported non-image files while letting editor handle images
+        if (!rawFiles.some((f) => f.type.startsWith("image/"))) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      void (async () => {
+        const importedEntries: Array<{ name: string; content: string }> = [];
+        for (const file of noteFiles) {
+          if (file.size > MAX_DROPPED_NOTE_BYTES) {
+            ctx.ui.toast(nt("toast.dropNoteTooLarge", { name: file.name }), "warning");
+            continue;
+          }
+          try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            if (hasUnexpectedNullBytes(bytes)) {
+              ctx.ui.toast(nt("toast.dropNoteBinary", { name: file.name }), "warning");
+              continue;
+            }
+            importedEntries.push({
+              name: file.name,
+              content: decodeImportedFileBytes(bytes),
+            });
+          } catch (err) {
+            ctx.ui.toast(
+              nt("toast.dropNoteFailed", { error: extractErrorMessage(err) }),
+              "error"
+            );
+          }
+        }
+        if (importedEntries.length > 0) {
+          importTextEntries(importedEntries);
+        }
+      })();
+    },
+    [ctx, importTextEntries]
+  );
+
+  const handleImportMarkdown = useCallback(async () => {
+    try {
+      const picked = await ctx.files.pickFile({
+        extensions: IMPORTABLE_NOTE_EXTENSIONS,
+        multiple: true,
+      });
+      if (!picked || picked.length === 0) return;
+
+      const entries: Array<{ name: string; content: string }> = [];
+      for (const file of picked) {
+        const bytes = await ctx.files.readBinary(file);
+        if (bytes.byteLength > MAX_DROPPED_NOTE_BYTES) {
+          ctx.ui.toast(nt("toast.dropNoteTooLarge", { name: file.name }), "warning");
+          continue;
+        }
+        if (hasUnexpectedNullBytes(bytes)) {
+          ctx.ui.toast(nt("toast.dropNoteBinary", { name: file.name }), "warning");
+          continue;
+        }
+        entries.push({
+          name: file.name,
+          content: decodeImportedFileBytes(bytes),
+        });
+      }
+      if (entries.length > 0) {
+        importTextEntries(entries);
+      }
+    } catch (err) {
+      ctx.ui.toast(
+        nt("toast.dropNoteFailed", { error: extractErrorMessage(err) }),
+        "error"
+      );
+    }
+  }, [ctx, importTextEntries]);
 
   const handleExportNote = useCallback(
     async (note: NoteRecord) => {
-      if (notesStore.isNoteLocked(note)) {
-        ctx.ui.toast(nt("toast.unlockBeforeExport"), "warning");
+      await exportNoteAsMarkdown(ctx, note, notesStore.isNoteLocked(note));
+    },
+    [ctx]
+  );
+
+  const handleExportHtml = useCallback(
+    async (note: NoteRecord, pane?: NotePaneId) => {
+      const targetRef =
+        pane === "right" && isSplitModeRef.current
+          ? rightEditorRef
+          : pane === "left"
+            ? leftEditorRef
+            : getActiveEditorRef();
+      await exportNoteAsHtml(
+        ctx,
+        note,
+        () => targetRef.current?.getHtml() ?? "",
+        notesStore.isNoteLocked(note)
+      );
+    },
+    [ctx, getActiveEditorRef]
+  );
+
+  const handleCopyRichText = useCallback(
+    async (note: NoteRecord, pane?: NotePaneId) => {
+      const targetRef =
+        pane === "right" && isSplitModeRef.current
+          ? rightEditorRef
+          : pane === "left"
+            ? leftEditorRef
+            : getActiveEditorRef();
+      await copyNoteAsRichText(
+        ctx,
+        note,
+        () => targetRef.current?.getHtml() ?? "",
+        notesStore.isNoteLocked(note)
+      );
+    },
+    [ctx, getActiveEditorRef]
+  );
+
+  const handleCopyMarkdown = useCallback(
+    async (note: NoteRecord) => {
+      await copyNoteAsMarkdown(ctx, note, notesStore.isNoteLocked(note));
+    },
+    [ctx]
+  );
+
+  const handleRevealInExplorer = useCallback(
+    async (note: NoteRecord) => {
+      if (isMobile) {
+        ctx.ui.toast(nt("external.desktopOnly"), "info");
+        return;
+      }
+      if (note.isPrivate) {
+        ctx.ui.toast(nt("context.privateExternalDisabled"), "warning");
+        return;
+      }
+      if (!ctx.files.prepareNoteExternalFile || !ctx.files.revealInExplorer) {
+        ctx.ui.toast(nt("external.desktopOnly"), "warning");
         return;
       }
       try {
-        const markdown = buildExportMarkdown(note);
-        const bytes = new TextEncoder().encode(markdown);
-        const saved = await ctx.files.saveFileAs({
-          defaultName: `${sanitizeFilename(note.title)}.md`,
-          data: bytes,
+        const noteContent = normalizeNewlines(note.content);
+        const info = await ctx.files.prepareNoteExternalFile({
+          noteId: note.id,
+          title: note.title || nt("common.untitledNote"),
+          content: noteContent,
+          isPrivate: Boolean(note.isPrivate),
         });
-        if (saved) {
-          ctx.ui.toast(nt("toast.exportedFile", { name: saved.name }), "success");
-        }
-      } catch {
-        ctx.ui.toast(nt("toast.exportMdFailed"), "error");
+        await ctx.files.revealInExplorer(info.path);
+        externalSessionsRef.current.set(note.id, {
+          noteId: note.id,
+          path: info.path,
+          sha256: info.sha256,
+          baseContent: noteContent,
+          isSyncedFile: Boolean(info.isSyncedFile),
+        });
+        ctx.ui.toast(
+          info.isSyncedFile
+            ? nt("external.revealedSynced")
+            : nt("external.revealedPreview"),
+          "success"
+        );
+      } catch (err) {
+        ctx.ui.toast(extractErrorMessage(err), "error");
       }
+    },
+    [ctx, isMobile]
+  );
+
+  const handleOpenWithDefaultApp = useCallback(
+    async (note: NoteRecord) => {
+      if (isMobile) {
+        ctx.ui.toast(nt("external.desktopOnly"), "info");
+        return;
+      }
+      if (note.isPrivate) {
+        ctx.ui.toast(nt("context.privateExternalDisabled"), "warning");
+        return;
+      }
+      if (!ctx.files.prepareNoteExternalFile || !ctx.files.openWithDefaultApp) {
+        ctx.ui.toast(nt("external.desktopOnly"), "warning");
+        return;
+      }
+      try {
+        const noteContent = normalizeNewlines(note.content);
+        const info = await ctx.files.prepareNoteExternalFile({
+          noteId: note.id,
+          title: note.title || nt("common.untitledNote"),
+          content: noteContent,
+          isPrivate: Boolean(note.isPrivate),
+        });
+        await ctx.files.openWithDefaultApp(info.path);
+        externalSessionsRef.current.set(note.id, {
+          noteId: note.id,
+          path: info.path,
+          sha256: info.sha256,
+          baseContent: noteContent,
+          isSyncedFile: Boolean(info.isSyncedFile),
+        });
+        ctx.ui.toast(
+          info.isSyncedFile
+            ? nt("external.openedSynced")
+            : nt("external.openedPreview"),
+          "success"
+        );
+      } catch (err) {
+        ctx.ui.toast(extractErrorMessage(err), "error");
+      }
+    },
+    [ctx, isMobile]
+  );
+
+  // Drop stale external edit sessions / conflicts when notes are deleted, trashed, or made private
+  useEffect(() => {
+    const notesMap = new Map(state.notes.map((n) => [n.id, n]));
+    for (const [noteId] of externalSessionsRef.current) {
+      const note = notesMap.get(noteId);
+      if (!note || note.trashed || note.isPrivate) {
+        externalSessionsRef.current.delete(noteId);
+      }
+    }
+    setExternalConflicts((prev) => {
+      const next = prev.filter((item) => {
+        const note = notesMap.get(item.noteId);
+        return Boolean(note && !note.trashed && !note.isPrivate);
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }, [state.notes]);
+
+  // Check externally opened note files when the host window regains focus
+  useEffect(() => {
+    if (isMobile || typeof window === "undefined") return;
+    const clearConflict = (noteId: string) => {
+      setExternalConflicts((prev) =>
+        prev.some((item) => item.noteId === noteId)
+          ? prev.filter((item) => item.noteId !== noteId)
+          : prev
+      );
+    };
+    const upsertConflict = (item: ExternalConflictItem) => {
+      setExternalConflicts((prev) => {
+        const idx = prev.findIndex((c) => c.noteId === item.noteId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = item;
+          return next;
+        }
+        return [...prev, item];
+      });
+    };
+
+    const checkExternalSessions = async () => {
+      if (checkingExternalRef.current || externalSessionsRef.current.size === 0) {
+        return;
+      }
+      const checkNoteExternalFile = ctx.files.checkNoteExternalFile;
+      if (!checkNoteExternalFile) return;
+
+      checkingExternalRef.current = true;
+      try {
+        const sessions = Array.from(externalSessionsRef.current.values());
+        for (const session of sessions) {
+          const note = notesStore.getState().notes.find((n) => n.id === session.noteId);
+          if (!note || note.trashed || note.isPrivate) {
+            externalSessionsRef.current.delete(session.noteId);
+            clearConflict(session.noteId);
+            continue;
+          }
+          try {
+            const res = await checkNoteExternalFile({
+              path: session.path,
+              expectedSha256: session.sha256,
+            });
+            if (!res) continue;
+            if (!res.exists) {
+              externalSessionsRef.current.delete(session.noteId);
+              clearConflict(session.noteId);
+              continue;
+            }
+            if (!res.changed || typeof res.content !== "string") {
+              continue;
+            }
+            const latestNote = notesStore
+              .getState()
+              .notes.find((n) => n.id === session.noteId);
+            if (!latestNote || latestNote.trashed || latestNote.isPrivate) {
+              externalSessionsRef.current.delete(session.noteId);
+              clearConflict(session.noteId);
+              continue;
+            }
+            const nextSha = res.sha256 ?? session.sha256;
+            const extContent = normalizeNewlines(res.content);
+            const latestContent = normalizeNewlines(latestNote.content);
+            if (extContent === latestContent) {
+              externalSessionsRef.current.set(session.noteId, {
+                ...session,
+                sha256: nextSha,
+                baseContent: latestContent,
+              });
+              clearConflict(latestNote.id);
+              continue;
+            }
+            if (latestContent === session.baseContent) {
+              notesStore.saveSnapshot(latestNote.id, nt("external.backupSnapshotLabel"));
+              notesStore.updateNoteContent(latestNote.id, extContent);
+              externalSessionsRef.current.set(session.noteId, {
+                ...session,
+                sha256: nextSha,
+                baseContent: extContent,
+              });
+              clearConflict(latestNote.id);
+              ctx.ui.toast(nt("external.syncedBack"), "success");
+            } else {
+              upsertConflict({
+                noteId: latestNote.id,
+                path: session.path,
+                sha256: nextSha,
+                externalContent: extContent,
+                noteTitle: latestNote.title || nt("common.untitledNote"),
+              });
+            }
+          } catch {
+            // Ignore transient external check errors (e.g. file moved/deleted)
+          }
+        }
+      } finally {
+        checkingExternalRef.current = false;
+      }
+    };
+
+    const onWindowFocus = () => {
+      void checkExternalSessions();
+    };
+    window.addEventListener("focus", onWindowFocus);
+    return () => window.removeEventListener("focus", onWindowFocus);
+  }, [ctx, isMobile]);
+
+  const handleConflictUseExternal = useCallback(
+    (conflict: ExternalConflictItem) => {
+      const { noteId, externalContent, sha256 } = conflict;
+      const latestNote = notesStore.getState().notes.find((n) => n.id === noteId);
+      if (
+        !latestNote ||
+        latestNote.trashed ||
+        latestNote.isPrivate ||
+        notesStore.isNoteLocked(latestNote)
+      ) {
+        externalSessionsRef.current.delete(noteId);
+        setExternalConflicts((prev) => prev.filter((item) => item.noteId !== noteId));
+        return;
+      }
+      notesStore.saveSnapshot(noteId, nt("external.backupSnapshotLabel"));
+      notesStore.updateNoteContent(noteId, externalContent);
+      const existing = externalSessionsRef.current.get(noteId);
+      if (existing) {
+        externalSessionsRef.current.set(noteId, {
+          ...existing,
+          sha256,
+          baseContent: externalContent,
+        });
+      }
+      setExternalConflicts((prev) => prev.filter((item) => item.noteId !== noteId));
+      ctx.ui.toast(nt("external.syncedBack"), "success");
+    },
+    [ctx]
+  );
+
+  const handleConflictKeepLocal = useCallback((conflict: ExternalConflictItem) => {
+    const { noteId, sha256 } = conflict;
+    const latestNote = notesStore.getState().notes.find((n) => n.id === noteId);
+    const existing = externalSessionsRef.current.get(noteId);
+    if (existing && latestNote && !latestNote.trashed && !latestNote.isPrivate) {
+      externalSessionsRef.current.set(noteId, {
+        ...existing,
+        sha256,
+        baseContent: normalizeNewlines(latestNote.content),
+      });
+    } else if (!latestNote || latestNote.trashed || latestNote.isPrivate) {
+      externalSessionsRef.current.delete(noteId);
+    }
+    setExternalConflicts((prev) => prev.filter((item) => item.noteId !== noteId));
+  }, []);
+
+  const handleConflictSaveAsCopy = useCallback(
+    (conflict: ExternalConflictItem) => {
+      const { noteId, noteTitle, externalContent, sha256 } = conflict;
+      const latestNote = notesStore.getState().notes.find((n) => n.id === noteId);
+      const created = notesStore.createNote({
+        title: `${noteTitle} (${nt("common.copySuffix")})`,
+        content: externalContent,
+        folderId: latestNote?.folderId,
+        openInNewTab: true,
+      });
+      const existing = externalSessionsRef.current.get(noteId);
+      if (existing && latestNote && !latestNote.trashed && !latestNote.isPrivate) {
+        externalSessionsRef.current.set(noteId, {
+          ...existing,
+          sha256,
+          baseContent: normalizeNewlines(latestNote.content),
+        });
+      } else if (!latestNote || latestNote.trashed || latestNote.isPrivate) {
+        externalSessionsRef.current.delete(noteId);
+      }
+      setExternalConflicts((prev) => prev.filter((item) => item.noteId !== noteId));
+      ctx.ui.toast(nt("toast.duplicatedNote", { title: created.title }), "success");
     },
     [ctx]
   );
@@ -744,9 +1494,8 @@ export const NotesView: React.FC<PluginViewProps> = ({
       if (!ok) {
         ctx.ui.toast(nt("toast.verifyPrivatePassword"), "info");
         setLockModal({
-          mode: "verify-remove",
+          mode: "verify-enable",
           targetNoteId: note.id,
-          enablePrivateAfterVerify: true,
         });
         return;
       }
@@ -827,22 +1576,24 @@ export const NotesView: React.FC<PluginViewProps> = ({
     [ctx, isMobile, mobileScreen]
   );
 
-  const handleLockActiveNote = useCallback(() => {
-    if (!activeNote || !activeNote.isPrivate) return;
-    notesStore.lockNote(activeNote.id);
-    ctx.ui.toast(nt("toast.lockedNote"), "info");
-  }, [activeNote, ctx]);
+  const handleLockNote = useCallback(
+    (note: NoteRecord) => {
+      if (!note.isPrivate) return;
+      notesStore.lockNote(note.id);
+      ctx.ui.toast(nt("toast.lockedNote"), "info");
+    },
+    [ctx]
+  );
 
-  const handleUnlockActiveNote = useCallback(
-    async (password: string): Promise<boolean> => {
-      if (!activeNote) return false;
-      const ok = await notesStore.unlockNote(activeNote.id, password);
+  const handleUnlockNote = useCallback(
+    async (note: NoteRecord, password: string): Promise<boolean> => {
+      const ok = await notesStore.unlockNote(note.id, password);
       if (ok) {
         ctx.ui.toast(nt("toast.unlockedNote"), "success");
       }
       return ok;
     },
-    [activeNote, ctx]
+    [ctx]
   );
 
   const handleLockModalSuccess = useCallback(async () => {
@@ -886,8 +1637,30 @@ export const NotesView: React.FC<PluginViewProps> = ({
       } else {
         ctx.ui.toast(nt("toast.vaultPasswordSet"), "success");
       }
-    } else if (currentModal.mode === "verify-remove") {
-      if (currentModal.enablePrivateAfterVerify && currentModal.targetNoteId) {
+    } else if (currentModal.mode === "verify-create") {
+      if (state.searchQuery.trim()) {
+        notesStore.setSearchQuery("");
+      }
+      const created = notesStore.createNote({
+        title: nt("common.untitledPrivateNote"),
+        content: "",
+        folderId: state.activeFolderId ?? undefined,
+        isPrivate: true,
+      });
+      if (isMobile) {
+        setMobileSidebarOpen(false);
+        setMobileOutlineOpen(false);
+        setHistoryOpen(false);
+        setMobileScreen("doc");
+        setMobileEditing(true);
+      }
+      ctx.ui.toast(
+        nt("toast.privateNoteCreated", { title: created.title }),
+        "success"
+      );
+      focusTitleSoon();
+    } else if (currentModal.mode === "verify-enable") {
+      if (currentModal.targetNoteId) {
         const target = state.notes.find((n) => n.id === currentModal.targetNoteId);
         const ok = await notesStore.setNotePrivate(currentModal.targetNoteId, true);
         if (ok) {
@@ -900,29 +1673,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
         } else {
           ctx.ui.toast(nt("toast.markPrivateFailed"), "error");
         }
-      } else if (currentModal.createPrivateAfterVerify) {
-        if (state.searchQuery.trim()) {
-          notesStore.setSearchQuery("");
-        }
-        const created = notesStore.createNote({
-          title: nt("common.untitledPrivateNote"),
-          content: "",
-          folderId: state.activeFolderId ?? undefined,
-          isPrivate: true,
-        });
-        if (isMobile) {
-          setMobileSidebarOpen(false);
-          setMobileOutlineOpen(false);
-          setHistoryOpen(false);
-          setMobileScreen("doc");
-          setMobileEditing(true);
-        }
-        ctx.ui.toast(
-          nt("toast.privateNoteCreated", { title: created.title }),
-          "success"
-        );
-        focusTitleSoon();
-      } else if (currentModal.targetNoteId) {
+      }
+    } else if (currentModal.mode === "verify-remove") {
+      if (currentModal.targetNoteId) {
         const target = state.notes.find((n) => n.id === currentModal.targetNoteId);
         const ok = await notesStore.setNotePrivate(currentModal.targetNoteId, false);
         if (ok) {
@@ -949,26 +1702,60 @@ export const NotesView: React.FC<PluginViewProps> = ({
     state.searchQuery,
   ]);
 
-  const handleSaveSnapshot = useCallback(() => {
-    if (!activeNote || activeNote.trashed) return;
-    if (activeNote.isPrivate) {
-      ctx.ui.toast(nt("toast.privateNoSnapshots"), "info");
-      return;
-    }
-    const snap = notesStore.saveSnapshot(activeNote.id, nt("snapshot.manual"));
-    if (snap) {
-      ctx.ui.toast(nt("toast.snapshotSaved"), "success");
-    }
-  }, [activeNote, ctx]);
+  const handleSaveSnapshot = useCallback(
+    (label?: string) => {
+      if (!activeNote || activeNote.trashed) return;
+      if (activeNote.isPrivate) {
+        ctx.ui.toast(nt("toast.privateNoSnapshots"), "info");
+        return;
+      }
+      const trimmed = label?.trim();
+      const snap = notesStore.saveSnapshot(
+        activeNote.id,
+        trimmed || nt("snapshot.manual")
+      );
+      if (snap) {
+        ctx.ui.toast(nt("toast.snapshotSaved"), "success");
+      }
+    },
+    [activeNote, ctx]
+  );
 
   const handleRestoreSnapshot = useCallback(
-    (snapshot: NoteSnapshot) => {
+    async (snapshot: NoteSnapshot) => {
       if (!activeNote || activeNote.trashed) return;
+      const confirmed = await ctx.ui.confirm({
+        title: nt("confirm.restoreSnapshotTitle"),
+        description: nt("confirm.restoreSnapshotDesc", {
+          label: resolveSnapshotLabel(snapshot.label),
+          time: formatSnapshotTime(snapshot.createdAt),
+        }),
+      });
+      if (!confirmed) return;
       const ok = notesStore.restoreSnapshot(activeNote.id, snapshot.id);
       if (ok) {
         ctx.ui.toast(nt("toast.snapshotRestored"), "success");
       } else {
         ctx.ui.toast(nt("toast.snapshotRestoreFailed"), "error");
+      }
+    },
+    [activeNote, ctx]
+  );
+
+  const handleDeleteSnapshot = useCallback(
+    async (snapshot: NoteSnapshot) => {
+      if (!activeNote || activeNote.trashed) return;
+      const confirmed = await ctx.ui.confirm({
+        title: nt("confirm.deleteSnapshotTitle"),
+        description: nt("confirm.deleteSnapshotDesc", {
+          label: resolveSnapshotLabel(snapshot.label),
+        }),
+        destructive: true,
+      });
+      if (!confirmed) return;
+      const ok = notesStore.deleteSnapshot(activeNote.id, snapshot.id);
+      if (ok) {
+        ctx.ui.toast(nt("toast.snapshotDeleted"), "success");
       }
     },
     [activeNote, ctx]
@@ -1013,23 +1800,28 @@ export const NotesView: React.FC<PluginViewProps> = ({
   }, [isMobile, state.showOutline]);
 
   const handleCommitTag = useCallback(
-    (raw: string, keepOpen = false) => {
-      if (!activeNote || activeNote.trashed || isActiveNoteLocked) return;
+    (note: NoteRecord | null, raw: string, keepOpen = false) => {
+      if (!note || note.trashed || notesStore.isNoteLocked(note)) return;
       const cleaned = raw.replace(/^#+/, "").trim();
       if (cleaned) {
-        notesStore.addTag(activeNote.id, cleaned);
+        notesStore.addTag(note.id, cleaned);
       }
       setTagDraft("");
       if (!keepOpen) {
         setAddingTag(false);
       }
     },
-    [activeNote, isActiveNoteLocked]
+    []
   );
 
   const handleAskAi = useCallback(
-    (selectedText: string, instruction?: string) => {
-      if (isActiveNoteLocked) {
+    (
+      targetNote: NoteRecord | null,
+      targetLocked: boolean,
+      selectedText: string,
+      instruction?: string
+    ) => {
+      if (targetLocked) {
         ctx.ui.toast(nt("toast.unlockBeforeAi"), "warning");
         return;
       }
@@ -1040,7 +1832,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
         return;
       }
       const quoted = trimmed.replace(/\r?\n/g, "\n> ");
-      if (!activeNote) {
+      if (!targetNote) {
         ctx.ui.openAiSidebar(
           trimmedInstruction
             ? nt("view.aiPromptSelectionInstruction", {
@@ -1051,7 +1843,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
         );
         return;
       }
-      const title = activeNote.title || nt("common.untitledNote");
+      const title = targetNote.title || nt("common.untitledNote");
       if (trimmedInstruction) {
         ctx.ui.openAiSidebar(
           nt("view.aiPromptNoteSelectionInstruction", {
@@ -1066,12 +1858,12 @@ export const NotesView: React.FC<PluginViewProps> = ({
         nt("view.aiPromptNoteSelectionDefault", { title, quoted })
       );
     },
-    [activeNote, ctx, isActiveNoteLocked]
+    [ctx]
   );
 
   const handleRunAiInstruction = useCallback(
-    (instruction: string) => {
-      if (isActiveNoteLocked) {
+    (targetNote: NoteRecord | null, targetLocked: boolean, instruction: string) => {
+      if (targetLocked) {
         ctx.ui.toast(nt("toast.unlockBeforeAi"), "warning");
         return;
       }
@@ -1080,23 +1872,26 @@ export const NotesView: React.FC<PluginViewProps> = ({
         ctx.ui.openAiSidebar();
         return;
       }
-      if (!activeNote) {
+      if (!targetNote) {
         ctx.ui.openAiSidebar(trimmed);
         return;
       }
       ctx.ui.openAiSidebar(
         nt("view.aiPromptNoteInstruction", {
-          title: activeNote.title || nt("common.untitledNote"),
+          title: targetNote.title || nt("common.untitledNote"),
           instruction: trimmed,
         })
       );
     },
-    [activeNote, ctx, isActiveNoteLocked]
+    [ctx]
   );
 
-  const handleSelectHeading = useCallback((index: number) => {
-    editorRef.current?.scrollToHeading(index);
-  }, []);
+  const handleSelectHeading = useCallback(
+    (index: number) => {
+      getActiveEditorRef().current?.scrollToHeading(index);
+    },
+    [getActiveEditorRef]
+  );
 
   const handleMobileOpenNote = useCallback((noteId: string) => {
     notesStore.setActiveNoteId(noteId);
@@ -1107,20 +1902,20 @@ export const NotesView: React.FC<PluginViewProps> = ({
   }, []);
 
   const handleMobileBackToList = useCallback(() => {
-    editorRef.current?.blurEditor();
+    getActiveEditorRef().current?.blurEditor();
     setMobileEditing(false);
     setMobileOutlineOpen(false);
     setHistoryOpen(false);
     setAddingTag(false);
     setTagDraft("");
     setMobileScreen("list");
-  }, []);
+  }, [getActiveEditorRef]);
 
   const handleEnterMobileEdit = useCallback(() => {
     if (!activeNote || activeNote.trashed || isActiveNoteLocked) return;
     setMobileEditing(true);
-    editorRef.current?.focusPreserveScroll();
-  }, [activeNote, isActiveNoteLocked]);
+    getActiveEditorRef().current?.focusPreserveScroll();
+  }, [activeNote, isActiveNoteLocked, getActiveEditorRef]);
 
   const handleDoneMobileEdit = useCallback(() => {
     setMobileEditing(false);
@@ -1129,9 +1924,199 @@ export const NotesView: React.FC<PluginViewProps> = ({
   const handleMobileManageTags = useCallback(() => {
     if (!activeNote || activeNote.trashed || isActiveNoteLocked) return;
     setTagDraft("");
+    setAddingTagPane("left");
     setAddingTag(true);
-    editorRef.current?.scrollToTop();
-  }, [activeNote, isActiveNoteLocked]);
+    getActiveEditorRef().current?.scrollToTop();
+  }, [activeNote, isActiveNoteLocked, getActiveEditorRef]);
+
+  // Listen to notes:command events dispatched by registered plugin commands
+  const handleToggleSidebarRef = useRef(handleToggleSidebar);
+  handleToggleSidebarRef.current = handleToggleSidebar;
+  const handleToggleOutlineRef = useRef(handleToggleOutline);
+  handleToggleOutlineRef.current = handleToggleOutline;
+  const handleToggleHistoryRef = useRef(handleToggleHistory);
+  handleToggleHistoryRef.current = handleToggleHistory;
+  const activeNoteRef = useRef(activeNote);
+  activeNoteRef.current = activeNote;
+
+  const handleNotesCommand = useCallback(
+    (cmd: string) => {
+      const curState = notesStore.getState();
+
+      switch (cmd) {
+        case "notes.save":
+          void notesStore.flushPersistence().then(() => {
+            ctx.ui.toast(nt("toast.savedNow"), "success");
+          });
+          break;
+        case "notes.find":
+        case "notes.replace": {
+          if (lockModalRef.current || templateModalOpenRef.current) break;
+          const targetGroup =
+            !isMobileRef.current &&
+            curState.panes.right !== null &&
+            curState.focusedPane === "right"
+              ? curState.panes.right
+              : curState.panes.left;
+          const targetId =
+            targetGroup && targetGroup.tabs.length > 0
+              ? targetGroup.tabs[
+                  Math.max(0, Math.min(targetGroup.activeIndex, targetGroup.tabs.length - 1))
+                ]
+              : curState.activeNoteId;
+          const targetNote = isSplitModeRef.current
+            ? curState.notes.find((n) => n.id === targetId) ?? activeNoteRef.current
+            : activeNoteRef.current ?? curState.notes.find((n) => n.id === targetId);
+          if (!targetNote || notesStore.isNoteLocked(targetNote)) break;
+          getActiveEditorRef().current?.openFindBar(
+            cmd === "notes.replace" ? { focusReplace: true } : undefined
+          );
+          break;
+        }
+        case "notes.search":
+          if (!isMobileRef.current) {
+            if (curState.focusMode) {
+              notesStore.toggleFocusMode();
+            }
+            if (curState.sidebarCollapsed) {
+              notesStore.toggleSidebar();
+            }
+          }
+          requestAnimationFrame(() => {
+            const input = notesRootRef.current?.querySelector<HTMLInputElement>(
+              'input[data-notes-search="true"]'
+            );
+            input?.focus();
+            input?.select();
+          });
+          break;
+        case "notes.openTrash":
+          if (isMobileRef.current) {
+            setMobileSidebarOpen(false);
+            setMobileEditing(false);
+            setMobileScreen("list");
+          } else {
+            if (curState.focusMode) {
+              notesStore.toggleFocusMode();
+            }
+            if (curState.sidebarCollapsed) {
+              notesStore.toggleSidebar();
+            }
+          }
+          notesStore.setQuickFilter("trash");
+          break;
+        case "notes.toggleSidebar":
+          handleToggleSidebarRef.current();
+          break;
+        case "notes.toggleOutline":
+          handleToggleOutlineRef.current();
+          break;
+        case "notes.toggleHistory":
+          handleToggleHistoryRef.current();
+          break;
+        case "notes.toggleSourceMode":
+          notesStore.setEditorMode(
+            curState.editorMode === "rich" ? "markdown" : "rich"
+          );
+          break;
+        case "notes.toggleFocus":
+          notesStore.toggleFocusMode();
+          break;
+        case "notes.splitRight": {
+          const curNote = activeNoteRef.current;
+          if (curNote && !isMobileRef.current) {
+            notesStore.openNoteInSplit(curNote.id);
+          }
+          break;
+        }
+        case "notes.closeTab": {
+          if (isMobileRef.current) break;
+          const group =
+            curState.focusedPane === "right"
+              ? curState.panes.right
+              : curState.panes.left;
+          if (group && group.tabs.length > 0) {
+            notesStore.closePaneTab(curState.focusedPane, group.activeIndex);
+          }
+          break;
+        }
+        case "notes.reopenTab":
+          if (!isMobileRef.current) {
+            notesStore.reopenClosedTab();
+          }
+          break;
+        case "notes.focusOtherPane":
+          if (!isMobileRef.current && curState.panes.right !== null) {
+            notesStore.setFocusedPane(
+              curState.focusedPane === "left" ? "right" : "left"
+            );
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    [ctx, getActiveEditorRef]
+  );
+
+  useEffect(() => {
+    const sub = ctx.events.on("notes:command", (rawPayload) => {
+      const eventCmd =
+        rawPayload && typeof rawPayload === "object"
+          ? (rawPayload as { command?: string }).command
+          : undefined;
+      const pending = notesStore.consumePendingCommand();
+      const cmd = pending ?? eventCmd;
+      if (!cmd) return;
+      handleNotesCommand(cmd);
+    });
+    const pendingOnMount = notesStore.consumePendingCommand();
+    if (pendingOnMount) {
+      handleNotesCommand(pendingOnMount);
+    }
+    return () => {
+      sub.dispose();
+    };
+  }, [ctx, handleNotesCommand]);
+
+  const handleDividerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || !splitContainerRef.current) return;
+      e.preventDefault();
+      draggingSplitRef.current = true;
+      const el = e.currentTarget;
+      el.setPointerCapture(e.pointerId);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      const updateRatio = (clientX: number) => {
+        const container = splitContainerRef.current;
+        if (!container) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        notesStore.setSplitRatio((clientX - rect.left) / rect.width);
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!draggingSplitRef.current) return;
+        updateRatio(ev.clientX);
+      };
+      const onUp = () => {
+        draggingSplitRef.current = false;
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    []
+  );
 
   const hasActiveFilter = Boolean(
     state.searchQuery.trim() ||
@@ -1156,92 +2141,134 @@ export const NotesView: React.FC<PluginViewProps> = ({
       !isActiveNoteLocked
   );
 
-  // Trashed Note Read-only Banner (rendered via TiptapMarkdownEditor's topBanner or above PrivateNoteGate)
-  const trashedBanner = activeNote?.trashed ? (
-    <div className="px-4 py-2 shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-error-container/50 dark:bg-dark-error-container/35 flex flex-wrap items-center justify-between gap-2 text-body-sm">
-      <span className="text-light-on-error-container dark:text-dark-on-error-container">
-        {t("view.trashedBanner")}
-      </span>
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={() => handleRestoreNote(activeNote)}
-          className="h-7 px-2.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm font-medium text-office-blue dark:text-dark-primary hover:border-office-blue dark:hover:border-dark-primary inline-flex items-center gap-1 transition-colors duration-150"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>{t("view.restoreNote")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleDeleteNotePermanently(activeNote)}
-          className="h-7 px-2.5 rounded-sm bg-light-error text-white text-label-sm font-medium hover:opacity-90 inline-flex items-center gap-1 transition-opacity duration-150"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>{t("view.deletePermanently")}</span>
-        </button>
-      </div>
-    </div>
-  ) : null;
+  const buildPaneTabs = (group: NoteTabGroupState | null) => {
+    if (!group) {
+      return {
+        docTabs: [] as Array<{
+          noteId: string;
+          title: string;
+          isPrivate?: boolean;
+          sourceIndex: number;
+        }>,
+        activeTabIndex: 0,
+      };
+    }
+    const docTabs: Array<{
+      noteId: string;
+      title: string;
+      isPrivate?: boolean;
+      sourceIndex: number;
+    }> = [];
+    let mappedActiveIdx = 0;
+    for (let i = 0; i < group.tabs.length; i += 1) {
+      const note = notesById.get(group.tabs[i]);
+      if (!note) continue;
+      if (i === group.activeIndex) {
+        mappedActiveIdx = docTabs.length;
+      }
+      docTabs.push({
+        noteId: note.id,
+        title: note.title || t("common.untitledNote"),
+        isPrivate: Boolean(note.isPrivate),
+        sourceIndex: i,
+      });
+    }
+    return { docTabs, activeTabIndex: mappedActiveIdx };
+  };
 
-  // Document Header (Title + Inline Tags) passed inside TiptapMarkdownEditor so the toolbar stays docked at top
-  const documentHeader =
-    activeNote && !isActiveNoteLocked ? (
-      isMobile ? (
+  const renderTrashedBanner = (note: NoteRecord | null) =>
+    note?.trashed ? (
+      <div className="px-4 py-2 shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-error-container/50 dark:bg-dark-error-container/35 flex flex-wrap items-center justify-between gap-2 text-body-sm">
+        <span className="text-light-on-error-container dark:text-dark-on-error-container">
+          {t("view.trashedBanner")}
+        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleRestoreNote(note)}
+            className="h-7 px-2.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm font-medium text-office-blue dark:text-dark-primary hover:border-office-blue dark:hover:border-dark-primary inline-flex items-center gap-1 transition-colors duration-150"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{t("view.restoreNote")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleDeleteNotePermanently(note)}
+            className="h-7 px-2.5 rounded-sm bg-light-error text-white text-label-sm font-medium hover:opacity-90 inline-flex items-center gap-1 transition-opacity duration-150"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{t("view.deletePermanently")}</span>
+          </button>
+        </div>
+      </div>
+    ) : null;
+
+  const renderDocumentHeader = (
+    paneId: NotePaneId,
+    paneNote: NoteRecord | null,
+    paneLocked: boolean,
+    paneFolderName: string,
+    paneWordCount: number,
+    paneEditorRef: React.RefObject<TiptapMarkdownEditorHandle | null>,
+    paneTitleRef: React.RefObject<HTMLInputElement | null>
+  ) => {
+    if (!paneNote || paneLocked) return null;
+    const isAddingTagHere = addingTag && addingTagPane === paneId;
+
+    if (isMobile) {
+      return (
         <div className="w-full">
-          {/* Quiet Meta Line Above Title */}
-          <div className="mb-2 flex items-center gap-1.5 text-[12px] leading-[18px] text-[#8D94A2] tabular-nums select-none">
-            {activeNote.isPrivate && (
+          <div className="mb-2 flex items-center gap-1.5 text-[12px] leading-[18px] text-light-outline dark:text-dark-outline tabular-nums select-none">
+            {paneNote.isPrivate && (
               <Lock
-                className="w-3 h-3 shrink-0 text-[#1A56DB] dark:text-[#60A5FA]"
+                className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary"
                 strokeWidth={1.75}
               />
             )}
-            <span className="truncate">{activeFolderName}</span>
+            <span className="truncate">{paneFolderName}</span>
             <span aria-hidden="true">·</span>
             <span className="shrink-0">
-              {formatRelativeTime(activeNote.updatedAt, locale)}
+              {formatRelativeTime(paneNote.updatedAt, locale)}
             </span>
             <span aria-hidden="true">·</span>
             <span className="shrink-0">
-              {t("mobile.wordCount", { words: wordCount })}
+              {t("mobile.wordCount", { words: paneWordCount })}
             </span>
           </div>
 
-          {/* Crisp 24px / 33px Bold Title (readOnly while !mobileEditing) */}
-          {mobileEditing && !activeNote.trashed ? (
+          {mobileEditing && !paneNote.trashed ? (
             <input
-              ref={titleInputRef}
+              ref={paneTitleRef}
               type="text"
-              value={activeNote.title}
+              value={paneNote.title}
               onChange={(e) =>
-                notesStore.updateNote(activeNote.id, { title: e.target.value })
+                notesStore.updateNote(paneNote.id, { title: e.target.value })
               }
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  editorRef.current?.focusStart();
+                  paneEditorRef.current?.focusStart();
                 }
               }}
               placeholder={t("common.untitledNote")}
               aria-label={t("view.titleAria")}
-              className="w-full bg-transparent border-0 p-0 text-[24px] leading-[33px] font-bold tracking-[-0.02em] text-[#111315] dark:text-[#F3F4F6] placeholder:text-[#8D94A2] focus:outline-none selectable-text"
+              className="w-full bg-transparent border-0 p-0 text-[24px] leading-[33px] font-bold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none selectable-text"
             />
           ) : (
             <h1
               style={{ textWrap: "balance" }}
-              className="m-0 text-[24px] leading-[33px] font-bold tracking-[-0.02em] text-[#111315] dark:text-[#F3F4F6] break-words"
+              className="m-0 text-[24px] leading-[33px] font-bold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface break-words"
             >
-              {activeNote.title || t("common.untitledNote")}
+              {paneNote.title || t("common.untitledNote")}
             </h1>
           )}
 
-          {/* Subtle Tag Row (Only shown if tags exist, or while editing / adding tags) */}
-          {activeNote.tags.length > 0 || mobileEditing || addingTag ? (
+          {paneNote.tags.length > 0 || mobileEditing || isAddingTagHere ? (
             <div className="mt-3 mb-5 flex flex-wrap items-center gap-1.5 min-h-[24px]">
-              {activeNote.tags.map((tag) => (
+              {paneNote.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="inline-flex items-center gap-1 h-6 pl-2.5 pr-1.5 rounded-full bg-[#F3F5F8] dark:bg-[#1D2026] text-[12px] text-[#525866] dark:text-[#9BA1AE]"
+                  className="inline-flex items-center gap-1 h-6 pl-2.5 pr-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
                 >
                   <button
                     type="button"
@@ -1250,17 +2277,17 @@ export const NotesView: React.FC<PluginViewProps> = ({
                       handleMobileBackToList();
                     }}
                     title={t("view.filterTag", { tag })}
-                    className="active:text-[#1A56DB] dark:active:text-[#60A5FA] transition-colors"
+                    className="active:text-office-blue dark:active:text-dark-primary transition-colors"
                   >
                     #{tag}
                   </button>
-                  {!activeNote.trashed && (mobileEditing || addingTag) && (
+                  {!paneNote.trashed && (mobileEditing || isAddingTagHere) && (
                     <button
                       type="button"
-                      onClick={() => notesStore.removeTag(activeNote.id, tag)}
+                      onClick={() => notesStore.removeTag(paneNote.id, tag)}
                       title={t("view.removeTag", { tag })}
                       aria-label={t("view.removeTagAria", { tag })}
-                      className="w-4 h-4 rounded-full inline-flex items-center justify-center text-[#8D94A2] active:text-light-error transition-colors"
+                      className="w-4 h-4 rounded-full inline-flex items-center justify-center text-light-outline dark:text-dark-outline active:text-light-error dark:active:text-dark-error transition-colors"
                     >
                       <X className="w-2.5 h-2.5" />
                     </button>
@@ -1268,11 +2295,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
                 </span>
               ))}
 
-              {!activeNote.trashed &&
-                (mobileEditing || addingTag) &&
-                (addingTag ? (
-                  <div className="inline-flex items-center h-6 px-2.5 rounded-full bg-white dark:bg-[#14161A] border border-[#1A56DB] dark:border-[#60A5FA]">
-                    <Hash className="w-3 h-3 text-[#1A56DB] dark:text-[#60A5FA] shrink-0 mr-0.5" />
+              {!paneNote.trashed &&
+                (mobileEditing || isAddingTagHere) &&
+                (isAddingTagHere ? (
+                  <div className="inline-flex items-center h-6 px-2.5 rounded-full bg-light-surface dark:bg-dark-surface border border-office-blue dark:border-dark-primary">
+                    <Hash className="w-3 h-3 text-office-blue dark:text-dark-primary shrink-0 mr-0.5" />
                     <input
                       autoFocus
                       type="text"
@@ -1282,7 +2309,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
                         if (val.includes(",") || val.includes("，")) {
                           const parts = val.split(/[,，]/);
                           for (let i = 0; i < parts.length - 1; i += 1) {
-                            handleCommitTag(parts[i], true);
+                            handleCommitTag(paneNote, parts[i], true);
                           }
                           setTagDraft(parts[parts.length - 1] ?? "");
                           return;
@@ -1292,16 +2319,16 @@ export const NotesView: React.FC<PluginViewProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                           e.preventDefault();
-                          handleCommitTag(tagDraft, true);
+                          handleCommitTag(paneNote, tagDraft, true);
                         } else if (e.key === "Escape") {
                           e.stopPropagation();
                           setTagDraft("");
                           setAddingTag(false);
                         }
                       }}
-                      onBlur={() => handleCommitTag(tagDraft, false)}
+                      onBlur={() => handleCommitTag(paneNote, tagDraft, false)}
                       placeholder={t("view.tagPlaceholder")}
-                      className="w-24 bg-transparent border-0 p-0 text-[12px] text-[#111315] dark:text-[#F3F4F6] placeholder:text-[#8D94A2] focus:outline-none"
+                      className="w-24 bg-transparent border-0 p-0 text-[12px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none"
                     />
                   </div>
                 ) : (
@@ -1309,9 +2336,10 @@ export const NotesView: React.FC<PluginViewProps> = ({
                     type="button"
                     onClick={() => {
                       setTagDraft("");
+                      setAddingTagPane(paneId);
                       setAddingTag(true);
                     }}
-                    className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] text-[#8D94A2] active:text-[#1A56DB] active:bg-[#F3F5F8] dark:active:bg-[#1D2026] transition-colors"
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] text-light-outline dark:text-dark-outline active:text-office-blue dark:active:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors"
                   >
                     <Plus className="w-3 h-3" />
                     <span>{t("view.addTag")}</span>
@@ -1322,126 +2350,436 @@ export const NotesView: React.FC<PluginViewProps> = ({
             <div className="mb-4" />
           )}
         </div>
-      ) : (
-        <div className="w-full">
-          {/* Clean Borderless Title Input */}
-          <input
-            ref={titleInputRef}
-            type="text"
-            value={activeNote.title}
-            readOnly={activeNote.trashed}
-            onChange={(e) =>
-              notesStore.updateNote(activeNote.id, { title: e.target.value })
-            }
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                editorRef.current?.focusStart();
-              }
-            }}
-            placeholder={t("common.untitledNote")}
-            aria-label={t("view.titleAria")}
-            className="w-full bg-transparent border-0 p-0 font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none selectable-text"
-          />
+      );
+    }
 
-          {/* Subtle Tag Row Directly Under Title */}
-          <div className="mt-2.5 mb-5 flex flex-wrap items-center gap-1.5 min-h-[24px]">
-            {activeNote.tags.map((tag) => (
-              <span
-                key={tag}
-                className="inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+    return (
+      <div className="w-full">
+        <input
+          ref={paneTitleRef}
+          type="text"
+          value={paneNote.title}
+          readOnly={paneNote.trashed}
+          onChange={(e) =>
+            notesStore.updateNote(paneNote.id, { title: e.target.value })
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              paneEditorRef.current?.focusStart();
+            }
+          }}
+          placeholder={t("common.untitledNote")}
+          aria-label={t("view.titleAria")}
+          className="w-full bg-transparent border-0 p-0 font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none selectable-text"
+        />
+
+        <div className="mt-2.5 mb-5 flex flex-wrap items-center gap-1.5 min-h-[24px]">
+          {paneNote.tags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+            >
+              <button
+                type="button"
+                onClick={() => notesStore.setActiveTag(tag)}
+                title={t("view.filterTag", { tag })}
+                className="hover:text-office-blue dark:hover:text-dark-primary transition-colors"
               >
+                #{tag}
+              </button>
+              {!paneNote.trashed && (
                 <button
                   type="button"
-                  onClick={() => notesStore.setActiveTag(tag)}
-                  title={t("view.filterTag", { tag })}
-                  className="hover:text-office-blue dark:hover:text-dark-primary transition-colors"
+                  onClick={() => notesStore.removeTag(paneNote.id, tag)}
+                  title={t("view.removeTag", { tag })}
+                  aria-label={t("view.removeTagAria", { tag })}
+                  className="w-3.5 h-3.5 rounded-full inline-flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-error dark:hover:text-dark-error transition-colors"
                 >
-                  #{tag}
+                  <X className="w-2.5 h-2.5" />
                 </button>
-                {!activeNote.trashed && (
-                  <button
-                    type="button"
-                    onClick={() => notesStore.removeTag(activeNote.id, tag)}
-                    title={t("view.removeTag", { tag })}
-                    aria-label={t("view.removeTagAria", { tag })}
-                    className="w-3.5 h-3.5 rounded-full inline-flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-error dark:hover:text-dark-error transition-colors"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                )}
-              </span>
-            ))}
+              )}
+            </span>
+          ))}
 
-            {!activeNote.trashed &&
-              (addingTag ? (
-                <div className="inline-flex items-center h-6 px-2 rounded-full bg-light-surface dark:bg-dark-surface border border-office-blue dark:border-dark-primary">
-                  <Hash className="w-3 h-3 text-office-blue dark:text-dark-primary shrink-0 mr-0.5" />
-                  <input
-                    autoFocus
-                    type="text"
-                    value={tagDraft}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val.includes(",") || val.includes("，")) {
-                        const parts = val.split(/[,，]/);
-                        for (let i = 0; i < parts.length - 1; i += 1) {
-                          handleCommitTag(parts[i], true);
-                        }
-                        setTagDraft(parts[parts.length - 1] ?? "");
-                        return;
+          {!paneNote.trashed &&
+            (isAddingTagHere ? (
+              <div className="inline-flex items-center h-6 px-2 rounded-full bg-light-surface dark:bg-dark-surface border border-office-blue dark:border-dark-primary">
+                <Hash className="w-3 h-3 text-office-blue dark:text-dark-primary shrink-0 mr-0.5" />
+                <input
+                  autoFocus
+                  type="text"
+                  value={tagDraft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val.includes(",") || val.includes("，")) {
+                      const parts = val.split(/[,，]/);
+                      for (let i = 0; i < parts.length - 1; i += 1) {
+                        handleCommitTag(paneNote, parts[i], true);
                       }
-                      setTagDraft(val);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        handleCommitTag(tagDraft, true);
-                      } else if (e.key === "Escape") {
-                        e.stopPropagation();
-                        setTagDraft("");
-                        setAddingTag(false);
-                      }
-                    }}
-                    onBlur={() => handleCommitTag(tagDraft, false)}
-                    placeholder={t("view.tagPlaceholder")}
-                    className="w-24 bg-transparent border-0 p-0 text-[12px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline focus:outline-none"
-                  />
-                </div>
+                      setTagDraft(parts[parts.length - 1] ?? "");
+                      return;
+                    }
+                    setTagDraft(val);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleCommitTag(paneNote, tagDraft, true);
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setTagDraft("");
+                      setAddingTag(false);
+                    }
+                  }}
+                  onBlur={() => handleCommitTag(paneNote, tagDraft, false)}
+                  placeholder={t("view.tagPlaceholder")}
+                  className="w-24 bg-transparent border-0 p-0 text-[12px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline focus:outline-none"
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTagDraft("");
+                  setAddingTagPane(paneId);
+                  setAddingTag(true);
+                }}
+                className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] text-light-outline dark:text-dark-outline hover:text-office-blue dark:hover:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{t("view.addTag")}</span>
+              </button>
+            ))}
+        </div>
+      </div>
+    );
+  };
+
+  const renderPane = (paneId: NotePaneId) => {
+    const paneNote = paneId === "right" ? rightNote : leftNote;
+    const paneGroup = paneId === "right" ? state.panes.right : state.panes.left;
+    const paneEditorRef = paneId === "right" ? rightEditorRef : leftEditorRef;
+    const paneTitleRef = paneId === "right" ? rightTitleInputRef : leftTitleInputRef;
+    const isFocused = !isSplitMode || state.focusedPane === paneId;
+    const paneLocked = Boolean(paneNote && notesStore.isNoteLocked(paneNote));
+    const paneFolderName = paneNote ? notesStore.getFolderName(paneNote.folderId) : "";
+    const paneFolderPath = paneNote ? notesStore.getFolderPath(paneNote.folderId) : [];
+    const paneWordCount = paneNote && !paneLocked ? countWords(paneNote.content) : 0;
+    const paneReadingMinutes = estimateReadingMinutes(paneWordCount);
+    const { docTabs, activeTabIndex } = buildPaneTabs(paneGroup);
+    const paneTrashedBanner = renderTrashedBanner(paneNote);
+    const paneDocHeader = renderDocumentHeader(
+      paneId,
+      paneNote,
+      paneLocked,
+      paneFolderName,
+      paneWordCount,
+      paneEditorRef,
+      paneTitleRef
+    );
+
+    return (
+      <div
+        key={paneId}
+        onMouseDownCapture={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (
+            target?.closest('[data-no-pane-focus="true"]') ||
+            (e.button === 1 && target?.closest('[data-middle-click-tab="true"]'))
+          ) {
+            return;
+          }
+          if (isSplitMode && state.focusedPane !== paneId) {
+            notesStore.setFocusedPane(paneId);
+          }
+        }}
+        style={
+          isSplitMode && paneId === "left"
+            ? { width: `${state.splitRatio * 100}%` }
+            : undefined
+        }
+        className={`${
+          isSplitMode && paneId === "left" ? "shrink-0" : "flex-1"
+        } min-w-0 h-full flex flex-col overflow-hidden relative ${
+          isMobile
+            ? "bg-light-background dark:bg-dark-background"
+            : "bg-light-surface dark:bg-dark-surface"
+        }`}
+      >
+        <NotesHeader
+          ctx={ctx}
+          layoutMode={layoutMode}
+          activeNote={paneNote}
+          isLocked={paneLocked}
+          hasVaultPassword={hasVaultPassword}
+          folders={state.folders}
+          folderPath={paneFolderPath}
+          folderName={paneFolderName}
+          wordCount={paneWordCount}
+          readingMinutes={paneReadingMinutes}
+          editorMode={state.editorMode}
+          pageWidth={state.pageWidth}
+          sidebarCollapsed={!isSidebarOpen}
+          outlineVisible={isFocused && showOutlinePanel}
+          historyVisible={isFocused && showHistoryDrawer}
+          focusMode={state.focusMode}
+          saveStatus={state.saveStatus}
+          getEditorHtml={() => paneEditorRef.current?.getHtml() ?? ""}
+          onToggleSidebar={handleToggleSidebar}
+          onToggleOutline={() => {
+            if (isSplitMode && state.focusedPane !== paneId) {
+              notesStore.setFocusedPane(paneId);
+              if (isMobile) {
+                setMobileOutlineOpen(true);
+                setHistoryOpen(false);
+              } else {
+                if (!notesStore.getState().showOutline) {
+                  notesStore.toggleOutline();
+                }
+                setHistoryOpen(false);
+              }
+              return;
+            }
+            handleToggleOutline();
+          }}
+          onToggleHistory={() => {
+            if (isSplitMode && state.focusedPane !== paneId) {
+              notesStore.setFocusedPane(paneId);
+              setHistoryOpen(true);
+              if (isMobile) {
+                setMobileOutlineOpen(false);
+              } else if (notesStore.getState().showOutline) {
+                notesStore.toggleOutline();
+              }
+              return;
+            }
+            handleToggleHistory();
+          }}
+          onToggleFocusMode={() => notesStore.toggleFocusMode()}
+          onChangeEditorMode={(mode) => notesStore.setEditorMode(mode)}
+          onChangePageWidth={(width) => notesStore.setPageWidth(width)}
+          onTogglePin={() => paneNote && handleTogglePinNote(paneNote)}
+          onToggleStar={() => paneNote && handleToggleStarNote(paneNote)}
+          onMoveToFolder={(folderId) =>
+            paneNote && handleMoveNoteToFolder(paneNote, folderId)
+          }
+          onExportMarkdown={() => paneNote && void handleExportNote(paneNote)}
+          onExportHtml={() => paneNote && void handleExportHtml(paneNote, paneId)}
+          onCopyRichText={() => paneNote && void handleCopyRichText(paneNote, paneId)}
+          onCopyMarkdown={() => paneNote && void handleCopyMarkdown(paneNote)}
+          onLockNote={() => paneNote && handleLockNote(paneNote)}
+          onTogglePrivate={() =>
+            paneNote && void handleTogglePrivateNote(paneNote)
+          }
+          onDuplicateNote={() => paneNote && handleDuplicateNote(paneNote)}
+          onMoveToTrash={() => paneNote && handleTrashNote(paneNote)}
+          onChangeVaultPassword={() => setLockModal({ mode: "change" })}
+          onCreateNote={() => handleCreateNote()}
+          onImportMarkdown={() => void handleImportMarkdown()}
+          onRestoreNote={() => paneNote && handleRestoreNote(paneNote)}
+          onDeletePermanently={() =>
+            paneNote && void handleDeleteNotePermanently(paneNote)
+          }
+          onBackToList={handleMobileBackToList}
+          onOpenFind={() => paneEditorRef.current?.openFindBar()}
+          onManageTags={handleMobileManageTags}
+          docTabs={isMobile ? undefined : docTabs}
+          activeTabIndex={activeTabIndex}
+          isSplitMode={isSplitMode}
+          isFocusedPane={isFocused}
+          paneSide={paneId}
+          onSelectDocTab={(idx) => notesStore.selectPaneTab(paneId, idx)}
+          onCloseDocTab={(idx) => notesStore.closePaneTab(paneId, idx)}
+          onNewDocTab={() => handleCreateNoteInPane(paneId)}
+          onSplitRight={() =>
+            paneNote && notesStore.openNoteInSplit(paneNote.id)
+          }
+          onClosePaneGroup={() => notesStore.closeSplitPane(paneId)}
+          onMoveTabToOtherPane={(idx) =>
+            notesStore.moveTabToOtherPane(paneId, idx)
+          }
+          onCloseOtherTabs={(idx) => notesStore.closeOtherPaneTabs(paneId, idx)}
+        />
+
+        {!paneNote ? (
+          <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 py-12 text-center gap-3">
+            <div className="w-11 h-11 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center text-light-outline dark:text-dark-outline">
+              {state.quickFilter === "private" ? (
+                <Lock className="w-5 h-5" />
               ) : (
+                <FileText className="w-5 h-5" />
+              )}
+            </div>
+            <div className="flex flex-col gap-1 max-w-xs">
+              <p className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+                {state.quickFilter === "trash"
+                  ? t("view.emptyTrashTitle")
+                  : state.quickFilter === "private"
+                    ? t("view.emptyPrivateTitle")
+                    : t("view.emptyNotesTitle")}
+              </p>
+              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {state.quickFilter === "trash"
+                  ? t("view.emptyTrashDesc")
+                  : state.quickFilter === "private"
+                    ? t("view.emptyPrivateDesc")
+                    : state.searchQuery.trim()
+                      ? t("view.emptySearchDesc", { query: state.searchQuery.trim() })
+                      : t("view.emptyDefaultDesc")}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {state.quickFilter === "private" ? (
+                <button
+                  type="button"
+                  onClick={handleCreatePrivateNote}
+                  className="h-8 px-3.5 rounded-sm bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium inline-flex items-center gap-1.5 transition-colors duration-150"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{t("view.newPrivateNote")}</span>
+                </button>
+              ) : (
+                state.quickFilter !== "trash" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleCreateNote()}
+                      className="h-8 px-3.5 rounded-sm bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium inline-flex items-center gap-1.5 transition-colors duration-150"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t("view.newNoteAction")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateModalOpen(true)}
+                      className="h-8 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary inline-flex items-center gap-1.5 transition-colors duration-150"
+                    >
+                      <LayoutTemplate className="w-3.5 h-3.5" />
+                      <span>{t("view.newFromTemplate")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleImportMarkdown()}
+                      title={t("sidebar.importTitle")}
+                      className="h-8 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary inline-flex items-center gap-1.5 transition-colors duration-150"
+                    >
+                      <FileUp className="w-3.5 h-3.5" />
+                      <span>{t("sidebar.importAria")}</span>
+                    </button>
+                  </>
+                )
+              )}
+              {hasActiveFilter && (
                 <button
                   type="button"
                   onClick={() => {
-                    setTagDraft("");
-                    setAddingTag(true);
+                    notesStore.setSearchQuery("");
+                    notesStore.setQuickFilter("all");
                   }}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] text-light-outline dark:text-dark-outline hover:text-office-blue dark:hover:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150"
+                  className="h-8 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary transition-colors duration-150"
                 >
-                  <Plus className="w-3 h-3" />
-                  <span>{t("view.addTag")}</span>
+                  {t("view.viewAllNotes")}
                 </button>
-              ))}
+              )}
+            </div>
           </div>
-        </div>
-      )
-    ) : null;
+        ) : paneLocked ? (
+          <>
+            {paneTrashedBanner}
+            <PrivateNoteGate
+              note={paneNote}
+              hint={state.vaultLock?.hint}
+              onUnlock={(password) => handleUnlockNote(paneNote, password)}
+            />
+          </>
+        ) : (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative selectable-text">
+            <TiptapMarkdownEditor
+              key={`${paneId}:${paneNote.id}`}
+              ref={paneEditorRef}
+              ctx={ctx}
+              noteId={paneNote.id}
+              docTitle={paneNote.title || t("common.untitledNote")}
+              value={paneNote.content}
+              mode={state.editorMode}
+              readOnly={paneNote.trashed}
+              pageWidth={state.pageWidth}
+              layoutMode={layoutMode}
+              focusMode={state.focusMode}
+              mobileEditing={mobileEditing}
+              onEnterMobileEdit={() => setMobileEditing(true)}
+              onDoneEditing={handleDoneMobileEdit}
+              onToggleFocusMode={() => notesStore.toggleFocusMode()}
+              onChange={(md) =>
+                notesStore.updateNote(paneNote.id, { content: md })
+              }
+              onAskAi={(selectedText, instruction) =>
+                handleAskAi(paneNote, paneLocked, selectedText, instruction)
+              }
+              onRunAiInstruction={(instruction) =>
+                handleRunAiInstruction(paneNote, paneLocked, instruction)
+              }
+              onActiveHeadingChange={isFocused ? setActiveHeadingIndex : undefined}
+              topBanner={paneTrashedBanner}
+              documentHeader={paneDocHeader}
+            />
+
+            {isMobile && !mobileEditing && !paneNote.trashed && (
+              <button
+                type="button"
+                onClick={handleEnterMobileEdit}
+                style={{ bottom: "max(20px, env(safe-area-inset-bottom))" }}
+                className="absolute right-5 z-20 h-11 px-4 rounded-full bg-office-blue text-white shadow-[0_8px_22px_rgba(15,23,42,0.22)] active:scale-95 transition-transform inline-flex items-center gap-1.5 text-[14px] font-medium select-none"
+              >
+                <Pencil className="w-4 h-4" strokeWidth={1.75} />
+                <span>{t("mobile.edit")}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const showMobileLibrary = isMobile && mobileScreen === "list";
 
   return (
     <div
+      ref={notesRootRef}
+      onDragEnter={handleRootDragEnter}
+      onDragOver={handleRootDragOver}
+      onDragLeave={handleRootDragLeave}
+      onDrop={handleRootDrop}
       className={`flex-1 min-w-0 h-full flex overflow-hidden relative ${
         isMobile
-          ? "bg-white dark:bg-[#0D0E10]"
+          ? "bg-light-background dark:bg-dark-background"
           : "bg-light-surface dark:bg-dark-surface"
       }`}
     >
+      {/* Full-View Drag-and-Drop Import Overlay (.md / .markdown / .txt) */}
+      {isDraggingNoteFile && (
+        <div className="absolute inset-2 z-50 rounded-xl border-2 border-dashed border-office-blue dark:border-dark-primary bg-light-surface/90 dark:bg-dark-surface/90 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 pointer-events-none select-none">
+          <div className="w-11 h-11 rounded-xl bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary flex items-center justify-center">
+            <FileUp className="w-5 h-5" />
+          </div>
+          <p className="text-body-md font-medium text-light-on-surface dark:text-dark-on-surface">
+            {t("view.dropNoteOverlay")}
+          </p>
+          <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {t("view.dropNoteOverlayHint")}
+          </p>
+        </div>
+      )}
       {/* Desktop Left Collapsible Sidebar (100% preserved) */}
       {!isMobile && isSidebarOpen && !state.focusMode && (
         <NotesSidebar
           ctx={ctx}
           layoutMode={layoutMode}
           activeNoteId={activeNote?.id ?? null}
+          leftPaneNoteId={isSplitMode ? (leftNote?.id ?? null) : null}
+          rightPaneNoteId={isSplitMode ? (rightNote?.id ?? null) : null}
+          focusedPane={state.focusedPane}
           renamingNoteId={renamingNoteId}
           onFinishRenameNote={() => setRenamingNoteId(null)}
           onOpenNoteContextMenu={(note, position) =>
@@ -1450,10 +2788,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onCreateNote={handleCreateNote}
           onOpenTemplates={() => setTemplateModalOpen(true)}
           onImportMarkdown={() => void handleImportMarkdown()}
+          onOpenNoteInNewTab={(noteId) => notesStore.openNoteInNewTab(noteId)}
         />
       )}
 
-      {/* Mobile Screen 1: Pure-White Editorial Notes Library */}
+      {/* Mobile Screen 1: Editorial Notes Library */}
       {showMobileLibrary ? (
         <MobileNotesList
           ctx={ctx}
@@ -1462,234 +2801,118 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onOpenNote={handleMobileOpenNote}
           onCreateNote={handleCreateNote}
           onCreatePrivateNote={handleCreatePrivateNote}
+          onOpenTemplates={() => setTemplateModalOpen(true)}
           onOpenNoteContextMenu={(note, position) =>
             setContextMenu({ noteId: note.id, position })
           }
         />
       ) : (
-        /* Center Workspace Column (Desktop Workspace OR Mobile Screen 2 Immersive Doc) */
-        <div
-          className={`flex-1 min-w-0 h-full flex flex-col overflow-hidden relative ${
-            isMobile
-              ? "bg-white dark:bg-[#0D0E10]"
-              : "bg-light-surface dark:bg-dark-surface"
-          }`}
-        >
-          {/* 44px Desktop Header / 48px Mobile Frosted Top Bar */}
-          <NotesHeader
-            ctx={ctx}
-            layoutMode={layoutMode}
-            activeNote={activeNote}
-            isLocked={isActiveNoteLocked}
-            hasVaultPassword={hasVaultPassword}
-            folders={state.folders}
-            folderPath={activeFolderPath}
-            folderName={activeFolderName}
-            wordCount={wordCount}
-            readingMinutes={readingMinutes}
-            editorMode={state.editorMode}
-            pageWidth={state.pageWidth}
-            sidebarCollapsed={!isSidebarOpen}
-            outlineVisible={showOutlinePanel}
-            historyVisible={showHistoryDrawer}
-            focusMode={state.focusMode}
-            getEditorHtml={getEditorHtml}
-            onToggleSidebar={handleToggleSidebar}
-            onToggleOutline={handleToggleOutline}
-            onToggleHistory={handleToggleHistory}
-            onToggleFocusMode={() => notesStore.toggleFocusMode()}
-            onChangeEditorMode={(mode) => notesStore.setEditorMode(mode)}
-            onChangePageWidth={(width) => notesStore.setPageWidth(width)}
-            onTogglePin={() => activeNote && handleTogglePinNote(activeNote)}
-            onToggleStar={() => activeNote && handleToggleStarNote(activeNote)}
-            onMoveToFolder={(folderId) =>
-              activeNote && handleMoveNoteToFolder(activeNote, folderId)
-            }
-            onExportMarkdown={() => activeNote && void handleExportNote(activeNote)}
-            onLockNote={handleLockActiveNote}
-            onTogglePrivate={() =>
-              activeNote && void handleTogglePrivateNote(activeNote)
-            }
-            onChangeVaultPassword={() => setLockModal({ mode: "change" })}
-            onCreateNote={() => handleCreateNote()}
-            onImportMarkdown={() => void handleImportMarkdown()}
-            onDeleteNote={() => activeNote && handleTrashNote(activeNote)}
-            onRestoreNote={() => activeNote && handleRestoreNote(activeNote)}
-            onDeleteNotePermanently={() =>
-              activeNote && void handleDeleteNotePermanently(activeNote)
-            }
-            onBackToList={handleMobileBackToList}
-            onOpenFind={() => editorRef.current?.openFindBar()}
-            onManageTags={handleMobileManageTags}
-          />
-
-          {/* Main Writing Canvas / Private Lock Gate / Empty State */}
-          {!activeNote ? (
-            <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 py-12 text-center gap-3">
-              <div className="w-11 h-11 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center text-light-outline dark:text-dark-outline">
-                {state.quickFilter === "private" ? (
-                  <Lock className="w-5 h-5" />
-                ) : (
-                  <FileText className="w-5 h-5" />
-                )}
-              </div>
-              <div className="flex flex-col gap-1 max-w-xs">
-                <p className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-                  {state.quickFilter === "trash"
-                    ? t("view.emptyTrashTitle")
-                    : state.quickFilter === "private"
-                      ? t("view.emptyPrivateTitle")
-                      : t("view.emptyNotesTitle")}
-                </p>
-                <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {state.quickFilter === "trash"
-                    ? t("view.emptyTrashDesc")
-                    : state.quickFilter === "private"
-                      ? t("view.emptyPrivateDesc")
-                      : state.searchQuery.trim()
-                        ? t("view.emptySearchDesc", { query: state.searchQuery.trim() })
-                        : t("view.emptyDefaultDesc")}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                {state.quickFilter === "private" ? (
-                  <button
-                    type="button"
-                    onClick={handleCreatePrivateNote}
-                    className="h-8 px-3.5 rounded-sm bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium inline-flex items-center gap-1.5 transition-colors duration-150"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>{t("view.newPrivateNote")}</span>
-                  </button>
-                ) : (
-                  state.quickFilter !== "trash" && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleCreateNote()}
-                        className="h-8 px-3.5 rounded-sm bg-office-blue hover:bg-light-primary text-white text-label-lg font-medium inline-flex items-center gap-1.5 transition-colors duration-150"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{t("view.newNoteAction")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTemplateModalOpen(true)}
-                        className="h-8 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary inline-flex items-center gap-1.5 transition-colors duration-150"
-                      >
-                        <LayoutTemplate className="w-3.5 h-3.5" />
-                        <span>{t("view.newFromTemplate")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleImportMarkdown()}
-                        title={t("sidebar.importTitle")}
-                        className="h-8 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary inline-flex items-center gap-1.5 transition-colors duration-150"
-                      >
-                        <FileUp className="w-3.5 h-3.5" />
-                        <span>{t("sidebar.importAria")}</span>
-                      </button>
-                    </>
-                  )
-                )}
-                {hasActiveFilter && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      notesStore.setSearchQuery("");
-                      notesStore.setQuickFilter("all");
-                    }}
-                    className="h-8 px-3 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:border-dark-primary dark:hover:text-dark-primary transition-colors duration-150"
-                  >
-                    {t("view.viewAllNotes")}
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : isActiveNoteLocked ? (
-            <>
-              {trashedBanner}
-              <PrivateNoteGate
-                note={activeNote}
-                hint={state.vaultLock?.hint}
-                onUnlock={handleUnlockActiveNote}
-              />
-            </>
-          ) : (
-            <div className="flex-1 min-h-0 flex overflow-hidden relative">
-              {/* Full-height Editor Shell: Top-docked Toolbar (Desktop) / Bottom Bar (Mobile Editing) + Paper Canvas */}
-              <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden selectable-text">
-                <TiptapMarkdownEditor
-                  ref={editorRef}
-                  ctx={ctx}
-                  noteId={activeNote.id}
-                  docTitle={activeNote.title || t("common.untitledNote")}
-                  value={activeNote.content}
-                  mode={state.editorMode}
-                  readOnly={activeNote.trashed}
-                  pageWidth={state.pageWidth}
-                  layoutMode={layoutMode}
-                  focusMode={state.focusMode}
-                  mobileEditing={mobileEditing}
-                  onEnterMobileEdit={() => setMobileEditing(true)}
-                  onDoneEditing={handleDoneMobileEdit}
-                  onToggleFocusMode={() => notesStore.toggleFocusMode()}
-                  onChange={(md) =>
-                    notesStore.updateNote(activeNote.id, { content: md })
-                  }
-                  onAskAi={handleAskAi}
-                  onRunAiInstruction={handleRunAiInstruction}
-                  topBanner={trashedBanner}
-                  documentHeader={documentHeader}
-                />
-              </div>
-
-              {/* Mobile Reading Mode Floating "编辑" Pill */}
-              {isMobile && !mobileEditing && !activeNote.trashed && (
-                <button
-                  type="button"
-                  onClick={handleEnterMobileEdit}
-                  style={{ bottom: "max(20px, env(safe-area-inset-bottom))" }}
-                  className="absolute right-5 z-20 h-11 px-4 rounded-full bg-[#1A56DB] text-white shadow-[0_8px_22px_rgba(26,86,219,0.26)] active:scale-95 transition-transform inline-flex items-center gap-1.5 text-[14px] font-medium select-none"
-                >
-                  <Pencil className="w-4 h-4" strokeWidth={1.75} />
-                  <span>{t("mobile.edit")}</span>
-                </button>
-              )}
-
-              {/* Right Outline TOC Panel (overlay drawer on mobile; inline 208px on desktop) */}
-              {showOutlinePanel && (
-                <>
-                  {isMobile && (
-                    <div
-                      aria-hidden="true"
-                      onClick={() => setMobileOutlineOpen(false)}
-                      className="fixed inset-0 z-20 bg-black/35"
-                    />
-                  )}
-                  <OutlinePanel
-                    headings={headings}
-                    layoutMode={layoutMode}
-                    onSelectHeading={handleSelectHeading}
-                    onClose={() => setMobileOutlineOpen(false)}
-                  />
-                </>
-              )}
-
-              {/* Right Version History Drawer (full-screen overlay on mobile; inline 320px on desktop) */}
-              {showHistoryDrawer && (
-                <VersionHistoryDrawer
-                  open={showHistoryDrawer}
-                  layoutMode={layoutMode}
-                  note={activeNote}
-                  snapshots={activeNoteSnapshots}
-                  onClose={() => setHistoryOpen(false)}
-                  onSaveSnapshot={handleSaveSnapshot}
-                  onRestoreSnapshot={handleRestoreSnapshot}
-                />
-              )}
+        /* Center Workspace Area (Single OR Dual Split Panes + Shared Outline/History) */
+        <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden relative">
+          {isSameNoteInBothPanes && (
+            <div className="px-3 py-1 shrink-0 border-b border-emerald-500/25 bg-emerald-500/10 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300 text-[12px] flex items-center justify-center gap-1.5 select-none">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              <span className="truncate">{t("tabs.sameNoteSyncBanner")}</span>
             </div>
           )}
+
+          {externalConflicts.map((conflict) => (
+            <div
+              key={conflict.noteId}
+              className="px-3 py-2 shrink-0 border-b border-amber-500/35 bg-amber-500/10 dark:bg-amber-400/15 flex flex-wrap items-center justify-between gap-2 text-[12.5px]"
+            >
+              <div className="flex items-center gap-2 min-w-0 text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="truncate font-medium">
+                  {t("external.conflictTitle")}
+                </span>
+                <span className="hidden sm:inline opacity-75 truncate">
+                  ({conflict.noteTitle})
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleConflictUseExternal(conflict)}
+                  className="h-7 px-2.5 rounded-sm bg-office-blue text-white text-label-sm font-medium hover:bg-light-primary transition-colors"
+                >
+                  {t("external.useExternal")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConflictKeepLocal(conflict)}
+                  className="h-7 px-2.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface dark:text-dark-on-surface hover:border-office-blue transition-colors"
+                >
+                  {t("external.keepLocal")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConflictSaveAsCopy(conflict)}
+                  className="h-7 px-2.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface dark:text-dark-on-surface hover:border-office-blue transition-colors"
+                >
+                  {t("external.saveAsCopy")}
+                </button>
+              </div>
+            </div>
+          ))}
+
+          <div className="flex-1 min-h-0 flex overflow-hidden relative">
+            <div
+              ref={splitContainerRef}
+              className="flex-1 min-w-0 h-full flex overflow-hidden"
+            >
+              {renderPane("left")}
+              {isSplitMode && (
+                <>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    onPointerDown={handleDividerPointerDown}
+                    onDoubleClick={() => notesStore.setSplitRatio(0.5)}
+                    className="w-[5px] shrink-0 cursor-col-resize relative group/divider flex items-center justify-center bg-transparent select-none"
+                  >
+                    <span className="w-px h-full bg-light-outline-variant dark:bg-dark-outline-variant group-hover/divider:bg-office-blue dark:group-hover/divider:bg-dark-primary transition-colors" />
+                  </div>
+                  {renderPane("right")}
+                </>
+              )}
+            </div>
+
+            {/* Right Outline TOC Panel (overlay drawer on mobile; inline 208px on desktop) */}
+            {showOutlinePanel && activeNote && (
+              <>
+                {isMobile && (
+                  <div
+                    aria-hidden="true"
+                    onClick={() => setMobileOutlineOpen(false)}
+                    className="fixed inset-0 z-20 bg-black/35"
+                  />
+                )}
+                <OutlinePanel
+                  noteId={activeNote.id}
+                  headings={headings}
+                  activeHeadingIndex={activeHeadingIndex}
+                  layoutMode={layoutMode}
+                  onSelectHeading={handleSelectHeading}
+                  onClose={() => setMobileOutlineOpen(false)}
+                />
+              </>
+            )}
+
+            {/* Right Version History Drawer (full-screen overlay on mobile; inline 320px on desktop) */}
+            {showHistoryDrawer && activeNote && (
+              <VersionHistoryDrawer
+                open={showHistoryDrawer}
+                layoutMode={layoutMode}
+                note={activeNote}
+                snapshots={activeNoteSnapshots}
+                onClose={() => setHistoryOpen(false)}
+                onSaveSnapshot={handleSaveSnapshot}
+                onRestoreSnapshot={(snapshot) => void handleRestoreSnapshot(snapshot)}
+                onDeleteSnapshot={(snapshot) => void handleDeleteSnapshot(snapshot)}
+              />
+            )}
+          </div>
         </div>
       )}
 
@@ -1699,7 +2922,12 @@ export const NotesView: React.FC<PluginViewProps> = ({
           note={contextMenuNote}
           position={contextMenu.position}
           folders={state.folders}
+          isMobile={isMobile}
           onClose={() => setContextMenu(null)}
+          onOpenInNewTab={(note) => notesStore.openNoteInNewTab(note.id)}
+          onOpenInSplit={(note) => notesStore.openNoteInSplit(note.id)}
+          onRevealInExplorer={(note) => void handleRevealInExplorer(note)}
+          onOpenWithDefaultApp={(note) => void handleOpenWithDefaultApp(note)}
           onToggleStar={handleToggleStarNote}
           onTogglePin={handleTogglePinNote}
           onMoveToFolder={handleMoveNoteToFolder}

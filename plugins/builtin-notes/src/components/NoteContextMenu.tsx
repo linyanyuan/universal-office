@@ -1,11 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   Check,
   ChevronRight,
+  Columns2,
   Copy,
   Download,
+  ExternalLink,
   Folder,
   FolderInput,
+  FolderOpen,
   Lock,
   LockOpen,
   Pencil,
@@ -21,7 +25,12 @@ export interface NoteContextMenuProps {
   note: NoteRecord;
   position: { x: number; y: number };
   folders: FolderRecord[];
+  isMobile?: boolean;
   onClose: () => void;
+  onOpenInNewTab?: (note: NoteRecord) => void;
+  onOpenInSplit?: (note: NoteRecord) => void;
+  onRevealInExplorer?: (note: NoteRecord) => void;
+  onOpenWithDefaultApp?: (note: NoteRecord) => void;
   onToggleStar: (note: NoteRecord) => void;
   onTogglePin: (note: NoteRecord) => void;
   onMoveToFolder: (note: NoteRecord, folderId: string) => void;
@@ -85,7 +94,12 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({
   note,
   position,
   folders,
+  isMobile = false,
   onClose,
+  onOpenInNewTab,
+  onOpenInSplit,
+  onRevealInExplorer,
+  onOpenWithDefaultApp,
   onToggleStar,
   onTogglePin,
   onMoveToFolder,
@@ -148,7 +162,7 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({
     );
 
     setCoords({ left, top });
-  }, [position.x, position.y, note.trashed]);
+  }, [position.x, position.y, note.trashed, note.isPrivate, isMobile]);
 
   // Compute submenu horizontal flip & vertical clamping when opened
   useLayoutEffect(() => {
@@ -263,6 +277,36 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({
         </>
       ) : (
         <>
+          {!isMobile && (onOpenInNewTab || onOpenInSplit) && (
+            <>
+              {onOpenInNewTab && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onMouseEnter={() => setSubmenuOpen(false)}
+                  onClick={() => runAction(() => onOpenInNewTab(note))}
+                  className={baseItemClass}
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                  <span>{t("context.openInNewTab")}</span>
+                </button>
+              )}
+              {onOpenInSplit && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onMouseEnter={() => setSubmenuOpen(false)}
+                  onClick={() => runAction(() => onOpenInSplit(note))}
+                  className={baseItemClass}
+                >
+                  <Columns2 className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                  <span>{t("context.openInSplit")}</span>
+                </button>
+              )}
+              <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+            </>
+          )}
+
           <button
             type="button"
             role="menuitem"
@@ -424,6 +468,53 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({
             <Download className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
             <span>{t("context.exportMd")}</span>
           </button>
+
+          {!isMobile && (onRevealInExplorer || onOpenWithDefaultApp) && (
+            <>
+              {onRevealInExplorer && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(note.isPrivate)}
+                  title={note.isPrivate ? t("context.privateExternalDisabled") : undefined}
+                  onMouseEnter={() => setSubmenuOpen(false)}
+                  onClick={() => {
+                    if (note.isPrivate) return;
+                    runAction(() => onRevealInExplorer(note));
+                  }}
+                  className={`${baseItemClass} ${
+                    note.isPrivate
+                      ? "opacity-45 cursor-not-allowed hover:bg-transparent dark:hover:bg-transparent"
+                      : ""
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                  <span className="truncate">{t("context.revealInExplorer")}</span>
+                </button>
+              )}
+              {onOpenWithDefaultApp && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(note.isPrivate)}
+                  title={note.isPrivate ? t("context.privateExternalDisabled") : undefined}
+                  onMouseEnter={() => setSubmenuOpen(false)}
+                  onClick={() => {
+                    if (note.isPrivate) return;
+                    runAction(() => onOpenWithDefaultApp(note));
+                  }}
+                  className={`${baseItemClass} ${
+                    note.isPrivate
+                      ? "opacity-45 cursor-not-allowed hover:bg-transparent dark:hover:bg-transparent"
+                      : ""
+                  }`}
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                  <span className="truncate">{t("context.openWithDefaultApp")}</span>
+                </button>
+              )}
+            </>
+          )}
 
           <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
 

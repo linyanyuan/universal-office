@@ -537,7 +537,8 @@ function MessageItem({
               const full =
                 matched?.content ||
                 (matched &&
-                  (pluginRuntime.getSkill(matched.skillId)?.content ??
+                  (pluginRuntime.getSkillAny(matched.pluginId, matched.skillId)?.content ??
+                    pluginRuntime.getSkill(matched.skillId)?.content ??
                     pluginRuntime.getSkill(matched.pluginId)?.content));
               if (!full) return null;
               return (
@@ -1003,6 +1004,12 @@ export function AiSidebar() {
   useEffect(() => {
     if (!copilotOpen) return;
     const handleNewChatShortcut = (ev: KeyboardEvent) => {
+      if (
+        ev.isComposing ||
+        document.body.getAttribute("data-shortcut-recording") === "true"
+      ) {
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "n") {
         ev.preventDefault();
         setHistoryOpen(false);
@@ -1107,6 +1114,43 @@ export function AiSidebar() {
       disposable.dispose();
     };
   }, [copilotOpen, addAttachedContext, addToast, locale, t]);
+
+  // Listen for "Try this Skill in AI Copilot" events emitted from the marketplace
+  useEffect(() => {
+    const timers: number[] = [];
+    const disposable = pluginRuntime.onEvent("host:try-skill", (raw) => {
+      const payload = raw as {
+        pluginId?: string;
+        skillId?: string;
+        skillName?: string;
+        prompt?: string;
+      } | null;
+      if (!payload?.pluginId || !payload?.skillId || !payload?.skillName) return;
+
+      useAiStore.getState().addAttachedContext({
+        id: `skill:${payload.pluginId}:${payload.skillId}`,
+        kind: "skill",
+        label: payload.skillName,
+        pluginId: payload.pluginId,
+        skillId: payload.skillId,
+      });
+      if (typeof payload.prompt === "string" && payload.prompt.trim()) {
+        setDraftPrompt(payload.prompt);
+      }
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+      const timerId = window.setTimeout(() => {
+        inputRef.current?.focus();
+      }, 80);
+      timers.push(timerId);
+    });
+
+    return () => {
+      disposable.dispose();
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [setDraftPrompt]);
 
   // Live vault search for @ mention document picker (with locked private-note protection)
   useEffect(() => {
@@ -1384,6 +1428,25 @@ export function AiSidebar() {
   if (!copilotOpen) return null;
 
   const attachedIdSet = new Set(attachedContexts.map((c) => c.id));
+  const rawSecondaryNote = activeContext?.metadata?.secondaryNote as
+    | { id: string; title: string; snippet?: string; locked?: boolean }
+    | undefined;
+  const secondaryNote =
+    rawSecondaryNote &&
+    typeof rawSecondaryNote.id === "string" &&
+    rawSecondaryNote.id.trim() &&
+    typeof rawSecondaryNote.title === "string"
+      ? rawSecondaryNote
+      : undefined;
+  const isSecondaryNoteAttached = Boolean(
+    secondaryNote &&
+      attachedContexts.some(
+        (c) =>
+          c.id === secondaryNote.id ||
+          c.id === `doc:com.uoffice.notes:${secondaryNote.id}` ||
+          c.docId === secondaryNote.id
+      )
+  );
 
   const handleSend = () => {
     const text = draftPrompt.trim();
@@ -2818,6 +2881,30 @@ export function AiSidebar() {
                     </span>
                   </div>
                 ))}
+              {activeContext && secondaryNote && !isSecondaryNoteAttached && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextRef: AttachedContextRef & { locked?: boolean } = {
+                      id: `doc:com.uoffice.notes:${secondaryNote.id}`,
+                      kind: "doc",
+                      label: secondaryNote.title,
+                      pluginId: "com.uoffice.notes",
+                      docId: secondaryNote.id,
+                      snippet: secondaryNote.snippet,
+                      locked: Boolean(secondaryNote.locked),
+                    };
+                    addAttachedContext(nextRef);
+                  }}
+                  title={t("ai.attachSecondaryNote", { title: secondaryNote.title })}
+                  className="inline-flex items-center gap-1 max-w-[205px] px-2 py-0.5 rounded-full border border-dashed border-office-blue/35 dark:border-dark-primary/40 text-[11px] text-office-blue/90 dark:text-dark-primary/90 hover:border-office-blue hover:bg-office-blue/5 dark:hover:bg-dark-primary/10 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {t("ai.attachSecondaryNote", { title: secondaryNote.title })}
+                  </span>
+                </button>
+              )}
               {attachedContexts.map((ref) => (
                 <span
                   key={ref.id}

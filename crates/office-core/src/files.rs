@@ -1,13 +1,29 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::storage::validate_plugin_id;
+
+const DROPPED_PATH_TTL: Duration = Duration::from_secs(60);
+
+fn normalize_dropped_path_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut text = resolved.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = text.strip_prefix("//?/") {
+        text = stripped.to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        text = text.to_ascii_lowercase();
+    }
+    text
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -26,13 +42,39 @@ struct RegisteredFile {
 #[derive(Debug, Default)]
 pub struct FileRegistry {
     handles: Mutex<HashMap<String, RegisteredFile>>,
+    dropped_paths: Mutex<HashMap<String, Instant>>,
 }
 
 impl FileRegistry {
     pub fn new() -> Self {
         Self {
             handles: Mutex::new(HashMap::new()),
+            dropped_paths: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn register_dropped_paths(&self, paths: &[PathBuf]) -> AppResult<()> {
+        let now = Instant::now();
+        let mut map = self
+            .dropped_paths
+            .lock()
+            .map_err(|_| AppError::Internal("FileRegistry dropped_paths lock poisoned".into()))?;
+        map.retain(|_, ts| now.saturating_duration_since(*ts) <= DROPPED_PATH_TTL);
+        for path in paths {
+            map.insert(normalize_dropped_path_key(path), now);
+        }
+        Ok(())
+    }
+
+    pub fn is_dropped_path_allowed(&self, path: &Path) -> AppResult<bool> {
+        let now = Instant::now();
+        let key = normalize_dropped_path_key(path);
+        let mut map = self
+            .dropped_paths
+            .lock()
+            .map_err(|_| AppError::Internal("FileRegistry dropped_paths lock poisoned".into()))?;
+        map.retain(|_, ts| now.saturating_duration_since(*ts) <= DROPPED_PATH_TTL);
+        Ok(map.contains_key(&key))
     }
 
     pub fn register_file(&self, plugin_id: &str, path: PathBuf) -> AppResult<OpenedFileHandle> {

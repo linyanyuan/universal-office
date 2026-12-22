@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import {
   FileCode2,
@@ -586,11 +587,11 @@ export const SlashMenu: React.FC<SlashMenuProps> = ({
     };
   }, [editor, readOnly, disabled, executeItem]);
 
-  if (!editor || !menuState || readOnly || disabled) {
+  if (!editor || !menuState || readOnly || disabled || typeof document === "undefined") {
     return null;
   }
 
-  return (
+  return createPortal(
     <div
       ref={menuRef}
       className="uo-slash-menu"
@@ -666,6 +667,7 @@ export const SlashMenu: React.FC<SlashMenuProps> = ({
           )}
         </>
       )}
-    </div>
+    </div>,
+    document.body
   );
 };

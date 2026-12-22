@@ -192,6 +192,18 @@ const MESSAGES = {
     "zh-CN": "导入 Markdown 文件失败",
     "en-US": "Failed to import Markdown file",
   },
+  "toast.dropNoteFailed": {
+    "zh-CN": "拖入导入笔记失败：{error}",
+    "en-US": "Failed to import dropped note: {error}",
+  },
+  "toast.dropNoteTooLarge": {
+    "zh-CN": "文件「{name}」超过 5 MB 上限，无法直接导入",
+    "en-US": "\"{name}\" exceeds the 5 MB limit and cannot be imported",
+  },
+  "toast.dropNoteBinary": {
+    "zh-CN": "文件「{name}」似乎是二进制文件，暂不支持作为文本导入",
+    "en-US": "\"{name}\" appears to be a binary file and cannot be imported as text",
+  },
   "toast.unlockBeforeExport": {
     "zh-CN": "请先解锁私密笔记后再导出",
     "en-US": "Unlock this private note before exporting",
@@ -278,8 +290,8 @@ const MESSAGES = {
     "en-US": "Failed to remove private lock",
   },
   "toast.movedToTrash": {
-    "zh-CN": "已将「{title}」移入回收站",
-    "en-US": "Moved \"{title}\" to Trash",
+    "zh-CN": "已将「{title}」移入回收站（可在左侧笔记目录「回收站」中查看或恢复）",
+    "en-US": "Moved \"{title}\" to Trash (view or restore from Trash in the sidebar)",
   },
   "toast.restoredNote": { "zh-CN": "已恢复笔记「{title}」", "en-US": "Restored \"{title}\"" },
   "toast.deletedPermanently": {
@@ -424,6 +436,14 @@ const MESSAGES = {
   "view.newNoteAction": { "zh-CN": "新建一篇笔记", "en-US": "New Note" },
   "view.newFromTemplate": { "zh-CN": "从模板新建", "en-US": "From Template" },
   "view.viewAllNotes": { "zh-CN": "查看全部笔记", "en-US": "View All Notes" },
+  "view.dropNoteOverlay": {
+    "zh-CN": "松开鼠标即可导入 Markdown / 文本笔记",
+    "en-US": "Release to import Markdown / text notes",
+  },
+  "view.dropNoteOverlayHint": {
+    "zh-CN": "支持 .md、.markdown、.txt（可同时拖入多个文件）",
+    "en-US": "Supports .md, .markdown, .txt (multiple files supported)",
+  },
   "view.aiPromptSelectionInstruction": {
     "zh-CN": "请基于以下选段，{instruction}\n\n> {quoted}",
     "en-US": "Based on the following selection, {instruction}\n\n> {quoted}",
@@ -510,7 +530,10 @@ const MESSAGES = {
   "sidebar.moreActions": { "zh-CN": "更多操作", "en-US": "More actions" },
   "sidebar.newNoteBtn": { "zh-CN": "新建笔记", "en-US": "New" },
   "sidebar.templateBtn": { "zh-CN": "模板", "en-US": "Template" },
-  "sidebar.importTitle": { "zh-CN": "导入 .md / .txt 文件", "en-US": "Import .md / .txt files" },
+  "sidebar.importTitle": {
+    "zh-CN": "导入 .md / .markdown / .txt 文件",
+    "en-US": "Import .md / .markdown / .txt files",
+  },
   "sidebar.importAria": { "zh-CN": "导入 Markdown 文件", "en-US": "Import Markdown files" },
   "drag.moveToTarget": { "zh-CN": "移至「{target}」", "en-US": "Move to \"{target}\"" },
 
@@ -1176,6 +1199,124 @@ const MESSAGES = {
   "mobile.doneEditingAria": { "zh-CN": "完成编辑并收起键盘", "en-US": "Done editing" },
   "mobile.findInNoteAria": { "zh-CN": "文档内查找", "en-US": "Find in note" },
   "mobile.newNoteFabAria": { "zh-CN": "新建笔记", "en-US": "New note" },
+
+  // Wave 1 additions: header, history, confirm, toast, linkBar, code, find, lockModal, mobile
+  "header.saved": { "zh-CN": "已保存", "en-US": "Saved" },
+  "header.saving": { "zh-CN": "保存中...", "en-US": "Saving..." },
+  "header.moreActionsAria": { "zh-CN": "当前笔记更多操作", "en-US": "More note actions" },
+  "header.moreSectionTitle": { "zh-CN": "当前笔记操作", "en-US": "Note Actions" },
+
+  "history.notePlaceholder": { "zh-CN": "输入快照备注（可选）...", "en-US": "Snapshot note (optional)..." },
+  "history.confirmSave": { "zh-CN": "保存", "en-US": "Save" },
+  "history.deleteSnapshotTooltip": { "zh-CN": "删除此快照", "en-US": "Delete snapshot" },
+  "history.deleteSnapshotAria": { "zh-CN": "删除快照", "en-US": "Delete snapshot" },
+  "history.modeDiff": { "zh-CN": "差异对比", "en-US": "Diff" },
+  "history.modeRaw": { "zh-CN": "纯净预览", "en-US": "Preview" },
+  "history.diffStats": { "zh-CN": "+{added} / -{removed} 行", "en-US": "+{added} / -{removed} lines" },
+  "history.noDiff": { "zh-CN": "该快照与当前正文内容一致", "en-US": "Identical to current content" },
+  "history.localOnlyHint": { "zh-CN": "快照仅存于本机（单篇上限 15 条）", "en-US": "Stored locally only (max 15 per note)" },
+
+  "confirm.restoreSnapshotTitle": { "zh-CN": "恢复历史版本", "en-US": "Restore Version" },
+  "confirm.restoreSnapshotDesc": { "zh-CN": "确定将笔记恢复至「{label}」({time})吗？系统会自动先备份当前内容，随时可撤回。", "en-US": "Restore note to \"{label}\" ({time})? Current content will be backed up automatically." },
+  "confirm.deleteSnapshotTitle": { "zh-CN": "删除历史快照", "en-US": "Delete Snapshot" },
+  "confirm.deleteSnapshotDesc": { "zh-CN": "确定删除快照「{label}」吗？此操作无法撤销。", "en-US": "Delete snapshot \"{label}\"? This cannot be undone." },
+
+  "toast.snapshotDeleted": { "zh-CN": "已删除该历史快照", "en-US": "Snapshot deleted" },
+  "toast.linkCopied": { "zh-CN": "已复制链接地址", "en-US": "Link copied" },
+  "toast.imageOptimized": { "zh-CN": "已插入图片（{before} → 优化至 {after}）", "en-US": "Image inserted ({before} → optimized to {after})" },
+
+  "linkBar.aria": { "zh-CN": "链接快捷操作", "en-US": "Link actions" },
+  "linkBar.open": { "zh-CN": "打开", "en-US": "Open" },
+  "linkBar.openTooltip": { "zh-CN": "在外部浏览器打开链接", "en-US": "Open link" },
+  "linkBar.edit": { "zh-CN": "编辑", "en-US": "Edit" },
+  "linkBar.copy": { "zh-CN": "复制", "en-US": "Copy" },
+  "linkBar.remove": { "zh-CN": "移除", "en-US": "Remove" },
+
+  "code.searchPlaceholder": { "zh-CN": "搜索语言...", "en-US": "Search language..." },
+  "code.noMatch": { "zh-CN": "未找到匹配语言", "en-US": "No matching language" },
+
+  "find.caseSensitive": { "zh-CN": "区分大小写", "en-US": "Match case" },
+  "find.wholeWord": { "zh-CN": "全字匹配", "en-US": "Match whole word" },
+
+  "lockModal.titleVerifyCreate": { "zh-CN": "验证以新建私密笔记", "en-US": "Verify to Create Private Note" },
+  "lockModal.descVerifyCreate": { "zh-CN": "输入私密主密码以激活本次加密会话，新建笔记将以密文落盘。", "en-US": "Enter your vault password to unlock this session. The new note will be saved encrypted." },
+  "lockModal.submitVerifyCreate": { "zh-CN": "验证并新建", "en-US": "Verify & Create" },
+  "lockModal.titleVerifyEnable": { "zh-CN": "验证并加密当前笔记", "en-US": "Verify & Encrypt Note" },
+  "lockModal.descVerifyEnable": { "zh-CN": "输入私密主密码以加密「{title}」，加密后将移出全文检索与 AI 上下文，并清除其明文快照。", "en-US": "Enter your vault password to encrypt \"{title}\". It will be removed from search, AI context, and plaintext snapshots." },
+  "lockModal.submitVerifyEnable": { "zh-CN": "确认加密", "en-US": "Confirm & Encrypt" },
+  "lockModal.titleVerifyRemoveReal": { "zh-CN": "取消私密保护", "en-US": "Remove Private Protection" },
+  "lockModal.descVerifyRemoveReal": { "zh-CN": "输入私密主密码以取消「{title}」的加密保护，取消后将以普通 Markdown 保存并恢复全文搜索。", "en-US": "Enter your vault password to decrypt \"{title}\". It will be stored as a standard note and re-indexed for search." },
+  "lockModal.submitVerifyRemoveReal": { "zh-CN": "解除加密", "en-US": "Remove Lock" },
+
+  "mobile.templates": { "zh-CN": "模板", "en-US": "Templates" },
+  "mobile.manageFolders": { "zh-CN": "管理文件夹", "en-US": "Manage Folders" },
+  "mobile.foldersTitle": { "zh-CN": "文件夹管理", "en-US": "Folders" },
+  "mobile.exportSection": { "zh-CN": "导出与复制", "en-US": "Export & Copy" },
+  "mobile.newFolderPlaceholder": { "zh-CN": "输入文件夹名称...", "en-US": "Folder name..." },
+  "mobile.createFolder": { "zh-CN": "新建", "en-US": "Create" },
+
+  // Context menu (tabs / split / external open)
+  "context.openInNewTab": { "zh-CN": "在新标签页中打开", "en-US": "Open in New Tab" },
+  "context.openInSplit": { "zh-CN": "在新的标签组中打开", "en-US": "Open in Split View" },
+  "context.revealInExplorer": { "zh-CN": "在资源管理器中显示", "en-US": "Reveal in File Explorer" },
+  "context.openWithDefaultApp": { "zh-CN": "使用默认应用打开", "en-US": "Open with Default App" },
+  "context.privateExternalDisabled": {
+    "zh-CN": "私密笔记已加密，不支持外部打开",
+    "en-US": "Encrypted private notes cannot be opened externally",
+  },
+
+  // Header capsule tabs & split view
+  "tabs.newTabTooltip": { "zh-CN": "在此标签组新建笔记", "en-US": "New note in this group" },
+  "tabs.splitRightTooltip": { "zh-CN": "向右拆分对照分屏", "en-US": "Split right" },
+  "tabs.closeTabAria": { "zh-CN": "关闭标签 {title}", "en-US": "Close tab {title}" },
+  "tabs.closeGroupTooltip": { "zh-CN": "关闭此分屏组", "en-US": "Close split group" },
+  "tabs.moreTabs": { "zh-CN": "+{count}", "en-US": "+{count}" },
+  "tabs.moveToOtherPane": { "zh-CN": "移至另一侧分屏", "en-US": "Move to other pane" },
+  "tabs.closeOthers": { "zh-CN": "关闭其他标签", "en-US": "Close other tabs" },
+  "tabs.sameNoteSyncBanner": {
+    "zh-CN": "同一篇笔记已在左右分屏同时打开，编辑实时同步",
+    "en-US": "Same note open in both panes — edits sync live",
+  },
+  "tabs.paneLeftBadge": { "zh-CN": "左", "en-US": "L" },
+  "tabs.paneRightBadge": { "zh-CN": "右", "en-US": "R" },
+  "tabs.paneBothBadge": { "zh-CN": "左·右", "en-US": "L·R" },
+
+  // External open & focus sync-back
+  "external.revealedSynced": {
+    "zh-CN": "已在资源管理器中定位本地同步文件",
+    "en-US": "Revealed synced file in explorer",
+  },
+  "external.revealedPreview": {
+    "zh-CN": "已导出本地副本并在资源管理器中显示（开启本地同步可长期镜像）",
+    "en-US": "Exported local copy and revealed in explorer",
+  },
+  "external.openedSynced": {
+    "zh-CN": "已使用默认应用打开同步文件，保存切回后将自动同步",
+    "en-US": "Opened synced file externally — changes sync on focus",
+  },
+  "external.openedPreview": {
+    "zh-CN": "已用默认应用打开副本，保存后切回窗口将自动同步回笔记",
+    "en-US": "Opened externally — saves will sync back when you return",
+  },
+  "external.syncedBack": {
+    "zh-CN": "已自动同步外部应用的修改（已备份快照）",
+    "en-US": "Synced external edits automatically (snapshot saved)",
+  },
+  "external.conflictTitle": {
+    "zh-CN": "检测到外部应用修改了当前笔记，但应用内也发生了变更",
+    "en-US": "External edits detected alongside local changes",
+  },
+  "external.useExternal": { "zh-CN": "采用外部修改", "en-US": "Use External" },
+  "external.keepLocal": { "zh-CN": "保留当前内容", "en-US": "Keep Local" },
+  "external.saveAsCopy": { "zh-CN": "另存为副本", "en-US": "Save as Copy" },
+  "external.desktopOnly": { "zh-CN": "此功能仅在桌面端可用", "en-US": "Available on desktop only" },
+  "external.backupSnapshotLabel": {
+    "zh-CN": "外部修改同步前备份",
+    "en-US": "Backup before external sync",
+  },
+
+  // Quick save toast
+  "toast.savedNow": { "zh-CN": "已立即保存", "en-US": "Saved" },
 } as const satisfies Record<string, Record<LocaleCode, string>>;
 
 export type NotesMessageKey = keyof typeof MESSAGES;

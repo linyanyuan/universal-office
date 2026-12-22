@@ -13,9 +13,15 @@ import {
   Package,
   Rocket,
   ShieldCheck,
+  Star,
   X,
   XCircle,
 } from "lucide-react";
+import {
+  PLUGIN_CATEGORIES,
+  SKILL_CATEGORIES,
+  normalizeCategory,
+} from "@/components/marketplace/marketplaceConstants";
 import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useT } from "@/i18n";
 import {
@@ -28,25 +34,33 @@ import {
 import {
   extractErrorMessage,
   formatBytesCompact,
+  usePluginStore,
 } from "@/stores/pluginStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 const HOST_PLUGIN_ID = "com.uoffice.host";
 const PUBLISH_GATEWAY_KV_KEY = "marketplace.publish_gateway_url.v1";
 // Default custom-domain Cloudflare Worker endpoint (no VPN, no GitHub login required):
-const DEFAULT_PUBLISH_GATEWAY_URL = "https://market.moyanlin.cn/v1/submit";
-
-const CATEGORIES = ["效率工具", "文档办公", "财务管理", "思维工具", "其他"] as const;
+const DEFAULT_PUBLISH_GATEWAY_URL = "https://market.universaloffice.cc/v1/submit";
+const LEGACY_PUBLISH_GATEWAY_URLS = new Set([
+  "https://market.moyanlin.cn/v1/submit",
+]);
 
 type PublishChannel = "gateway" | "github";
 
 export interface PublishPluginModalProps {
   open: boolean;
   onClose: () => void;
+  initialPrepared?: PreparedPublishPackage | null;
 }
 
-export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
-  const { t } = useT();
+export function PublishPluginModal({
+  open,
+  onClose,
+  initialPrepared = null,
+}: PublishPluginModalProps) {
+  const { t, locale } = useT();
+  const isEn = locale === "en-US";
   const addToast = useWorkspaceStore((s) => s.addToast);
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -76,9 +90,86 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
   const [showTokenHelp, setShowTokenHelp] = useState(false);
 
   // Publishing progress & result
+  const [nonTestConfirmed, setNonTestConfirmed] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishPhase, setPublishPhase] = useState(0);
   const [submitResult, setSubmitResult] = useState<PublishSubmitResult | null>(null);
+
+  const hydrateFormFromPrepared = (pkg: PreparedPublishPackage) => {
+    const isSkill = pkg.kind === "skill";
+    const categoryPool: readonly string[] = isSkill
+      ? SKILL_CATEGORIES
+      : PLUGIN_CATEGORIES;
+    const normalizedCat = normalizeCategory(pkg.category, pkg.kind);
+    const resolvedCategory = categoryPool.includes(normalizedCat)
+      ? normalizedCat
+      : categoryPool[0];
+    const desc = pkg.description?.trim() || "";
+
+    setPrepared(pkg);
+    setName(pkg.name || pkg.pluginId);
+    setAuthorName(pkg.authorName || "");
+    setDescription(desc);
+    setTagline(desc.length > 60 ? `${desc.slice(0, 58)}...` : desc);
+    setCategory(resolvedCategory);
+    setTagsInput(
+      [
+        resolvedCategory,
+        isSkill ? "AI Skill" : pkg.hasAiTools ? "AI 工具" : "",
+      ]
+        .filter(Boolean)
+        .join(", ")
+    );
+    setChangelog(`v${pkg.version} ${isEn ? "release" : "发布"}`);
+    setShowTechDetails(false);
+    setNonTestConfirmed(false);
+  };
+
+  const resetAllState = () => {
+    setStep(1);
+    setPreparing(false);
+    setPrepared(null);
+    setShowTechDetails(false);
+    setName("");
+    setAuthorName("");
+    setTagline("");
+    setDescription("");
+    setCategory("效率工具");
+    setTagsInput("");
+    setRepoUrl("");
+    setChangelog("");
+    setChannel("gateway");
+    setShowGatewayEditor(false);
+    setGithubTokenInput("");
+    setVerifyingToken(false);
+    setShowTokenHelp(false);
+    setNonTestConfirmed(false);
+    setPublishing(false);
+    setPublishPhase(0);
+    setSubmitResult(null);
+  };
+
+  // Hydrate pre-built package on open and clear all sensitive/form state on close
+  useEffect(() => {
+    if (!open) {
+      resetAllState();
+      return;
+    }
+    if (initialPrepared) {
+      setRepoUrl("");
+      setChannel("gateway");
+      setShowGatewayEditor(false);
+      setGithubTokenInput("");
+      setShowTokenHelp(false);
+      setSubmitResult(null);
+      setPublishPhase(0);
+      hydrateFormFromPrepared(initialPrepared);
+      setStep(initialPrepared.ready ? 2 : 1);
+    } else if (step === 4) {
+      resetAllState();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialPrepared]);
 
   // Load saved gateway URL & GitHub token status on open
   useEffect(() => {
@@ -92,7 +183,12 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
           PUBLISH_GATEWAY_KV_KEY
         );
         if (!cancelled && typeof savedGw === "string" && savedGw.trim()) {
-          setGatewayUrl(savedGw.trim());
+          const trimmedGw = savedGw.trim();
+          setGatewayUrl(
+            LEGACY_PUBLISH_GATEWAY_URLS.has(trimmedGw)
+              ? DEFAULT_PUBLISH_GATEWAY_URL
+              : trimmedGw
+          );
         }
       } catch {
         // ignore
@@ -133,28 +229,10 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
     [tagsInput]
   );
 
-  if (!open) return null;
+  const isSkillPackage = prepared?.kind === "skill";
+  const activeCategories = isSkillPackage ? SKILL_CATEGORIES : PLUGIN_CATEGORIES;
 
-  const hydrateFormFromPrepared = (pkg: PreparedPublishPackage) => {
-    setPrepared(pkg);
-    setName(pkg.name || pkg.pluginId);
-    setAuthorName(pkg.authorName || "");
-    const desc = pkg.description?.trim() || "";
-    setTagline(desc.length > 60 ? `${desc.slice(0, 58)}...` : desc);
-    setDescription(desc);
-    setCategory(
-      CATEGORIES.includes(pkg.category as (typeof CATEGORIES)[number])
-        ? pkg.category
-        : "效率工具"
-    );
-    setTagsInput(
-      [pkg.category, pkg.hasAiTools ? "AI 工具" : ""]
-        .filter(Boolean)
-        .join(", ")
-    );
-    setChangelog(`v${pkg.version} 发布`);
-    setShowTechDetails(false);
-  };
+  if (!open) return null;
 
   const handlePickSource = async (isDir: boolean) => {
     if (!isTauriRuntime()) {
@@ -256,8 +334,12 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
   };
 
   const handleSubmit = async () => {
-    if (!prepared || !prepared.ready) return;
-    if (!name.trim() || !tagline.trim()) {
+    if (!prepared || !prepared.ready || !nonTestConfirmed) return;
+    const finalDesc = description.trim() || tagline.trim();
+    const finalTagline =
+      tagline.trim() ||
+      (finalDesc.length > 60 ? `${finalDesc.slice(0, 58)}...` : finalDesc);
+    if (!name.trim() || !finalDesc) {
       addToast(t("marketplace.publishFieldsRequiredToast"), "warning");
       setStep(2);
       return;
@@ -285,8 +367,8 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
       const meta = {
         stagingId: prepared.stagingId,
         name: name.trim(),
-        tagline: tagline.trim(),
-        description: description.trim() || tagline.trim(),
+        tagline: finalTagline,
+        description: finalDesc,
         category,
         tags: parsedTags,
         changelog: changelog.trim(),
@@ -305,6 +387,10 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
       setPublishPhase(totalPhases);
       setSubmitResult(res);
       setStep(4);
+      if (channel === "gateway") {
+        void usePluginStore.getState().refreshManagedPlugins();
+        void usePluginStore.getState().fetchSubmissionStatuses();
+      }
       addToast(t("marketplace.publishSuccessToast"), "success");
     } catch (err) {
       addToast(
@@ -320,10 +406,7 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
   };
 
   const handleReset = () => {
-    setStep(1);
-    setPrepared(null);
-    setSubmitResult(null);
-    setPublishPhase(0);
+    resetAllState();
   };
 
   const gatewayPhases = [
@@ -511,12 +594,27 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                         />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[13.5px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                             {prepared.name}
                           </span>
                           <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant">
                             v{prepared.version}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap ${
+                              isSkillPackage
+                                ? "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25"
+                                : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant"
+                            }`}
+                          >
+                            {isSkillPackage
+                              ? isEn
+                                ? "Pure AI Skill · No-code"
+                                : "纯 AI 技能 · 免代码"
+                              : isEn
+                                ? "Feature Plugin"
+                                : "功能插件"}
                           </span>
                         </div>
                         <div className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[380px]">
@@ -636,14 +734,36 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
 
                 <div className="flex flex-col gap-1">
                   <label className="text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                    {isEn
+                      ? "Functional Description (shown on marketplace card)"
+                      : "功能简介（显示在市场卡片上）"}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={t("marketplace.publishFieldTaglinePlaceholder")}
+                    className="p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] leading-[19px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-office-blue resize-y"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label className="text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     {t("marketplace.publishFieldTagline")}
+                    <span className="ml-1 text-[11px] opacity-75">
+                      ({isEn ? "optional subtitle" : "可选副标题"})
+                    </span>
                   </label>
                   <input
                     type="text"
                     value={tagline}
                     onChange={(e) => setTagline(e.target.value)}
-                    placeholder={t("marketplace.publishFieldTaglinePlaceholder")}
-                    className="h-9 px-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[13px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-office-blue"
+                    placeholder={
+                      isEn
+                        ? "Auto-derived from description if left empty"
+                        : "留空时自动取功能简介首句"
+                    }
+                    className="h-8 px-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-office-blue"
                   />
                 </div>
 
@@ -652,7 +772,7 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                     {t("marketplace.publishFieldCategory")}
                   </label>
                   <div className="flex flex-wrap gap-1.5">
-                    {CATEGORIES.map((cat) => (
+                    {activeCategories.map((cat) => (
                       <button
                         key={cat}
                         type="button"
@@ -717,6 +837,7 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                     <span>{t("marketplace.publishLivePreviewHint")}</span>
                   </div>
 
+                  {/* v3 Refined Card Layout Preview */}
                   <article className="p-4 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_1px_2px_rgba(15,23,42,0.05)] flex flex-col gap-3">
                     <div className="flex items-start gap-3">
                       <div className="w-10 h-10 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
@@ -731,41 +852,49 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                           <span className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                             {name.trim() || prepared.name}
                           </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
                           <span className="px-1.5 py-0.5 rounded-full border border-office-blue/30 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10px] font-medium whitespace-nowrap">
                             {t("marketplace.trustCommunity")}
                           </span>
-                        </div>
-                        <div className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 truncate">
-                          {authorName.trim() || "Community"} · {category} · v{prepared.version}
+                          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                            {category} · v{prepared.version}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    <p className="text-[12.5px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-2">
-                      {tagline.trim() || t("marketplace.publishFieldTaglinePlaceholder")}
+                    <p className="text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-3 min-h-[57px]">
+                      {description.trim() ||
+                        tagline.trim() ||
+                        t("marketplace.publishFieldTaglinePlaceholder")}
                     </p>
 
-                    <div className="flex flex-wrap gap-1">
-                      {parsedTags.slice(0, 3).map((tg) => (
-                        <span
-                          key={tg}
-                          className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                        >
-                          #{tg}
+                    <div className="pt-2.5 border-t border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex items-center justify-between gap-2 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <div className="flex items-center gap-1.5 min-w-0 truncate">
+                        <span className="inline-flex items-center gap-0.5 shrink-0">
+                          <Star className="w-3 h-3 opacity-60" />
+                          <span>{t("marketplace.noRatingYet")}</span>
                         </span>
-                      ))}
-                      {(prepared.hasAiTools || prepared.hasAiSkills) && (
-                        <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10.5px] font-medium">
-                          AI
-                        </span>
-                      )}
-                    </div>
+                        <span className="opacity-40">·</span>
+                        <span className="font-mono shrink-0">↓ 0</span>
+                      </div>
 
-                    <div className="pt-2.5 border-t border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex items-center justify-between text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <span>{formatBytesCompact(prepared.sizeBytes)}</span>
-                      <span className="h-7 px-3 rounded-full bg-office-blue text-white text-[12px] font-medium inline-flex items-center">
-                        {t("marketplace.installBtn")}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isSkillPackage ? (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[10px] font-medium whitespace-nowrap">
+                            {isEn ? "SKILL.md" : "纯 SKILL.md"}
+                          </span>
+                        ) : prepared.hasAiTools || prepared.hasAiSkills ? (
+                          <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10px] font-medium whitespace-nowrap">
+                            AI
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {formatBytesCompact(prepared.sizeBytes)}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </article>
                 </div>
@@ -1068,6 +1197,13 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                 </div>
               </div>
 
+              {submitResult.manageTokenSaved && (
+                <div className="w-full p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[12px] leading-[18px] flex items-start gap-2 text-left">
+                  <KeyRound className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{t("marketplace.manageTokenSavedHint")}</span>
+                </div>
+              )}
+
               <div className="flex items-center gap-2.5 pt-1">
                 <button
                   type="button"
@@ -1090,7 +1226,20 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
 
         {/* Footer */}
         {step < 4 && (
-          <div className="px-5 py-3.5 border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3 shrink-0">
+          <div className="px-5 py-3.5 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3 shrink-0">
+            {step === 3 && (
+              <label className="flex items-start gap-2 text-[12px] leading-[18px] text-light-on-surface dark:text-dark-on-surface cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={nonTestConfirmed}
+                  disabled={publishing}
+                  onChange={(e) => setNonTestConfirmed(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-office-blue shrink-0 cursor-pointer"
+                />
+                <span>{t("marketplace.gov.nonTestConfirm")}</span>
+              </label>
+            )}
+            <div className="flex items-center justify-between gap-3">
             <div>
               {step > 1 ? (
                 <button
@@ -1123,7 +1272,7 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    if (!name.trim() || !tagline.trim()) {
+                    if (!name.trim() || !(description.trim() || tagline.trim())) {
                       addToast(t("marketplace.publishFieldsRequiredToast"), "warning");
                       return;
                     }
@@ -1137,7 +1286,7 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
               {step === 3 && (
                 <button
                   type="button"
-                  disabled={publishing}
+                  disabled={publishing || !nonTestConfirmed}
                   onClick={() => void handleSubmit()}
                   className="h-9 px-5 rounded-lg bg-office-blue text-white text-[13px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-55"
                 >
@@ -1155,6 +1304,7 @@ export function PublishPluginModal({ open, onClose }: PublishPluginModalProps) {
                   </span>
                 </button>
               )}
+            </div>
             </div>
           </div>
         )}

@@ -265,11 +265,13 @@ export const CalloutExtension = Node.create({
 
   renderHTML({ node, HTMLAttributes }) {
     const variant = normalizeCalloutVariant(node.attrs.variant);
+    const meta = getCalloutVariantMeta(variant);
     return [
       "div",
       mergeAttributes(HTMLAttributes, {
         "data-callout": "",
         "data-callout-variant": variant,
+        "data-callout-label": meta.label,
         class: `uo-callout uo-callout-${variant}`,
       }),
       0,

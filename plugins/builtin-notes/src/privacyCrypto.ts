@@ -476,7 +476,21 @@ export function generateSalt(): string {
   return bytesToHex(randomBytes(16));
 }
 
-export async function hashPassword(password: string, salt: string): Promise<string> {
+const PBKDF2_HASH_PREFIX = "pbkdf2-v1:";
+const FALLBACK_HASH_PREFIX = "pbkdf2-fb-v1:";
+const FALLBACK_PASSWORD_HASH_ROUNDS = 16_384;
+
+function hashPasswordFallback(password: string, salt: string): string {
+  const pwBytes = utf8ToBytes(password);
+  const saltBytes = utf8ToBytes(salt);
+  let state = hmacSha256Bytes(pwBytes, concatBytes(saltBytes, utf8ToBytes(":uoffice:auth:v1")));
+  for (let i = 1; i < FALLBACK_PASSWORD_HASH_ROUNDS; i++) {
+    state = hmacSha256Bytes(pwBytes, concatBytes(state, saltBytes));
+  }
+  return `${FALLBACK_HASH_PREFIX}${bytesToHex(state)}`;
+}
+
+async function hashPasswordLegacySha256(password: string, salt: string): Promise<string> {
   const bytes = utf8ToBytes(`${salt}:${password}`);
   const subtle =
     typeof globalThis !== "undefined" ? globalThis.crypto?.subtle : undefined;
@@ -485,10 +499,47 @@ export async function hashPassword(password: string, salt: string): Promise<stri
       const digest = await subtle.digest("SHA-256", bytes);
       return bytesToHex(new Uint8Array(digest));
     } catch {
-      // Fall back to pure-JS SHA-256 if SubtleCrypto fails in restricted contexts
+      // Fall back to pure-JS SHA-256
     }
   }
   return sha256Fallback(bytes);
+}
+
+export function isLegacyPasswordHash(hash: string): boolean {
+  return (
+    Boolean(hash) &&
+    !hash.startsWith(PBKDF2_HASH_PREFIX) &&
+    !hash.startsWith(FALLBACK_HASH_PREFIX)
+  );
+}
+
+export async function hashPassword(password: string, salt: string): Promise<string> {
+  const subtle = getSubtleCrypto();
+  if (subtle && typeof subtle.deriveBits === "function") {
+    try {
+      const keyMaterial = await subtle.importKey(
+        "raw",
+        utf8ToBytes(password),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+      );
+      const bits = await subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt: utf8ToBytes(`${salt}:uoffice:auth:v1`),
+          iterations: PBKDF2_ITERATIONS,
+          hash: "SHA-256",
+        },
+        keyMaterial,
+        256
+      );
+      return `${PBKDF2_HASH_PREFIX}${bytesToHex(new Uint8Array(bits))}`;
+    } catch {
+      // Fall through to hardened pure-JS HMAC-SHA256 KDF
+    }
+  }
+  return hashPasswordFallback(password, salt);
 }
 
 export async function verifyPassword(
@@ -497,8 +548,20 @@ export async function verifyPassword(
   expectedHash: string
 ): Promise<boolean> {
   if (!expectedHash) return false;
-  const computed = await hashPassword(password, salt);
-  return timingSafeEqual(computed.toLowerCase(), expectedHash.toLowerCase());
+  if (expectedHash.startsWith(PBKDF2_HASH_PREFIX)) {
+    const computed = await hashPassword(password, salt);
+    if (computed.startsWith(PBKDF2_HASH_PREFIX)) {
+      return timingSafeEqual(computed.toLowerCase(), expectedHash.toLowerCase());
+    }
+    return false;
+  }
+  if (expectedHash.startsWith(FALLBACK_HASH_PREFIX)) {
+    const computed = hashPasswordFallback(password, salt);
+    return timingSafeEqual(computed.toLowerCase(), expectedHash.toLowerCase());
+  }
+  // Backward compatibility for legacy single-round SHA-256 vault password hashes
+  const legacyComputed = await hashPasswordLegacySha256(password, salt);
+  return timingSafeEqual(legacyComputed.toLowerCase(), expectedHash.toLowerCase());
 }
 
 export async function encryptText(

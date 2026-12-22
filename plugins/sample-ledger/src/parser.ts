@@ -46,7 +46,7 @@ export function inferCategory(
   if (/酒店|住宿|宾馆|民宿|希尔顿|亚朵|全季|hotel|lodging|airbnb/i.test(text)) {
     return pick(["酒店住宿", "差旅交通", "交通住宿"], "差旅交通");
   }
-  if (/高铁|机票|航班|火车|打车|滴滴|出租|地铁|公交|差旅|交通|加油|停车|rail|train|flight|airline|taxi|uber|lyft|travel|transit|subway|metro/i.test(text)) {
+  if (/高铁|机票|航班|火车|打车|滴滴|出租|地铁|公交|差旅|交通|加油|停车|高速|过路费|通行费|rail|train|flight|airline|taxi|uber|lyft|travel|transit|subway|metro|toll/i.test(text)) {
     return pick(["差旅交通", "交通出行", "交通住宿"], "差旅交通");
   }
   if (/餐|饭|午|晚|早|茶歇|咖啡|奶茶|招待|聚餐|食堂|外卖|盒马|生鲜|水果|lunch|dinner|breakfast|meal|coffee|tea|dining|catering|restaurant|food/i.test(text)) {
@@ -88,23 +88,27 @@ export function parseQuickEntryText(
   const raw = rawInput.trim();
   if (!raw) return null;
 
-  const today = defaultDate || getTodayIso();
-  let date = today;
+  const realToday = getTodayIso();
+  const fallbackDate = defaultDate || realToday;
+  let date = fallbackDate;
   let working = raw;
 
-  // 1. Extract explicit ISO date YYYY-MM-DD or MM-DD / MM/DD
+  // 1. Extract explicit ISO date YYYY-MM-DD, or relative date anchored to REAL today (not viewed month)
   const isoMatch = working.match(/\b(\d{4}-\d{2}-\d{2})\b/);
   if (isoMatch) {
     date = isoMatch[1];
     working = working.replace(isoMatch[0], " ");
+  } else if (/大前天|3\s*days?\s*ago/i.test(working)) {
+    date = addDaysIso(realToday, -3);
+    working = working.replace(/大前天|3\s*days?\s*ago/gi, " ");
   } else if (/前天|2\s*days?\s*ago/i.test(working)) {
-    date = addDaysIso(today, -2);
+    date = addDaysIso(realToday, -2);
     working = working.replace(/前天|2\s*days?\s*ago/gi, " ");
   } else if (/昨天|昨日|yesterday/i.test(working)) {
-    date = addDaysIso(today, -1);
+    date = addDaysIso(realToday, -1);
     working = working.replace(/昨天|昨日|yesterday/gi, " ");
   } else if (/今天|今日|today/i.test(working)) {
-    date = today;
+    date = realToday;
     working = working.replace(/今天|今日|today/gi, " ");
   }
 

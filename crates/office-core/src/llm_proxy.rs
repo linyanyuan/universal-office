@@ -1297,6 +1297,50 @@ pub fn build_http_client(
     builder.build().map_err(AppError::from)
 }
 
+/// Builds a direct `reqwest::Client` that bypasses all environment and OS system proxies.
+pub fn build_direct_http_client(timeout_secs: Option<u64>) -> AppResult<reqwest::Client> {
+    let total_secs = timeout_secs.unwrap_or(60).max(1);
+    let connect_secs = total_secs.min(20).max(5);
+    reqwest::Client::builder()
+        .user_agent("UniversalOffice/1.0")
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .timeout(Duration::from_secs(total_secs))
+        .no_proxy()
+        .build()
+        .map_err(AppError::from)
+}
+
+/// Returns `true` when either an environment proxy or an OS system proxy is active.
+pub fn has_active_proxy() -> bool {
+    has_env_proxy() || detect_system_proxy().is_some()
+}
+
+/// Sends an HTTP request via the proxy-aware client; if an active proxy fails at transport level
+/// or returns a proxy gateway error (502/503/504), transparently retries once via a direct
+/// `no_proxy()` client so broken proxy rules cannot block directly reachable endpoints.
+pub async fn send_with_direct_fallback<F>(
+    timeout_secs: Option<u64>,
+    mut build_req: F,
+) -> AppResult<reqwest::Response>
+where
+    F: FnMut(&reqwest::Client) -> reqwest::RequestBuilder,
+{
+    let client = build_http_client(timeout_secs, None)?;
+    let first = build_req(&client).send().await;
+    let should_retry_direct = match &first {
+        Err(_) => true,
+        Ok(resp) => matches!(resp.status().as_u16(), 502 | 503 | 504),
+    };
+    if should_retry_direct && has_active_proxy() {
+        if let Ok(direct_client) = build_direct_http_client(timeout_secs) {
+            if let Ok(direct_resp) = build_req(&direct_client).send().await {
+                return Ok(direct_resp);
+            }
+        }
+    }
+    first.map_err(|e| AppError::Network(e.to_string()))
+}
+
 fn build_streaming_http_client(
     timeout_secs: Option<u64>,
     proxy_url: Option<&str>,

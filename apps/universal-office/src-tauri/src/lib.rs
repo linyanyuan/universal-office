@@ -1,4 +1,5 @@
 mod commands;
+mod dev_watcher;
 mod protocol;
 mod tray;
 mod window_state;
@@ -45,7 +46,23 @@ pub fn run() {
             if let Err(err) = core.system_repair_autostart() {
                 tracing::warn!("Failed to repair autostart executable path: {}", err);
             }
+            #[cfg(not(target_os = "android"))]
+            if let Some(main_window) = app.get_webview_window("main") {
+                let core_for_drag = core.clone();
+                main_window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                        paths, ..
+                    }) = event
+                    {
+                        if let Err(err) = core_for_drag.register_dropped_paths(paths) {
+                            tracing::warn!("Failed to register dropped file paths: {}", err);
+                        }
+                    }
+                });
+            }
+            let dev_watcher = dev_watcher::DevWatcher::spawn(core.clone(), app.handle().clone());
             app.manage(core);
+            app.manage(dev_watcher);
 
             let tray_controller = tray::TrayController::new(default_dir.clone());
             tray_controller.setup_tray(app);
@@ -69,6 +86,8 @@ pub fn run() {
             commands::plugin_pick_uop_file,
             commands::plugin_install_local,
             commands::plugin_install_dir_preview,
+            commands::plugin_pick_skill_md_file,
+            commands::plugin_install_skill_md,
             commands::plugin_fetch_registry,
             commands::plugin_download_and_preview,
             commands::plugin_cancel_staging,
@@ -79,12 +98,28 @@ pub fn run() {
             commands::plugin_list_skills,
             commands::plugin_read_skill,
             commands::plugin_pick_dir,
+            commands::plugin_dev_mount_dir,
+            commands::plugin_dev_unmount_dir,
+            commands::plugin_dev_list_mounts,
+            commands::plugin_dev_refresh_manifest,
+            commands::plugin_dev_set_auto_reload,
             commands::plugin_publish_prepare,
             commands::plugin_publish_export_uop,
             commands::plugin_publish_github_token_status,
             commands::plugin_publish_set_github_token,
             commands::plugin_publish_via_gateway,
             commands::plugin_publish_via_github,
+            commands::plugin_publish_prepare_skill,
+            commands::plugin_publish_list_managed,
+            commands::plugin_publish_unpublish,
+            commands::plugin_publish_fetch_statuses,
+            commands::plugin_publish_withdraw,
+            commands::plugin_admin_status,
+            commands::plugin_admin_set_token,
+            commands::plugin_admin_clear_token,
+            commands::plugin_admin_list_queue,
+            commands::plugin_admin_moderate,
+            commands::plugin_market_api,
             commands::storage_kv_get,
             commands::storage_kv_set,
             commands::storage_kv_del,
@@ -109,7 +144,13 @@ pub fn run() {
             commands::file_pick_and_register,
             commands::file_read_binary,
             commands::file_write_binary,
+            commands::file_save_as,
             commands::file_read_image_data_url,
+            commands::file_read_dropped_text,
+            commands::notes_prepare_external_file,
+            commands::notes_check_external_file,
+            commands::file_reveal_in_explorer,
+            commands::file_open_default,
             commands::net_proxy_fetch,
             commands::system_get_info,
             commands::system_open_data_dir,

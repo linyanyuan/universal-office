@@ -51,7 +51,15 @@ export const SAMPLE_LEDGER_MANIFEST: PluginManifest = {
         id: "ledger.add",
         title: "记一笔收支流水",
         shortcut: "Mod+Shift+L",
+        icon: "plus-circle",
+        category: "plugin",
       },
+    ],
+    radialCommands: [
+      "ledger.add",
+      "host.commandPalette",
+      "host.toggleCopilot",
+      "host.openSettings",
     ],
     skills: [
       {

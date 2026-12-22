@@ -7,6 +7,7 @@ import {
   generateSalt,
   hashPassword,
   isEncryptedPayload,
+  isLegacyPasswordHash,
   verifyPassword,
   type EncryptedPayload,
 } from "./privacyCrypto";
@@ -17,6 +18,22 @@ export type QuickFilter = "all" | "starred" | "private" | "trash";
 export type NoteSortBy = "updatedAt" | "createdAt" | "title";
 export type PageWidthMode = "standard" | "wide";
 export type SidebarViewMode = "tree" | "list";
+export type NotePaneId = "left" | "right";
+
+export interface NoteTabGroupState {
+  tabs: string[];
+  activeIndex: number;
+}
+
+export interface ClosedTabRecord {
+  noteId: string;
+  pane: NotePaneId;
+}
+
+export interface NotesPanesState {
+  left: NoteTabGroupState;
+  right: NoteTabGroupState | null;
+}
 
 export interface FolderRecord {
   id: string;
@@ -72,9 +89,14 @@ export interface NotesState {
   pageWidth: PageWidthMode;
   focusMode: boolean;
   hydrated: boolean;
+  saveStatus: "saved" | "saving";
   vaultLock: VaultLockConfig | null;
   unlockedNoteIds: string[];
   snapshotsByNoteId: Record<string, NoteSnapshot[]>;
+  panes: NotesPanesState;
+  focusedPane: NotePaneId;
+  splitRatio: number;
+  recentlyClosedTabs: ClosedTabRecord[];
 }
 
 interface PersistedNotesV2 {
@@ -89,6 +111,8 @@ interface PersistedNotesV2 {
   pageWidth?: PageWidthMode;
   vaultLock?: VaultLockConfig | null;
   snapshotsByNoteId?: Record<string, NoteSnapshot[]>;
+  panes?: NotesPanesState;
+  splitRatio?: number;
 }
 
 interface LegacyFolderV1 {
@@ -116,8 +140,13 @@ interface LegacyNotesV1 {
 }
 
 const KV_KEY = "notes.state.v2";
+const SNAPSHOTS_KV_KEY = "notes.snapshots.v1";
 const LEGACY_KV_KEY = "notes.state.v1";
 const LEGACY_SEED_CLEANED_KV_KEY = "notes.legacy_seed_cleaned.v1";
+const PERSIST_DEBOUNCE_MS = 350;
+const AUTO_SNAPSHOT_MIN_CHARS = 20;
+const AUTO_SNAPSHOT_MIN_DELTA_CHARS = 80;
+const AUTO_SNAPSHOT_FAST_INTERVAL_MS = 60_000;
 const LEGACY_SEED_NOTE_IDS = new Set([
   "note-budget",
   "note-weekly",
@@ -132,6 +161,227 @@ const LEGACY_SEED_FOLDER_IDS = new Set([
 ]);
 const MAX_SNAPSHOTS_PER_NOTE = 15;
 const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60_000;
+const MAX_CLOSED_TABS = 15;
+const MIN_SPLIT_RATIO = 0.3;
+const MAX_SPLIT_RATIO = 0.7;
+
+function clampSplitRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
+}
+
+function createInitialPanes(activeNoteId: string): NotesPanesState {
+  return {
+    left: {
+      tabs: activeNoteId ? [activeNoteId] : [],
+      activeIndex: 0,
+    },
+    right: null,
+  };
+}
+
+function getGroupActiveNoteId(group: NoteTabGroupState | null): string {
+  if (!group || group.tabs.length === 0) return "";
+  const idx = Math.max(0, Math.min(group.activeIndex, group.tabs.length - 1));
+  return group.tabs[idx] ?? "";
+}
+
+function resolveFocusedNoteId(panes: NotesPanesState, focusedPane: NotePaneId): string {
+  if (focusedPane === "right" && panes.right) {
+    return getGroupActiveNoteId(panes.right) || getGroupActiveNoteId(panes.left);
+  }
+  return getGroupActiveNoteId(panes.left) || getGroupActiveNoteId(panes.right);
+}
+
+function sanitizeTabGroup(raw: unknown, validNoteIds: Set<string>): NoteTabGroupState {
+  if (!raw || typeof raw !== "object") {
+    return { tabs: [], activeIndex: 0 };
+  }
+  const candidate = raw as Partial<NoteTabGroupState>;
+  const rawTabs = Array.isArray(candidate.tabs) ? candidate.tabs : [];
+  const rawActiveIdx =
+    typeof candidate.activeIndex === "number" && Number.isFinite(candidate.activeIndex)
+      ? Math.trunc(candidate.activeIndex)
+      : 0;
+  const tabs: string[] = [];
+  let activeIndex = 0;
+  for (let i = 0; i < rawTabs.length; i += 1) {
+    const id = rawTabs[i];
+    if (typeof id === "string" && validNoteIds.has(id)) {
+      if (i === rawActiveIdx) {
+        activeIndex = tabs.length;
+      } else if (i < rawActiveIdx) {
+        activeIndex = tabs.length + 1;
+      }
+      tabs.push(id);
+    }
+  }
+  if (tabs.length === 0) {
+    return { tabs: [], activeIndex: 0 };
+  }
+  return {
+    tabs,
+    activeIndex: Math.max(0, Math.min(activeIndex, tabs.length - 1)),
+  };
+}
+
+function normalizePanes(
+  rawPanes: unknown,
+  notes: NoteRecord[],
+  fallbackActiveNoteId: string
+): NotesPanesState {
+  const validNoteIds = new Set(notes.map((n) => n.id));
+  const safeFallback =
+    fallbackActiveNoteId && validNoteIds.has(fallbackActiveNoteId)
+      ? fallbackActiveNoteId
+      : notes.find((n) => !n.trashed)?.id ?? notes[0]?.id ?? "";
+
+  if (!rawPanes || typeof rawPanes !== "object") {
+    return createInitialPanes(safeFallback);
+  }
+  const candidate = rawPanes as Partial<NotesPanesState>;
+  let left = sanitizeTabGroup(candidate.left, validNoteIds);
+  let right: NoteTabGroupState | null = candidate.right
+    ? sanitizeTabGroup(candidate.right, validNoteIds)
+    : null;
+
+  if (right && right.tabs.length === 0) {
+    right = null;
+  }
+  if (left.tabs.length === 0 && right) {
+    left = right;
+    right = null;
+  }
+  if (left.tabs.length === 0 && safeFallback) {
+    left = { tabs: [safeFallback], activeIndex: 0 };
+  }
+  return { left, right };
+}
+
+function removeTabFromGroup(group: NoteTabGroupState, tabIndex: number): NoteTabGroupState {
+  if (group.tabs.length === 0) return { tabs: [], activeIndex: 0 };
+  const clampedIdx = Math.max(0, Math.min(tabIndex, group.tabs.length - 1));
+  const tabs = group.tabs.filter((_, i) => i !== clampedIdx);
+  if (tabs.length === 0) return { tabs: [], activeIndex: 0 };
+  let activeIndex = group.activeIndex;
+  if (clampedIdx < activeIndex) {
+    activeIndex -= 1;
+  } else if (clampedIdx === activeIndex) {
+    activeIndex = Math.min(activeIndex, tabs.length - 1);
+  }
+  return {
+    tabs,
+    activeIndex: Math.max(0, Math.min(activeIndex, tabs.length - 1)),
+  };
+}
+
+function filterGroupRemovingIds(
+  group: NoteTabGroupState,
+  removedIds: Set<string>
+): NoteTabGroupState {
+  const tabs: string[] = [];
+  let activeIndex = 0;
+  for (let i = 0; i < group.tabs.length; i += 1) {
+    const id = group.tabs[i];
+    if (removedIds.has(id)) continue;
+    if (i < group.activeIndex) {
+      activeIndex = tabs.length + 1;
+    } else if (i === group.activeIndex) {
+      activeIndex = tabs.length;
+    }
+    tabs.push(id);
+  }
+  if (tabs.length === 0) return { tabs: [], activeIndex: 0 };
+  return {
+    tabs,
+    activeIndex: Math.max(0, Math.min(activeIndex, tabs.length - 1)),
+  };
+}
+
+function syncPanesForNoteId(
+  panes: NotesPanesState,
+  focusedPane: NotePaneId,
+  noteId: string
+): { panes: NotesPanesState; focusedPane: NotePaneId } {
+  const targetPane: NotePaneId = focusedPane === "right" && panes.right ? "right" : "left";
+  if (!noteId) {
+    return { panes, focusedPane: targetPane };
+  }
+  const group = targetPane === "right" ? panes.right! : panes.left;
+  const existingIdx = group.tabs.indexOf(noteId);
+  let nextGroup: NoteTabGroupState;
+  if (existingIdx >= 0) {
+    nextGroup = { ...group, activeIndex: existingIdx };
+  } else if (group.tabs.length === 0) {
+    nextGroup = { tabs: [noteId], activeIndex: 0 };
+  } else {
+    const safeIdx = Math.max(0, Math.min(group.activeIndex, group.tabs.length - 1));
+    const tabs = [...group.tabs];
+    tabs[safeIdx] = noteId;
+    nextGroup = { tabs, activeIndex: safeIdx };
+  }
+  return {
+    panes:
+      targetPane === "right"
+        ? { ...panes, right: nextGroup }
+        : { ...panes, left: nextGroup },
+    focusedPane: targetPane,
+  };
+}
+
+function appendNoteToPane(
+  panes: NotesPanesState,
+  pane: NotePaneId,
+  noteId: string
+): { panes: NotesPanesState; focusedPane: NotePaneId } {
+  const targetPane: NotePaneId = pane === "right" && panes.right ? "right" : "left";
+  const group = targetPane === "right" ? panes.right! : panes.left;
+  const tabs = [...group.tabs, noteId];
+  const nextGroup: NoteTabGroupState = { tabs, activeIndex: tabs.length - 1 };
+  return {
+    panes:
+      targetPane === "right"
+        ? { ...panes, right: nextGroup }
+        : { ...panes, left: nextGroup },
+    focusedPane: targetPane,
+  };
+}
+
+function pruneNoteIdsFromPanes(
+  panes: NotesPanesState,
+  focusedPane: NotePaneId,
+  removedIds: Set<string>,
+  fallbackNoteId: string
+): { panes: NotesPanesState; focusedPane: NotePaneId; activeNoteId: string } {
+  let left = filterGroupRemovingIds(panes.left, removedIds);
+  let right = panes.right ? filterGroupRemovingIds(panes.right, removedIds) : null;
+  let nextFocused: NotePaneId = focusedPane;
+
+  if (right && right.tabs.length === 0) {
+    right = null;
+    if (nextFocused === "right") nextFocused = "left";
+  }
+  if (left.tabs.length === 0 && right) {
+    left = right;
+    right = null;
+    nextFocused = "left";
+  }
+  if (left.tabs.length === 0 && fallbackNoteId) {
+    left = { tabs: [fallbackNoteId], activeIndex: 0 };
+    nextFocused = "left";
+  }
+  const nextPanes: NotesPanesState = { left, right };
+  const activeNoteId = resolveFocusedNoteId(nextPanes, nextFocused) || fallbackNoteId;
+  return { panes: nextPanes, focusedPane: nextFocused, activeNoteId };
+}
+
+function pushClosedTabs(
+  existing: ClosedTabRecord[],
+  records: ClosedTabRecord[]
+): ClosedTabRecord[] {
+  if (records.length === 0) return existing;
+  return [...records, ...existing].slice(0, MAX_CLOSED_TABS);
+}
 
 function normalizeTag(raw: string): string {
   return raw.replace(/^#+/, "").trim();
@@ -280,9 +530,14 @@ function createEmptyState(): NotesState {
     pageWidth: "standard",
     focusMode: false,
     hydrated: false,
+    saveStatus: "saved",
     vaultLock: null,
     unlockedNoteIds: [],
     snapshotsByNoteId: {},
+    panes: createInitialPanes(""),
+    focusedPane: "left",
+    splitRatio: 0.5,
+    recentlyClosedTabs: [],
   };
 }
 
@@ -438,9 +693,40 @@ class NotesStore {
   private pendingEncryptionPromises = new Set<Promise<void>>();
   private pendingEncryptionIds = new Set<string>();
   private persistChain: Promise<void> = Promise.resolve();
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistDirty = false;
+  private snapshotsPersistChain: Promise<void> = Promise.resolve();
+  private snapshotsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  private snapshotsDirty = false;
 
   // Auto-snapshot throttle tracker per note
   private lastAutoSnapshotAt = new Map<string, number>();
+  private initializedAutoSnapshotNoteIds = new Set<string>();
+
+  // Short-lived command queue so commands triggered while NotesView is unmounted still run
+  private pendingCommands: Array<{ command: string; enqueuedAt: number }> = [];
+  private static readonly PENDING_COMMAND_TTL_MS = 3_000;
+
+  enqueuePendingCommand(command: string): void {
+    const trimmed = command.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    this.pendingCommands = this.pendingCommands.filter(
+      (item) => now - item.enqueuedAt <= NotesStore.PENDING_COMMAND_TTL_MS
+    );
+    this.pendingCommands.push({ command: trimmed, enqueuedAt: now });
+  }
+
+  consumePendingCommand(): string | null {
+    const now = Date.now();
+    while (this.pendingCommands.length > 0) {
+      const next = this.pendingCommands.shift()!;
+      if (now - next.enqueuedAt <= NotesStore.PENDING_COMMAND_TTL_MS) {
+        return next.command;
+      }
+    }
+    return null;
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -461,16 +747,32 @@ class NotesStore {
     }
   }
 
-  private setState(next: NotesState, options?: { persist?: boolean }): void {
+  private setState(
+    next: NotesState,
+    options?: {
+      persist?: boolean;
+      debouncedPersist?: boolean;
+      persistSnapshots?: boolean;
+    }
+  ): void {
     const prev = this.state;
     this.state = next;
     this.emit();
     if (options?.persist) {
-      void this.persist();
+      if (options.debouncedPersist) {
+        this.schedulePersist();
+      } else {
+        void this.persist();
+      }
+    }
+    if (options?.persistSnapshots) {
+      this.schedulePersistSnapshots();
     }
     if (
       this.ctx &&
-      (prev.activeNoteId !== next.activeNoteId || prev.notes !== next.notes)
+      (prev.activeNoteId !== next.activeNoteId ||
+        prev.notes !== next.notes ||
+        prev.panes !== next.panes)
     ) {
       if (this.contextNotifyTimer) clearTimeout(this.contextNotifyTimer);
       this.contextNotifyTimer = setTimeout(() => {
@@ -489,10 +791,8 @@ class NotesStore {
   }
 
   private buildPersistedPayload(): PersistedNotesV2 {
-    const privateNoteIds = new Set<string>();
     const notes: NoteRecord[] = this.state.notes.map((n) => {
       if (n.isPrivate) {
-        privateNoteIds.add(n.id);
         // Never persist plaintext content when encryptedContent exists or encryption is in flight
         if (n.encryptedContent || this.pendingEncryptionIds.has(n.id)) {
           return {
@@ -503,12 +803,6 @@ class NotesStore {
       }
       return n;
     });
-
-    const snapshotsByNoteId: Record<string, NoteSnapshot[]> = {};
-    for (const [noteId, list] of Object.entries(this.state.snapshotsByNoteId)) {
-      if (privateNoteIds.has(noteId) || list.length === 0) continue;
-      snapshotsByNoteId[noteId] = list.slice(0, MAX_SNAPSHOTS_PER_NOTE);
-    }
 
     return {
       folders: this.state.folders,
@@ -521,11 +815,62 @@ class NotesStore {
       sortBy: this.state.sortBy,
       pageWidth: this.state.pageWidth,
       vaultLock: this.state.vaultLock,
-      snapshotsByNoteId,
+      panes: this.state.panes,
+      splitRatio: this.state.splitRatio,
     };
   }
 
+  private buildPersistedSnapshotsPayload(): Record<string, NoteSnapshot[]> {
+    const privateNoteIds = new Set(
+      this.state.notes.filter((n) => n.isPrivate).map((n) => n.id)
+    );
+    const validNoteIds = new Set(this.state.notes.map((n) => n.id));
+    const snapshotsByNoteId: Record<string, NoteSnapshot[]> = {};
+    for (const [noteId, list] of Object.entries(this.state.snapshotsByNoteId)) {
+      if (privateNoteIds.has(noteId) || !validNoteIds.has(noteId) || list.length === 0) {
+        continue;
+      }
+      snapshotsByNoteId[noteId] = list.slice(0, MAX_SNAPSHOTS_PER_NOTE);
+    }
+    return snapshotsByNoteId;
+  }
+
+  private schedulePersist(): void {
+    this.persistDirty = true;
+    if (this.state.saveStatus !== "saving") {
+      this.state = { ...this.state, saveStatus: "saving" };
+      this.emit();
+    }
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+    }
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      if (this.persistDirty) {
+        void this.persist();
+      }
+    }, PERSIST_DEBOUNCE_MS);
+  }
+
+  private schedulePersistSnapshots(): void {
+    this.snapshotsDirty = true;
+    if (this.snapshotsPersistTimer !== null) {
+      clearTimeout(this.snapshotsPersistTimer);
+    }
+    this.snapshotsPersistTimer = setTimeout(() => {
+      this.snapshotsPersistTimer = null;
+      if (this.snapshotsDirty) {
+        void this.persistSnapshots();
+      }
+    }, PERSIST_DEBOUNCE_MS);
+  }
+
   private persist(): Promise<void> {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.persistDirty = false;
     if (!this.ctx) return Promise.resolve();
     const ctx = this.ctx;
     const run = async () => {
@@ -534,17 +879,55 @@ class NotesStore {
         await ctx.storage.kv.set(KV_KEY, payload);
       } catch {
         // Non-fatal fallback if KV storage is temporarily unavailable
+      } finally {
+        if (
+          !this.persistDirty &&
+          this.persistTimer === null &&
+          this.state.saveStatus !== "saved"
+        ) {
+          this.state = { ...this.state, saveStatus: "saved" };
+          this.emit();
+        }
       }
     };
     this.persistChain = this.persistChain.then(run, run);
     return this.persistChain;
   }
 
+  private persistSnapshots(): Promise<void> {
+    if (this.snapshotsPersistTimer !== null) {
+      clearTimeout(this.snapshotsPersistTimer);
+      this.snapshotsPersistTimer = null;
+    }
+    this.snapshotsDirty = false;
+    if (!this.ctx) return Promise.resolve();
+    const ctx = this.ctx;
+    const run = async () => {
+      const payload = this.buildPersistedSnapshotsPayload();
+      try {
+        await ctx.storage.kv.set(SNAPSHOTS_KV_KEY, payload);
+      } catch {
+        // Non-fatal fallback if KV storage is temporarily unavailable
+      }
+    };
+    this.snapshotsPersistChain = this.snapshotsPersistChain.then(run, run);
+    return this.snapshotsPersistChain;
+  }
+
   async flushPersistence(): Promise<void> {
     if (this.pendingEncryptionPromises.size > 0) {
       await Promise.allSettled(Array.from(this.pendingEncryptionPromises));
     }
-    await this.persistChain;
+    if (this.persistDirty || this.persistTimer !== null) {
+      await this.persist();
+    } else {
+      await this.persistChain;
+    }
+    if (this.snapshotsDirty || this.snapshotsPersistTimer !== null) {
+      await this.persistSnapshots();
+    } else {
+      await this.snapshotsPersistChain;
+    }
   }
 
   private scheduleNoteEncryption(noteId: string, plaintext: string): Promise<void> {
@@ -631,12 +1014,14 @@ class NotesStore {
 
     this.hydratePromise = (async () => {
       let shouldPersist = false;
+      let shouldPersistSnapshots = false;
       let shouldMarkLegacySeedCleaned = false;
       let removedSeedNoteIds: string[] = [];
 
       try {
-        const [savedV2, legacySeedCleaned] = await Promise.all([
+        const [savedV2, savedSnapshots, legacySeedCleaned] = await Promise.all([
           ctx.storage.kv.get<PersistedNotesV2>(KV_KEY),
+          ctx.storage.kv.get<Record<string, NoteSnapshot[]>>(SNAPSHOTS_KV_KEY).catch(() => null),
           ctx.storage.kv.get<boolean>(LEGACY_SEED_CLEANED_KV_KEY).catch(() => false),
         ]);
 
@@ -669,10 +1054,18 @@ class NotesStore {
             };
           });
 
+          const hasLegacyInlineSnapshots = Boolean(
+            savedV2.snapshotsByNoteId &&
+              Object.keys(savedV2.snapshotsByNoteId).length > 0
+          );
           let normalizedSnapshots = normalizeSnapshotsMap(
-            savedV2.snapshotsByNoteId,
+            savedSnapshots ?? savedV2.snapshotsByNoteId,
             normalizedNotes
           );
+          if (hasLegacyInlineSnapshots && !savedSnapshots) {
+            shouldPersist = true;
+            shouldPersistSnapshots = true;
+          }
 
           if (!legacySeedCleaned) {
             const cleaned = purgeLegacySeedData(
@@ -700,11 +1093,23 @@ class NotesStore {
               ? savedV2.vaultLock
               : null;
 
+          const resolvedActiveId = validActive
+            ? savedV2.activeNoteId
+            : fallbackNote?.id ?? "";
+          const normalizedPanes = normalizePanes(
+            savedV2.panes,
+            normalizedNotes,
+            resolvedActiveId
+          );
+          const nextFocusedPane: NotePaneId = "left";
+          const syncedActiveId =
+            resolveFocusedNoteId(normalizedPanes, nextFocusedPane) || resolvedActiveId;
+
           this.state = {
             ...this.state,
             folders: normalizedFolders,
             notes: normalizedNotes,
-            activeNoteId: validActive ? savedV2.activeNoteId : fallbackNote?.id ?? "",
+            activeNoteId: syncedActiveId,
             editorMode: savedV2.editorMode === "markdown" ? "markdown" : "rich",
             sidebarCollapsed: Boolean(savedV2.sidebarCollapsed),
             sidebarViewMode: isValidSidebarViewMode(savedV2.sidebarViewMode)
@@ -717,6 +1122,10 @@ class NotesStore {
             vaultLock: savedVaultLock,
             unlockedNoteIds: [],
             snapshotsByNoteId: normalizedSnapshots,
+            panes: normalizedPanes,
+            focusedPane: nextFocusedPane,
+            splitRatio: clampSplitRatio(savedV2.splitRatio ?? 0.5),
+            recentlyClosedTabs: [],
             hydrated: true,
           };
         } else {
@@ -743,11 +1152,16 @@ class NotesStore {
             const fallbackNote =
               migratedNotes.find((n) => !n.trashed) ?? migratedNotes[0];
 
+            const resolvedActiveId = validActive
+              ? migrated.activeNoteId
+              : fallbackNote?.id ?? "";
+            const migratedPanes = createInitialPanes(resolvedActiveId);
+
             this.state = {
               ...this.state,
               folders: migratedFolders,
               notes: migratedNotes,
-              activeNoteId: validActive ? migrated.activeNoteId : fallbackNote?.id ?? "",
+              activeNoteId: resolvedActiveId,
               sidebarViewMode: "tree",
               sortBy: "updatedAt",
               pageWidth: "standard",
@@ -755,6 +1169,10 @@ class NotesStore {
               vaultLock: null,
               unlockedNoteIds: [],
               snapshotsByNoteId: migratedSnapshots,
+              panes: migratedPanes,
+              focusedPane: "left",
+              splitRatio: 0.5,
+              recentlyClosedTabs: [],
               hydrated: true,
             };
           } else {
@@ -774,6 +1192,9 @@ class NotesStore {
 
       if (shouldPersist) {
         await this.persist();
+      }
+      if (shouldPersistSnapshots) {
+        await this.persistSnapshots();
       }
 
       if (removedSeedNoteIds.length > 0) {
@@ -894,24 +1315,46 @@ class NotesStore {
       ? this.state.activeNoteId
       : fallbackNote?.id ?? "";
 
+    const nextPanes = normalizePanes(
+      savedV2.panes ?? this.state.panes,
+      normalizedNotes,
+      nextActiveNoteId
+    );
+    const nextFocusedPane: NotePaneId =
+      this.state.focusedPane === "right" && nextPanes.right ? "right" : "left";
+    const syncedActiveNoteId =
+      resolveFocusedNoteId(nextPanes, nextFocusedPane) || nextActiveNoteId;
+    const validNoteIdSet = new Set(normalizedNotes.map((n) => n.id));
+    const nextClosedTabs = this.state.recentlyClosedTabs.filter((r) =>
+      validNoteIdSet.has(r.noteId)
+    );
+
     const nextActiveFolderId =
       this.state.activeFolderId && validFolderIds.has(this.state.activeFolderId)
         ? this.state.activeFolderId
         : null;
 
-    const nextSnapshots = savedV2.snapshotsByNoteId
-      ? normalizeSnapshotsMap(savedV2.snapshotsByNoteId, normalizedNotes)
-      : normalizeSnapshotsMap(this.state.snapshotsByNoteId, normalizedNotes);
+    const nextSnapshots = normalizeSnapshotsMap(
+      this.state.snapshotsByNoteId,
+      normalizedNotes
+    );
 
     this.state = {
       ...this.state,
       folders: normalizedFolders,
       notes: normalizedNotes,
-      activeNoteId: nextActiveNoteId,
+      activeNoteId: syncedActiveNoteId,
       activeFolderId: nextActiveFolderId,
       vaultLock: nextVaultLock,
       unlockedNoteIds: nextUnlockedNoteIds,
       snapshotsByNoteId: nextSnapshots,
+      panes: nextPanes,
+      focusedPane: nextFocusedPane,
+      splitRatio:
+        typeof savedV2.splitRatio === "number"
+          ? clampSplitRatio(savedV2.splitRatio)
+          : this.state.splitRatio,
+      recentlyClosedTabs: nextClosedTabs,
       hydrated: true,
     };
 
@@ -1019,6 +1462,27 @@ class NotesStore {
     const valid = await verifyPassword(password, lock.salt, lock.passwordHash);
     if (valid) {
       this.sessionPassword = password;
+      // Seamlessly upgrade legacy single-round SHA-256 hash to PBKDF2 without changing salt/ciphertext
+      if (isLegacyPasswordHash(lock.passwordHash)) {
+        try {
+          const upgradedHash = await hashPassword(password, lock.salt);
+          if (upgradedHash && upgradedHash !== lock.passwordHash) {
+            this.setState(
+              {
+                ...this.state,
+                vaultLock: {
+                  ...lock,
+                  passwordHash: upgradedHash,
+                  updatedAt: Date.now(),
+                },
+              },
+              { persist: true }
+            );
+          }
+        } catch {
+          // Non-fatal hash upgrade failure
+        }
+      }
     }
     return valid;
   }
@@ -1093,10 +1557,13 @@ class NotesStore {
     });
     this.emitContextChangedNow();
 
-    if (shouldPersist) {
-      await this.persist();
-    }
-    return true;
+      if (shouldPersist) {
+        await this.persist();
+      }
+      if (snapshotsChanged) {
+        await this.persistSnapshots();
+      }
+      return true;
   }
 
   lockNote(noteId: string): void {
@@ -1193,12 +1660,15 @@ class NotesStore {
         delete nextSnapshots[noteId];
       }
 
-      this.setState({
-        ...this.state,
-        notes,
-        unlockedNoteIds,
-        snapshotsByNoteId: nextSnapshots,
-      });
+      this.setState(
+        {
+          ...this.state,
+          notes,
+          unlockedNoteIds,
+          snapshotsByNoteId: nextSnapshots,
+        },
+        { persistSnapshots: Boolean(this.state.snapshotsByNoteId[noteId]) }
+      );
 
       await this.persist();
 
@@ -1286,14 +1756,377 @@ class NotesStore {
         ? "all"
         : this.state.quickFilter;
 
+    const synced = syncPanesForNoteId(this.state.panes, this.state.focusedPane, id);
+
     this.setState(
       {
         ...this.state,
         folders,
-        activeNoteId: id,
+        panes: synced.panes,
+        focusedPane: synced.focusedPane,
+        activeNoteId: resolveFocusedNoteId(synced.panes, synced.focusedPane) || id,
         quickFilter: nextQuickFilter,
       },
       { persist: true }
+    );
+  }
+
+  openNoteInNewTab(noteId: string, pane?: NotePaneId): void {
+    const target = this.state.notes.find((n) => n.id === noteId);
+    if (!target) return;
+
+    const targetPane: NotePaneId =
+      pane === "right" && this.state.panes.right
+        ? "right"
+        : pane === "left"
+          ? "left"
+          : this.state.focusedPane === "right" && this.state.panes.right
+            ? "right"
+            : "left";
+
+    const folders = this.expandFolderPathInList(this.state.folders, target.folderId);
+    const nextQuickFilter: QuickFilter = target.trashed
+      ? "trash"
+      : this.state.quickFilter === "trash" ||
+          (this.state.quickFilter === "private" && !target.isPrivate)
+        ? "all"
+        : this.state.quickFilter;
+
+    const appended = appendNoteToPane(this.state.panes, targetPane, noteId);
+
+    this.setState(
+      {
+        ...this.state,
+        folders,
+        panes: appended.panes,
+        focusedPane: appended.focusedPane,
+        activeNoteId: resolveFocusedNoteId(appended.panes, appended.focusedPane) || noteId,
+        quickFilter: nextQuickFilter,
+      },
+      { persist: true }
+    );
+  }
+
+  openNoteInSplit(noteId: string): void {
+    const target = this.state.notes.find((n) => n.id === noteId);
+    if (!target) return;
+
+    const folders = this.expandFolderPathInList(this.state.folders, target.folderId);
+    const nextQuickFilter: QuickFilter = target.trashed
+      ? "trash"
+      : this.state.quickFilter === "trash" ||
+          (this.state.quickFilter === "private" && !target.isPrivate)
+        ? "all"
+        : this.state.quickFilter;
+
+    let nextPanes: NotesPanesState;
+    let nextFocused: NotePaneId;
+    if (this.state.panes.right === null) {
+      nextPanes = {
+        left:
+          this.state.panes.left.tabs.length > 0
+            ? this.state.panes.left
+            : { tabs: [noteId], activeIndex: 0 },
+        right: { tabs: [noteId], activeIndex: 0 },
+      };
+      nextFocused = "right";
+    } else {
+      const otherPane: NotePaneId = this.state.focusedPane === "left" ? "right" : "left";
+      const appended = appendNoteToPane(this.state.panes, otherPane, noteId);
+      nextPanes = appended.panes;
+      nextFocused = appended.focusedPane;
+    }
+
+    this.setState(
+      {
+        ...this.state,
+        folders,
+        panes: nextPanes,
+        focusedPane: nextFocused,
+        activeNoteId: resolveFocusedNoteId(nextPanes, nextFocused) || noteId,
+        quickFilter: nextQuickFilter,
+      },
+      { persist: true }
+    );
+  }
+
+  selectPaneTab(pane: NotePaneId, tabIndex: number): void {
+    const group = pane === "right" ? this.state.panes.right : this.state.panes.left;
+    if (!group || group.tabs.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(tabIndex, group.tabs.length - 1));
+    const noteId = group.tabs[clampedIdx];
+    const target = this.state.notes.find((n) => n.id === noteId);
+    if (!target) return;
+
+    const folders = this.expandFolderPathInList(this.state.folders, target.folderId);
+    const nextQuickFilter: QuickFilter = target.trashed
+      ? "trash"
+      : this.state.quickFilter === "trash" ||
+          (this.state.quickFilter === "private" && !target.isPrivate)
+        ? "all"
+        : this.state.quickFilter;
+
+    const nextGroup: NoteTabGroupState = { ...group, activeIndex: clampedIdx };
+    const nextPanes: NotesPanesState =
+      pane === "right"
+        ? { ...this.state.panes, right: nextGroup }
+        : { ...this.state.panes, left: nextGroup };
+
+    this.setState(
+      {
+        ...this.state,
+        folders,
+        panes: nextPanes,
+        focusedPane: pane,
+        activeNoteId: noteId,
+        quickFilter: nextQuickFilter,
+      },
+      { persist: true }
+    );
+  }
+
+  closePaneTab(pane: NotePaneId, tabIndex: number): void {
+    const group = pane === "right" ? this.state.panes.right : this.state.panes.left;
+    if (!group || group.tabs.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(tabIndex, group.tabs.length - 1));
+    const closedNoteId = group.tabs[clampedIdx];
+
+    // Single pane keeps its last remaining tab open
+    if (this.state.panes.right === null && this.state.panes.left.tabs.length <= 1) {
+      return;
+    }
+
+    const nextClosed = pushClosedTabs(this.state.recentlyClosedTabs, [
+      { noteId: closedNoteId, pane },
+    ]);
+
+    const nextGroup = removeTabFromGroup(group, clampedIdx);
+    let nextPanes: NotesPanesState;
+    let nextFocused: NotePaneId = this.state.focusedPane;
+
+    if (nextGroup.tabs.length === 0) {
+      if (pane === "right") {
+        nextPanes = { left: this.state.panes.left, right: null };
+        nextFocused = "left";
+      } else if (this.state.panes.right) {
+        nextPanes = { left: this.state.panes.right, right: null };
+        nextFocused = "left";
+      } else {
+        return;
+      }
+    } else {
+      nextPanes =
+        pane === "right"
+          ? { ...this.state.panes, right: nextGroup }
+          : { ...this.state.panes, left: nextGroup };
+    }
+
+    const nextActiveId = resolveFocusedNoteId(nextPanes, nextFocused);
+    this.setState(
+      {
+        ...this.state,
+        panes: nextPanes,
+        focusedPane: nextFocused,
+        activeNoteId: nextActiveId,
+        recentlyClosedTabs: nextClosed,
+      },
+      { persist: true }
+    );
+  }
+
+  closeOtherPaneTabs(pane: NotePaneId, keepIndex: number): void {
+    const group = pane === "right" ? this.state.panes.right : this.state.panes.left;
+    if (!group || group.tabs.length <= 1) return;
+    const clampedIdx = Math.max(0, Math.min(keepIndex, group.tabs.length - 1));
+    const keptId = group.tabs[clampedIdx];
+    const closedRecords: ClosedTabRecord[] = [];
+    for (let i = group.tabs.length - 1; i >= 0; i -= 1) {
+      if (i !== clampedIdx) {
+        closedRecords.push({ noteId: group.tabs[i], pane });
+      }
+    }
+    const nextGroup: NoteTabGroupState = { tabs: [keptId], activeIndex: 0 };
+    const nextPanes: NotesPanesState =
+      pane === "right"
+        ? { ...this.state.panes, right: nextGroup }
+        : { ...this.state.panes, left: nextGroup };
+
+    this.setState(
+      {
+        ...this.state,
+        panes: nextPanes,
+        activeNoteId: resolveFocusedNoteId(nextPanes, this.state.focusedPane),
+        recentlyClosedTabs: pushClosedTabs(this.state.recentlyClosedTabs, closedRecords),
+      },
+      { persist: true }
+    );
+  }
+
+  reopenClosedTab(): boolean {
+    const stack = [...this.state.recentlyClosedTabs];
+    while (stack.length > 0) {
+      const record = stack.shift()!;
+      const target = this.state.notes.find((n) => n.id === record.noteId);
+      if (!target || target.trashed) continue;
+
+      let nextPanes: NotesPanesState;
+      let nextFocused: NotePaneId;
+      if (record.pane === "right" && this.state.panes.right === null) {
+        nextPanes = {
+          left: this.state.panes.left,
+          right: { tabs: [record.noteId], activeIndex: 0 },
+        };
+        nextFocused = "right";
+      } else {
+        const targetPane: NotePaneId =
+          record.pane === "right" && this.state.panes.right ? "right" : "left";
+        const appended = appendNoteToPane(this.state.panes, targetPane, record.noteId);
+        nextPanes = appended.panes;
+        nextFocused = appended.focusedPane;
+      }
+
+      const folders = this.expandFolderPathInList(this.state.folders, target.folderId);
+      const nextQuickFilter: QuickFilter = target.trashed
+        ? "trash"
+        : this.state.quickFilter === "trash" ||
+            (this.state.quickFilter === "private" && !target.isPrivate)
+          ? "all"
+          : this.state.quickFilter;
+
+      this.setState(
+        {
+          ...this.state,
+          folders,
+          panes: nextPanes,
+          focusedPane: nextFocused,
+          activeNoteId: resolveFocusedNoteId(nextPanes, nextFocused) || record.noteId,
+          quickFilter: nextQuickFilter,
+          recentlyClosedTabs: stack,
+        },
+        { persist: true }
+      );
+      return true;
+    }
+
+    if (stack.length !== this.state.recentlyClosedTabs.length) {
+      this.setState({ ...this.state, recentlyClosedTabs: stack });
+    }
+    return false;
+  }
+
+  setFocusedPane(pane: NotePaneId): void {
+    if (pane === "right" && !this.state.panes.right) return;
+    const nextActiveId = resolveFocusedNoteId(this.state.panes, pane);
+    if (this.state.focusedPane === pane && this.state.activeNoteId === nextActiveId) {
+      return;
+    }
+    this.setState(
+      {
+        ...this.state,
+        focusedPane: pane,
+        activeNoteId: nextActiveId,
+      },
+      { persist: true }
+    );
+  }
+
+  closeSplitPane(paneToClose: NotePaneId): void {
+    if (!this.state.panes.right) return;
+    const closingGroup =
+      paneToClose === "right" ? this.state.panes.right : this.state.panes.left;
+    const closedRecords: ClosedTabRecord[] = [];
+    // Push active tab last so shift/reopen restores active tab first
+    const activeId = getGroupActiveNoteId(closingGroup);
+    if (activeId) {
+      closedRecords.push({ noteId: activeId, pane: paneToClose });
+    }
+    for (let i = 0; i < closingGroup.tabs.length; i += 1) {
+      if (i !== closingGroup.activeIndex) {
+        closedRecords.push({ noteId: closingGroup.tabs[i], pane: paneToClose });
+      }
+    }
+
+    const survivingGroup =
+      paneToClose === "left" ? this.state.panes.right : this.state.panes.left;
+    const nextPanes: NotesPanesState = { left: survivingGroup, right: null };
+    const nextFocused: NotePaneId = "left";
+    this.setState(
+      {
+        ...this.state,
+        panes: nextPanes,
+        focusedPane: nextFocused,
+        activeNoteId: resolveFocusedNoteId(nextPanes, nextFocused),
+        recentlyClosedTabs: pushClosedTabs(this.state.recentlyClosedTabs, closedRecords),
+      },
+      { persist: true }
+    );
+  }
+
+  moveTabToOtherPane(fromPane: NotePaneId, tabIndex: number): void {
+    const sourceGroup =
+      fromPane === "right" ? this.state.panes.right : this.state.panes.left;
+    if (!sourceGroup || sourceGroup.tabs.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(tabIndex, sourceGroup.tabs.length - 1));
+    const noteId = sourceGroup.tabs[clampedIdx];
+
+    if (this.state.panes.right === null) {
+      if (fromPane !== "left" || sourceGroup.tabs.length <= 1) return;
+      const nextLeft = removeTabFromGroup(sourceGroup, clampedIdx);
+      const nextPanes: NotesPanesState = {
+        left: nextLeft,
+        right: { tabs: [noteId], activeIndex: 0 },
+      };
+      this.setState(
+        {
+          ...this.state,
+          panes: nextPanes,
+          focusedPane: "right",
+          activeNoteId: noteId,
+        },
+        { persist: true }
+      );
+      return;
+    }
+
+    const toPane: NotePaneId = fromPane === "left" ? "right" : "left";
+    const targetGroup =
+      toPane === "right" ? this.state.panes.right : this.state.panes.left;
+    const nextTarget: NoteTabGroupState = {
+      tabs: [...targetGroup.tabs, noteId],
+      activeIndex: targetGroup.tabs.length,
+    };
+    const nextSource = removeTabFromGroup(sourceGroup, clampedIdx);
+
+    let nextPanes: NotesPanesState;
+    let nextFocused: NotePaneId;
+    if (nextSource.tabs.length === 0) {
+      nextPanes = { left: nextTarget, right: null };
+      nextFocused = "left";
+    } else {
+      nextPanes =
+        fromPane === "left"
+          ? { left: nextSource, right: nextTarget }
+          : { left: nextTarget, right: nextSource };
+      nextFocused = toPane;
+    }
+
+    this.setState(
+      {
+        ...this.state,
+        panes: nextPanes,
+        focusedPane: nextFocused,
+        activeNoteId: resolveFocusedNoteId(nextPanes, nextFocused),
+      },
+      { persist: true }
+    );
+  }
+
+  setSplitRatio(ratio: number): void {
+    const clamped = clampSplitRatio(ratio);
+    if (Math.abs(this.state.splitRatio - clamped) < 0.001) return;
+    this.setState(
+      { ...this.state, splitRatio: clamped },
+      { persist: true, debouncedPersist: true }
     );
   }
 
@@ -1580,6 +2413,8 @@ class NotesStore {
     content?: string;
     tags?: string[];
     isPrivate?: boolean;
+    openInNewTab?: boolean;
+    pane?: NotePaneId;
   }): NoteRecord {
     let targetFolderId = opts?.folderId;
 
@@ -1629,13 +2464,24 @@ class NotesStore {
         : this.state.quickFilter;
 
     const shouldEncryptAsync = isPrivate && Boolean(this.sessionPassword && this.state.vaultLock?.salt);
+    const targetPane: NotePaneId =
+      opts?.pane === "right" && this.state.panes.right
+        ? "right"
+        : opts?.pane === "left"
+          ? "left"
+          : this.state.focusedPane;
+    const synced = opts?.openInNewTab
+      ? appendNoteToPane(this.state.panes, targetPane, note.id)
+      : syncPanesForNoteId(this.state.panes, targetPane, note.id);
 
     this.setState(
       {
         ...this.state,
         folders,
         notes: [note, ...this.state.notes],
-        activeNoteId: note.id,
+        panes: synced.panes,
+        focusedPane: synced.focusedPane,
+        activeNoteId: resolveFocusedNoteId(synced.panes, synced.focusedPane) || note.id,
         quickFilter: nextQuickFilter,
         unlockedNoteIds: isPrivate
           ? [...this.state.unlockedNoteIds, note.id]
@@ -1699,35 +2545,77 @@ class NotesStore {
     const notes = [...this.state.notes];
     notes[idx] = updated;
 
-    // Auto-throttled snapshot for non-private, non-trashed notes when title or content changes
+    // Auto-throttled snapshot for non-private, non-trashed notes when title or content changes.
+    // Avoids creating noisy 1-character snapshots on brand-new notes while still protecting existing content.
     let nextSnapshots = this.state.snapshotsByNoteId;
+    let snapshotsUpdated = false;
     if (
       !updated.isPrivate &&
       !updated.trashed &&
       (prev.title !== updated.title || prev.content !== updated.content)
     ) {
-      const lastAt = this.lastAutoSnapshotAt.get(noteId) ?? 0;
-      if (now - lastAt >= AUTO_SNAPSHOT_INTERVAL_MS) {
-        this.lastAutoSnapshotAt.set(noteId, now);
-        const snapSource = lastAt === 0 && prev.content.trim().length > 0 ? prev : updated;
-        const existing = nextSnapshots[noteId] ?? [];
-        const latest = existing[0];
-        const isDuplicate =
-          latest &&
-          latest.title === snapSource.title &&
-          latest.content === snapSource.content;
-        if (!isDuplicate && (snapSource.content.trim().length > 0 || snapSource.title.trim().length > 0)) {
-          const autoSnap: NoteSnapshot = {
-            id: `snap-${now}-${Math.random().toString(36).slice(2, 6)}`,
-            createdAt: now,
-            label: nt("snapshot.auto"),
-            title: snapSource.title,
-            content: snapSource.content,
-          };
-          nextSnapshots = {
-            ...nextSnapshots,
-            [noteId]: [autoSnap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NOTE),
-          };
+      const existing = nextSnapshots[noteId] ?? [];
+      const latest = existing[0];
+      const prevTrimmedLen = prev.content.trim().length;
+      const updatedTrimmedLen = updated.content.trim().length;
+      const isFirstEditInSession = !this.initializedAutoSnapshotNoteIds.has(noteId);
+
+      if (isFirstEditInSession) {
+        this.initializedAutoSnapshotNoteIds.add(noteId);
+        // Protect non-trivial existing content before the first edit of the session
+        if (prevTrimmedLen >= AUTO_SNAPSHOT_MIN_CHARS) {
+          const isDuplicate =
+            latest && latest.title === prev.title && latest.content === prev.content;
+          if (!isDuplicate) {
+            const baselineSnap: NoteSnapshot = {
+              id: `snap-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              createdAt: now,
+              label: nt("snapshot.auto"),
+              title: prev.title,
+              content: prev.content,
+            };
+            nextSnapshots = {
+              ...nextSnapshots,
+              [noteId]: [baselineSnap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NOTE),
+            };
+            snapshotsUpdated = true;
+          }
+          this.lastAutoSnapshotAt.set(noteId, now);
+        } else {
+          // Brand-new or tiny note: arm timer without saving a 1-char snapshot
+          this.lastAutoSnapshotAt.set(noteId, now);
+        }
+      } else {
+        const lastAt = this.lastAutoSnapshotAt.get(noteId) ?? 0;
+        const elapsed = now - lastAt;
+        const latestLen = latest ? latest.content.trim().length : 0;
+        const deltaChars = Math.abs(updatedTrimmedLen - latestLen);
+        const shouldCapture =
+          updatedTrimmedLen >= AUTO_SNAPSHOT_MIN_CHARS &&
+          (elapsed >= AUTO_SNAPSHOT_INTERVAL_MS ||
+            (elapsed >= AUTO_SNAPSHOT_FAST_INTERVAL_MS &&
+              deltaChars >= AUTO_SNAPSHOT_MIN_DELTA_CHARS));
+
+        if (shouldCapture) {
+          const isDuplicate =
+            latest &&
+            latest.title === updated.title &&
+            latest.content === updated.content;
+          if (!isDuplicate) {
+            const autoSnap: NoteSnapshot = {
+              id: `snap-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              createdAt: now,
+              label: nt("snapshot.auto"),
+              title: updated.title,
+              content: updated.content,
+            };
+            nextSnapshots = {
+              ...nextSnapshots,
+              [noteId]: [autoSnap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NOTE),
+            };
+            snapshotsUpdated = true;
+          }
+          this.lastAutoSnapshotAt.set(noteId, now);
         }
       }
     }
@@ -1736,10 +2624,19 @@ class NotesStore {
       Boolean(updated.isPrivate) &&
       Boolean(this.sessionPassword && this.state.vaultLock?.salt) &&
       (patch.content !== undefined || !updated.encryptedContent);
+    const isContentOrTitleOnly =
+      patch.folderId === undefined &&
+      patch.starred === undefined &&
+      patch.pinned === undefined &&
+      patch.tags === undefined;
 
     this.setState(
       { ...this.state, notes, snapshotsByNoteId: nextSnapshots },
-      { persist: !needsReencrypt }
+      {
+        persist: !needsReencrypt,
+        debouncedPersist: isContentOrTitleOnly,
+        persistSnapshots: snapshotsUpdated,
+      }
     );
 
     if (needsReencrypt) {
@@ -1748,6 +2645,10 @@ class NotesStore {
 
     void this.syncSearchIndex(updated);
     return updated;
+  }
+
+  updateNoteContent(noteId: string, content: string): NoteRecord | null {
+    return this.updateNote(noteId, { content });
   }
 
   saveSnapshot(noteId: string, label?: string): NoteSnapshot | null {
@@ -1774,9 +2675,34 @@ class NotesStore {
           [noteId]: nextList,
         },
       },
-      { persist: true }
+      { persistSnapshots: true }
     );
+    void this.persistSnapshots();
     return snapshot;
+  }
+
+  deleteSnapshot(noteId: string, snapshotId: string): boolean {
+    const existing = this.state.snapshotsByNoteId[noteId];
+    if (!existing || existing.length === 0) return false;
+    const nextList = existing.filter((s) => s.id !== snapshotId);
+    if (nextList.length === existing.length) return false;
+
+    const nextSnapshots = { ...this.state.snapshotsByNoteId };
+    if (nextList.length === 0) {
+      delete nextSnapshots[noteId];
+    } else {
+      nextSnapshots[noteId] = nextList;
+    }
+
+    this.setState(
+      {
+        ...this.state,
+        snapshotsByNoteId: nextSnapshots,
+      },
+      { persistSnapshots: true }
+    );
+    void this.persistSnapshots();
+    return true;
   }
 
   getSnapshots(noteId: string): NoteSnapshot[] {
@@ -1854,16 +2780,28 @@ class NotesStore {
     const notes = [...this.state.notes];
     notes[idx] = updated;
 
+    let nextPanes = this.state.panes;
+    let nextFocused = this.state.focusedPane;
     let nextActiveId = this.state.activeNoteId;
-    if (nextActiveId === noteId && this.state.quickFilter !== "trash") {
-      const fallback = notes.find((n) => !n.trashed);
-      nextActiveId = fallback?.id ?? "";
+    if (this.state.quickFilter !== "trash") {
+      const fallback = notes.find((n) => !n.trashed)?.id ?? "";
+      const pruned = pruneNoteIdsFromPanes(
+        this.state.panes,
+        this.state.focusedPane,
+        new Set([noteId]),
+        fallback
+      );
+      nextPanes = pruned.panes;
+      nextFocused = pruned.focusedPane;
+      nextActiveId = pruned.activeNoteId;
     }
 
     this.setState(
       {
         ...this.state,
         notes,
+        panes: nextPanes,
+        focusedPane: nextFocused,
         activeNoteId: nextActiveId,
         unlockedNoteIds: this.state.unlockedNoteIds.filter((id) => id !== noteId),
       },
@@ -1884,11 +2822,15 @@ class NotesStore {
     const notes = [...this.state.notes];
     notes[idx] = updated;
 
+    const synced = syncPanesForNoteId(this.state.panes, this.state.focusedPane, noteId);
+
     this.setState(
       {
         ...this.state,
         notes,
-        activeNoteId: noteId,
+        panes: synced.panes,
+        focusedPane: synced.focusedPane,
+        activeNoteId: resolveFocusedNoteId(synced.panes, synced.focusedPane) || noteId,
         quickFilter: this.state.quickFilter === "trash" ? "all" : this.state.quickFilter,
       },
       { persist: true }
@@ -1901,31 +2843,38 @@ class NotesStore {
     if (!exists) return;
 
     const notes = this.state.notes.filter((n) => n.id !== noteId);
-    let nextActiveId = this.state.activeNoteId;
-    if (nextActiveId === noteId) {
-      const fallback =
-        this.state.quickFilter === "trash"
-          ? notes.find((n) => n.trashed) ?? notes.find((n) => !n.trashed)
-          : notes.find((n) => !n.trashed);
-      nextActiveId = fallback?.id ?? notes[0]?.id ?? "";
-    }
+    const fallback =
+      this.state.quickFilter === "trash"
+        ? notes.find((n) => n.trashed) ?? notes.find((n) => !n.trashed)
+        : notes.find((n) => !n.trashed);
+    const pruned = pruneNoteIdsFromPanes(
+      this.state.panes,
+      this.state.focusedPane,
+      new Set([noteId]),
+      fallback?.id ?? notes[0]?.id ?? ""
+    );
 
     let nextSnapshots = this.state.snapshotsByNoteId;
-    if (nextSnapshots[noteId]) {
+    const hadSnapshots = Boolean(nextSnapshots[noteId]);
+    if (hadSnapshots) {
       nextSnapshots = { ...nextSnapshots };
       delete nextSnapshots[noteId];
     }
     this.lastAutoSnapshotAt.delete(noteId);
+    this.initializedAutoSnapshotNoteIds.delete(noteId);
 
     this.setState(
       {
         ...this.state,
         notes,
-        activeNoteId: nextActiveId,
+        panes: pruned.panes,
+        focusedPane: pruned.focusedPane,
+        activeNoteId: pruned.activeNoteId,
+        recentlyClosedTabs: this.state.recentlyClosedTabs.filter((r) => r.noteId !== noteId),
         unlockedNoteIds: this.state.unlockedNoteIds.filter((id) => id !== noteId),
         snapshotsByNoteId: nextSnapshots,
       },
-      { persist: true }
+      { persist: true, persistSnapshots: hadSnapshots }
     );
 
     if (this.ctx) {
@@ -1941,25 +2890,37 @@ class NotesStore {
 
     const trashedSet = new Set(trashedIds);
     const notes = this.state.notes.filter((n) => !n.trashed);
-    const nextActiveId = trashedSet.has(this.state.activeNoteId)
-      ? notes.find((n) => !n.trashed)?.id ?? ""
-      : this.state.activeNoteId;
+    const fallbackId = notes.find((n) => !n.trashed)?.id ?? "";
+    const pruned = pruneNoteIdsFromPanes(
+      this.state.panes,
+      this.state.focusedPane,
+      trashedSet,
+      fallbackId
+    );
 
     const nextSnapshots = { ...this.state.snapshotsByNoteId };
+    let snapshotsRemoved = false;
     for (const id of trashedIds) {
+      if (nextSnapshots[id]) snapshotsRemoved = true;
       delete nextSnapshots[id];
       this.lastAutoSnapshotAt.delete(id);
+      this.initializedAutoSnapshotNoteIds.delete(id);
     }
 
     this.setState(
       {
         ...this.state,
         notes,
-        activeNoteId: nextActiveId,
+        panes: pruned.panes,
+        focusedPane: pruned.focusedPane,
+        activeNoteId: pruned.activeNoteId,
+        recentlyClosedTabs: this.state.recentlyClosedTabs.filter(
+          (r) => !trashedSet.has(r.noteId)
+        ),
         unlockedNoteIds: this.state.unlockedNoteIds.filter((id) => !trashedSet.has(id)),
         snapshotsByNoteId: nextSnapshots,
       },
-      { persist: true }
+      { persist: true, persistSnapshots: snapshotsRemoved }
     );
 
     if (this.ctx) {

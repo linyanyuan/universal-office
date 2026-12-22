@@ -52,7 +52,7 @@ const LEGACY_SEED_NOTES_TAB_TITLE = "2026 Q4 预算与报销纪要";
 const PLUGIN_DEFAULT_META: Record<string, { title: string; icon: string }> = {
   "com.uoffice.notes": { title: "笔记本", icon: "file-text" },
   "com.uoffice.ledger": { title: "记账本 Ledger", icon: "wallet" },
-  "com.uoffice.official-doc": { title: "公文写作 · 请示", icon: "file-badge" },
+  "com.uoffice.official-doc": { title: "公文写作", icon: "file-badge" },
   "com.uoffice.kanban": { title: "轻量任务看板", icon: "kanban" },
   "com.uoffice.mindmap": { title: "结构化思维导图", icon: "git-branch" },
   "com.uoffice.ocr": { title: "离线发票识别", icon: "scan-text" },

@@ -100,6 +100,13 @@ export interface RuntimePluginEntry {
   disposables: Disposable[];
   bundledSkillMd?: string;
   devUrl?: string;
+  devDir?: string;
+  devAutoReload?: boolean;
+  reloadCount: number;
+}
+
+function isSkillManifest(manifest: Partial<PluginManifest> | undefined): boolean {
+  return (manifest as (Partial<PluginManifest> & { kind?: "plugin" | "skill" }) | undefined)?.kind === "skill";
 }
 
 function validateAndNormalizeManifest(
@@ -136,7 +143,7 @@ function validateAndNormalizeManifest(
       Array.isArray(m.platforms) && m.platforms.length > 0
         ? m.platforms
         : ["windows", "macos"],
-    entry: m.entry ?? { module: "ui/index.js" },
+    entry: m.entry ?? (isSkillManifest(m) ? { module: "" } : { module: "ui/index.js" }),
     permissions: Array.isArray(m.permissions) ? m.permissions : [],
   };
 }
@@ -165,6 +172,7 @@ class PluginRuntime {
   private commands = new Map<string, RegisteredCommand>();
   private tools = new Map<string, RegisteredPluginTool>();
   private skills = new Map<string, RegisteredSkill>();
+  private disabledSkillKeys = new Set<string>();
   private contextProviders = new Map<string, { pluginId: string; provider: ActiveContextProvider }>();
   private eventListeners = new Map<string, Set<(payload: unknown) => void>>();
   private rpcHandlers = new Map<string, (payload: unknown, callerPluginId: string) => Promise<unknown>>();
@@ -227,14 +235,29 @@ class PluginRuntime {
     enabled?: boolean;
     bundledSkillMd?: string;
     devUrl?: string;
+    devDir?: string;
+    devAutoReload?: boolean;
   }): void {
     const id = options.manifest.id;
     const existing = this.plugins.get(id);
     if (existing) {
       existing.manifest = options.manifest;
       existing.module = options.module;
+      existing.reloadCount += 1;
       if (options.bundledSkillMd) existing.bundledSkillMd = options.bundledSkillMd;
-      if (options.devUrl !== undefined) existing.devUrl = options.devUrl;
+      if (options.devDir) {
+        existing.devDir = options.devDir;
+        existing.devUrl = undefined;
+        existing.devAutoReload = options.devAutoReload ?? existing.devAutoReload ?? true;
+      } else if (options.devUrl) {
+        existing.devUrl = options.devUrl;
+        existing.devDir = undefined;
+        existing.devAutoReload = undefined;
+      } else {
+        if (options.devUrl !== undefined) existing.devUrl = options.devUrl;
+        if (options.devDir !== undefined) existing.devDir = options.devDir;
+        if (options.devAutoReload !== undefined) existing.devAutoReload = options.devAutoReload;
+      }
       this.notify();
       return;
     }
@@ -248,7 +271,17 @@ class PluginRuntime {
       disposables: [],
       bundledSkillMd: options.bundledSkillMd,
       devUrl: options.devUrl,
+      devDir: options.devDir,
+      devAutoReload: options.devAutoReload,
+      reloadCount: 0,
     });
+    this.notify();
+  }
+
+  setDevAutoReload(pluginId: string, autoReload: boolean): void {
+    const entry = this.plugins.get(pluginId);
+    if (!entry) return;
+    entry.devAutoReload = autoReload;
     this.notify();
   }
 
@@ -267,9 +300,38 @@ class PluginRuntime {
       return d;
     };
 
+    // Pure AI skill packages skip font/style injection, view registration, and module.activate
+    if (isSkillManifest(entry.manifest)) {
+      const ctx = createHostContext(entry.manifest, this.hostCallbacks, track);
+      entry.ctx = ctx;
+      entry.disposables = disposables;
+      try {
+        await this.registerManifestSkills(entry, track);
+        entry.active = true;
+        this.pluginLoadErrors.delete(pluginId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.pluginLoadErrors.set(pluginId, msg);
+        console.error(`[pluginRuntime] Failed to activate skill package "${pluginId}":`, err);
+        disposables.forEach((d) => {
+          try {
+            d.dispose();
+          } catch {
+            // Ignore cleanup errors
+          }
+        });
+        entry.disposables = [];
+        entry.ctx = null;
+        entry.active = false;
+        throw err;
+      }
+      this.notify();
+      return;
+    }
+
     // 1. Inject declared fonts & optional stylesheet (tracked for clean removal on deactivate/reload)
-    await this.injectPluginFonts(entry.manifest);
-    this.injectPluginStyle(entry.manifest, track);
+    await this.injectPluginFonts(entry);
+    this.injectPluginStyle(entry, track);
 
     // 2. Build sandboxed HostContext
     const ctx = createHostContext(entry.manifest, this.hostCallbacks, track);
@@ -449,20 +511,39 @@ class PluginRuntime {
     }
   }
 
-  private async injectPluginFonts(manifest: PluginManifest): Promise<void> {
+  private resolvePluginAssetHref(entry: RuntimePluginEntry, relPath: string): string {
+    const clean = relPath.replace(/^\/+/, "");
+    if (/^(https?:|uplugin:|data:|blob:)/i.test(clean)) {
+      return clean;
+    }
+    if (entry.devUrl) {
+      try {
+        const parsed = new URL(entry.devUrl);
+        const root =
+          parsed.pathname.includes("/ui/") || parsed.pathname.includes("/src/")
+            ? new URL("../", parsed)
+            : new URL("./", parsed);
+        return new URL(clean, root).href;
+      } catch {
+        // Fall through
+      }
+    }
+    if (isTauriRuntime()) {
+      return resolveUpluginUrl(entry.manifest.id, clean);
+    }
+    return `/plugins/${entry.manifest.id}/${clean}`;
+  }
+
+  private async injectPluginFonts(entry: RuntimePluginEntry): Promise<void> {
     if (typeof document === "undefined" || typeof FontFace === "undefined") return;
+    const manifest = entry.manifest;
     const fonts = manifest.contributes?.fonts ?? [];
     for (const font of fonts) {
       const key = `${manifest.id}:${font.family}:${font.src}`;
       if (this.injectedFonts.has(key)) continue;
       this.injectedFonts.add(key);
       try {
-        const cleanSrc = font.src.replace(/^\/+/, "");
-        const url = cleanSrc.startsWith("http") || cleanSrc.startsWith("uplugin://")
-          ? cleanSrc
-          : isTauriRuntime()
-          ? resolveUpluginUrl(manifest.id, cleanSrc)
-          : `/plugins/${manifest.id}/${cleanSrc}`;
+        const url = this.resolvePluginAssetHref(entry, font.src);
         const face = new FontFace(font.family, `url("${url}")`, {
           weight: font.weight ?? "400",
         });
@@ -475,12 +556,14 @@ class PluginRuntime {
   }
 
   private injectPluginStyle(
-    manifest: PluginManifest,
+    entry: RuntimePluginEntry,
     track: (d: Disposable) => Disposable
   ): void {
-    if (typeof document === "undefined" || !manifest.entry.style) return;
-    if (!isTauriRuntime()) return;
-    const key = `${manifest.id}:${manifest.entry.style}`;
+    const manifest = entry.manifest;
+    const stylePath = manifest.entry?.style;
+    if (typeof document === "undefined" || !stylePath) return;
+    if (!isTauriRuntime() && !entry.devUrl) return;
+    const key = `${manifest.id}:${stylePath}`;
     if (this.injectedStyles.has(key)) {
       document
         .querySelectorAll(`link[data-plugin-id="${manifest.id}"]`)
@@ -490,7 +573,7 @@ class PluginRuntime {
     this.injectedStyles.add(key);
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    const baseHref = resolveUpluginUrl(manifest.id, manifest.entry.style);
+    const baseHref = this.resolvePluginAssetHref(entry, stylePath);
     link.href = `${baseHref}${baseHref.includes("?") ? "&" : "?"}_v=${Date.now()}`;
     link.dataset.pluginId = manifest.id;
     document.head.appendChild(link);
@@ -528,7 +611,14 @@ class PluginRuntime {
     manifest: PluginManifest,
     cacheBust = false
   ): Promise<PluginModule> {
-    const cleanEntry = manifest.entry.module.replace(/^\/+/, "");
+    if (isSkillManifest(manifest)) {
+      return { manifest, activate: () => {} };
+    }
+    const rawEntry = manifest.entry?.module?.trim();
+    if (!rawEntry) {
+      throw new Error(`Plugin "${manifest.id}" is missing entry.module.`);
+    }
+    const cleanEntry = rawEntry.replace(/^\/+/, "");
     const url = resolveUpluginUrl(manifest.id, cleanEntry);
     const { module: mod } = await this.importRawPluginModule(url, cacheBust);
     return mod;
@@ -592,7 +682,49 @@ class PluginRuntime {
       return;
     }
 
-    // 2. External uplugin:// plugin: deactivate -> cache-busted uplugin:// re-import -> re-register -> re-activate
+    // 2. Local directory dev mount: refresh manifest from disk -> deactivate -> cache-busted uplugin:// re-import -> re-activate
+    if (entry.devDir && isTauriRuntime()) {
+      const devDir = entry.devDir;
+      const devAutoReload = entry.devAutoReload ?? true;
+      const prevManifest = entry.manifest;
+      const wasBuiltin = entry.builtin;
+      const bundledSkillMd = entry.bundledSkillMd;
+
+      try {
+        const refreshedMount = await tauriBridge.pluginDevRefreshManifest(pluginId);
+        const diskManifest = validateAndNormalizeManifest(
+          refreshedMount.manifest ?? prevManifest,
+          devDir
+        );
+
+        await this.deactivatePlugin(pluginId);
+        const freshMod = await this.loadExternalPluginModule(diskManifest, true);
+        const freshManifest = validateAndNormalizeManifest(
+          diskManifest,
+          devDir
+        );
+
+        this.registerPlugin({
+          manifest: freshManifest,
+          module: freshMod,
+          builtin: wasBuiltin,
+          enabled: true,
+          bundledSkillMd,
+          devDir: refreshedMount.dirPath || devDir,
+          devAutoReload: refreshedMount.autoReload ?? devAutoReload,
+        });
+        await this.activatePlugin(freshManifest.id);
+        this.pluginLoadErrors.delete(freshManifest.id);
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.pluginLoadErrors.set(pluginId, msg);
+        this.notify();
+        throw err;
+      }
+    }
+
+    // 3. External uplugin:// plugin: deactivate -> cache-busted uplugin:// re-import -> re-register -> re-activate
     if (!(pluginId in BUNDLED_PLUGIN_CATALOG) && isTauriRuntime()) {
       const prevManifest = entry.manifest;
       const wasBuiltin = entry.builtin;
@@ -856,20 +988,54 @@ class PluginRuntime {
     return undefined;
   }
 
-  getSkills(): RegisteredSkill[] {
+  setDisabledSkillKeys(keys: string[]): void {
+    this.disabledSkillKeys = new Set(
+      keys.filter((k) => typeof k === "string" && k.trim().length > 0)
+    );
+    this.notify();
+  }
+
+  getDisabledSkillKeys(): string[] {
+    return Array.from(this.disabledSkillKeys);
+  }
+
+  isSkillEnabled(pluginId: string, skillId: string): boolean {
+    return !this.disabledSkillKeys.has(`${pluginId}:${skillId}`);
+  }
+
+  getAllSkills(): RegisteredSkill[] {
     return Array.from(this.skills.values());
   }
 
+  getSkills(): RegisteredSkill[] {
+    return Array.from(this.skills.values()).filter(
+      (s) => !this.disabledSkillKeys.has(`${s.pluginId}:${s.skillId}`)
+    );
+  }
+
   getSkill(skillIdOrPluginId: string): RegisteredSkill | undefined {
-    for (const s of this.skills.values()) {
+    const enabled = this.getSkills();
+    for (const s of enabled) {
       if (
+        `${s.pluginId}:${s.skillId}` === skillIdOrPluginId ||
         s.skillId === skillIdOrPluginId ||
         s.pluginId === skillIdOrPluginId ||
-        `${s.pluginId}:${s.skillId}` === skillIdOrPluginId ||
         s.name === skillIdOrPluginId
       ) {
         return s;
       }
+    }
+    return undefined;
+  }
+
+  getSkillAny(pluginId: string, skillId: string): RegisteredSkill | undefined {
+    const exact = this.skills.get(`${pluginId}:${skillId}`);
+    if (exact) return exact;
+    for (const s of this.skills.values()) {
+      if (s.pluginId === pluginId && s.skillId === skillId) return s;
+    }
+    for (const s of this.skills.values()) {
+      if (s.pluginId === pluginId) return s;
     }
     return undefined;
   }
@@ -962,6 +1128,35 @@ class PluginRuntime {
           this.pluginLoadErrors.set(rec.pluginId, msg);
           console.warn(`[pluginRuntime] Skipped external plugin ${rec.pluginId}:`, err);
         }
+      }
+
+      // Restore any active local dev directory mounts (e.g. after WebView reload)
+      try {
+        const devMounts = await tauriBridge.pluginDevListMounts();
+        for (const mount of devMounts) {
+          try {
+            const manifest = validateAndNormalizeManifest(mount.manifest, mount.dirPath);
+            if (this.plugins.has(manifest.id)) {
+              await this.deactivatePlugin(manifest.id);
+            }
+            const mod = await this.loadExternalPluginModule(manifest, true);
+            this.registerPlugin({
+              manifest,
+              module: mod,
+              builtin: false,
+              enabled: true,
+              devDir: mount.dirPath,
+              devAutoReload: mount.autoReload,
+            });
+            await this.activatePlugin(manifest.id);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.pluginLoadErrors.set(mount.pluginId, msg);
+            console.warn(`[pluginRuntime] Failed to restore dev mount ${mount.pluginId}:`, err);
+          }
+        }
+      } catch {
+        // Ignore if backend dev mount listing is unavailable
       }
     }
   }

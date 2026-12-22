@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --port 5174 --cors",
+    "dev": "vite build --watch",
+    "dev:serve": "vite preview --port 5174 --cors",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "node tests/smoke.mjs"

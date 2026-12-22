@@ -27,7 +27,26 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9.-]{1,62}$/;
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const VALID_PLATFORMS = new Set(["windows", "macos", "android"]);
-const VALID_CATEGORIES = new Set(["文档办公", "财务效率", "思维工具", "效率工具", "其他"]);
+const VALID_KINDS = new Set(["plugin", "skill"]);
+const VALID_CATEGORIES = new Set([
+  "文档办公",
+  "财务效率",
+  "效率工具",
+  "思维创意",
+  "开发辅助",
+  "其他",
+  // Legacy aliases kept for backward compatibility
+  "思维工具",
+  "财务管理",
+  // Skill categories
+  "写作润色",
+  "公文与合同",
+  "数据分析",
+  "会议复盘",
+  "代码辅助",
+  "通用效率",
+]);
+const EXECUTABLE_OR_WASM_RE = /\.(m?js|cjs|wasm|tsx?)$/i;
 
 const BUILTIN_ICON_NAMES = new Set([
   "notebook-pen", "file-text", "wallet", "file-check-2", "file-check", "file-badge",
@@ -426,6 +445,11 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
     validateIconRef(manifest.icon, "manifest.icon", absDir, errors, warnings);
   }
 
+  if (manifest.kind !== undefined && !VALID_KINDS.has(manifest.kind)) {
+    errors.push(`manifest.kind "${manifest.kind}" must be "plugin" or "skill"。`);
+  }
+  const isSkillOnly = manifest.kind === "skill";
+
   // Platforms
   if (!Array.isArray(manifest.platforms) || manifest.platforms.length === 0) {
     errors.push("manifest.platforms must be a non-empty array — 至少声明一个支持平台。");
@@ -443,7 +467,56 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
   }
 
   // Entry
-  if (!manifest.entry || typeof manifest.entry !== "object") {
+  if (isSkillOnly) {
+    if (manifest.entry?.module) {
+      warnings.push(
+        `manifest.kind is "skill"; entry.module "${manifest.entry.module}" will be ignored and not packed.`
+      );
+    }
+    const uiDir = path.join(absDir, "ui");
+    if (fs.existsSync(uiDir)) {
+      errors.push(
+        `Skill-only package (kind: "skill") must not include a ui/ directory — 纯技能包不允许包含 ui/ 目录。`
+      );
+    }
+    for (const subdir of ["skills", "assets"]) {
+      const subPath = path.join(absDir, subdir);
+      if (!fs.existsSync(subPath) || !fs.statSync(subPath).isDirectory()) continue;
+      const stack = [subPath];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+          const full = path.join(current, entry.name);
+          if (entry.isDirectory()) {
+            stack.push(full);
+          } else if (entry.isFile() && EXECUTABLE_OR_WASM_RE.test(entry.name)) {
+            const rel = toPosixPath(path.relative(absDir, full));
+            errors.push(
+              `Skill-only package must not contain executable script or WASM file "${rel}" — 纯技能包禁止包含 JS/TS/WASM 文件。`
+            );
+          }
+        }
+      }
+    }
+    // Confirm at least one skills/<id>/SKILL.md exists on disk
+    const skillsRoot = path.join(absDir, "skills");
+    let foundSkillMd = false;
+    if (fs.existsSync(skillsRoot) && fs.statSync(skillsRoot).isDirectory()) {
+      for (const entry of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidate = path.join(skillsRoot, entry.name, "SKILL.md");
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          foundSkillMd = true;
+          break;
+        }
+      }
+    }
+    if (!foundSkillMd) {
+      errors.push(
+        `Skill-only package must contain at least one skills/<id>/SKILL.md file — 至少需要一个 skills/<id>/SKILL.md 文件。`
+      );
+    }
+  } else if (!manifest.entry || typeof manifest.entry !== "object") {
     errors.push("manifest.entry is required — 缺少 entry 配置。");
   } else {
     if (!isSafeRelativePath(manifest.entry.module)) {
@@ -573,8 +646,10 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
     }
   }
 
-  // Scan source & built files for forbidden Node/native imports
-  scanForbiddenImports(absDir, errors);
+  // Scan source & built files for forbidden Node/native imports (plugins only)
+  if (!isSkillOnly) {
+    scanForbiddenImports(absDir, errors);
+  }
 
   return { errors, warnings, manifest, absDir };
 }
@@ -758,18 +833,22 @@ function collectPackFiles(absDir, manifest) {
     }
   };
 
-  // Standard four-in-one .uop archive layout
+  // Standard .uop archive layout (skill-only excludes ui/ and entry files)
   addFile("manifest.json", path.join(absDir, "manifest.json"));
-  walkSubdir("ui");
+  if (manifest.kind !== "skill") {
+    walkSubdir("ui");
+  }
   walkSubdir("skills");
   walkSubdir("assets");
 
   // Ensure declared entry module/style are included even if placed in a custom folder
-  if (manifest.entry?.module) {
-    addFile(manifest.entry.module, path.resolve(absDir, manifest.entry.module));
-  }
-  if (manifest.entry?.style) {
-    addFile(manifest.entry.style, path.resolve(absDir, manifest.entry.style));
+  if (manifest.kind !== "skill") {
+    if (manifest.entry?.module) {
+      addFile(manifest.entry.module, path.resolve(absDir, manifest.entry.module));
+    }
+    if (manifest.entry?.style) {
+      addFile(manifest.entry.style, path.resolve(absDir, manifest.entry.style));
+    }
   }
 
   return Array.from(fileMap.entries())
@@ -802,6 +881,15 @@ function runPack(positional, flags) {
 
   const { manifest, absDir } = result;
   const entries = collectPackFiles(absDir, manifest);
+  if (manifest.kind === "skill") {
+    const forbidden = entries.find((e) => EXECUTABLE_OR_WASM_RE.test(e.name));
+    if (forbidden) {
+      console.error(
+        `[ABORT] Skill-only package contains forbidden executable/WASM file: ${forbidden.name}`
+      );
+      process.exit(1);
+    }
+  }
   if (entries.length === 0) {
     console.error("[ERROR] No files found to pack. 未找到可打包文件。");
     process.exit(1);

@@ -18,6 +18,7 @@ export interface FindReplaceBarProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   initialQuery?: string;
   focusTrigger: number;
+  focusReplaceTrigger?: number;
   docRevision?: number;
   onChangeMarkdown: (next: string) => void;
   onClose: () => void;
@@ -32,29 +33,51 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   textareaRef,
   initialQuery,
   focusTrigger,
+  focusReplaceTrigger = 0,
   docRevision = 0,
   onChangeMarkdown,
   onClose,
 }) => {
   const { t } = useNotesI18n();
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const prevFindTriggerRef = useRef(focusTrigger);
+  const prevReplaceTriggerRef = useRef(focusReplaceTrigger);
   const [query, setQuery] = useState("");
   const [replaceText, setReplaceText] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [docVersion, setDocVersion] = useState(0);
 
-  // Sync initialQuery and focus input whenever user invokes Ctrl+F / toolbar search
+  const searchOptions = useMemo(
+    () => ({ caseSensitive, wholeWord }),
+    [caseSensitive, wholeWord]
+  );
+
+  // Sync initialQuery and focus Find or Replace input on Ctrl+F / Ctrl+H / toolbar search
   useEffect(() => {
     if (!open) return;
-    if (initialQuery && initialQuery.trim()) {
+    const replaceTriggered = focusReplaceTrigger !== prevReplaceTriggerRef.current;
+    const findTriggered = focusTrigger !== prevFindTriggerRef.current;
+    prevReplaceTriggerRef.current = focusReplaceTrigger;
+    prevFindTriggerRef.current = focusTrigger;
+
+    if (initialQuery && initialQuery.trim() && (findTriggered || replaceTriggered)) {
       setQuery(initialQuery);
       setActiveIndex(0);
     }
+
     requestAnimationFrame(() => {
-      findInputRef.current?.focus();
-      findInputRef.current?.select();
+      if (replaceTriggered && !readOnly && replaceInputRef.current) {
+        replaceInputRef.current.focus();
+        replaceInputRef.current.select();
+      } else {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      }
     });
-  }, [open, focusTrigger, initialQuery]);
+  }, [open, focusTrigger, focusReplaceTrigger, initialQuery, readOnly]);
 
   // Listen to Rich editor document changes while open so match counter stays live
   useEffect(() => {
@@ -69,29 +92,29 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   const matches: SearchMatch[] = useMemo(() => {
     if (!open || !query) return [];
     if (mode === "markdown") {
-      return findMatchesInText(markdownValue, query);
+      return findMatchesInText(markdownValue, query, searchOptions);
     }
     if (!editor || editor.isDestroyed) return [];
     // Reference docVersion & docRevision so memo recomputes after edits and external syncs
     void docVersion;
     void docRevision;
-    return findMatchesInDoc(editor.state.doc, query);
-  }, [open, query, mode, markdownValue, editor, docVersion, docRevision]);
+    return findMatchesInDoc(editor.state.doc, query, searchOptions);
+  }, [open, query, mode, markdownValue, editor, docVersion, docRevision, searchOptions]);
 
   const safeActiveIndex =
     matches.length > 0
       ? ((activeIndex % matches.length) + matches.length) % matches.length
       : 0;
 
-  // Keep Rich-mode ProseMirror decorations synced with query & active match
+  // Keep Rich-mode ProseMirror decorations synced with query, options & active match
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     if (!open || mode !== "rich" || !query) {
-      setSearchHighlight(editor, "", 0);
+      setSearchHighlight(editor, "", 0, searchOptions);
       return;
     }
-    setSearchHighlight(editor, query, safeActiveIndex);
-  }, [editor, open, mode, query, safeActiveIndex, docVersion, docRevision]);
+    setSearchHighlight(editor, query, safeActiveIndex, searchOptions);
+  }, [editor, open, mode, query, safeActiveIndex, docVersion, docRevision, searchOptions]);
 
   // Clear decorations on unmount
   useEffect(() => {
@@ -164,9 +187,8 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     const target = matches[safeActiveIndex];
     if (!target) return;
 
-    const advancePastSelf = replaceText
-      .toLowerCase()
-      .includes(query.toLowerCase());
+    const advancePastSelf =
+      findMatchesInText(replaceText, query, searchOptions).length > 0;
 
     if (mode === "markdown") {
       const next =
@@ -196,6 +218,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     readOnly,
     replaceText,
     safeActiveIndex,
+    searchOptions,
   ]);
 
   const handleReplaceAll = useCallback(() => {
@@ -296,6 +319,32 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
             {counterText}
           </span>
         )}
+        <button
+          type="button"
+          className={`uo-find-toggle-btn${caseSensitive ? " is-active" : ""}`}
+          title={t("find.caseSensitive")}
+          aria-label={t("find.caseSensitive")}
+          aria-pressed={caseSensitive}
+          onClick={() => {
+            setCaseSensitive((v) => !v);
+            setActiveIndex(0);
+          }}
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          className={`uo-find-toggle-btn${wholeWord ? " is-active" : ""}`}
+          title={t("find.wholeWord")}
+          aria-label={t("find.wholeWord")}
+          aria-pressed={wholeWord}
+          onClick={() => {
+            setWholeWord((v) => !v);
+            setActiveIndex(0);
+          }}
+        >
+          Ab
+        </button>
       </div>
 
       <div className="uo-find-nav-group">
@@ -326,6 +375,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
           <div className="uo-find-field">
             <Replace className="w-3.5 h-3.5 uo-find-field-icon" />
             <input
+              ref={replaceInputRef}
               type="text"
               className="uo-find-input"
               value={replaceText}

@@ -53,7 +53,7 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
   onOpenBatchReceipt,
   onAdded,
 }) => {
-  const { t, categoryLabel, reimburseLabel, formatMoney } = useLedgerI18n(ctx);
+  const { t, categoryLabel, reimburseLabel, formatMonth, formatMoney } = useLedgerI18n(ctx);
   const [text, setText] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiDrafts, setAiDrafts] = useState<AiParsedTransactionDraft[]>([]);
@@ -169,12 +169,21 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
     );
     if (added.length > 0) {
       const total = added.reduce((s, x) => s + x.amount, 0);
+      const targetMonths = Array.from(new Set(added.map((x) => x.date.slice(0, 7))));
+      const crossMonth = targetMonths.some((m) => m !== activeMonth);
       ctx.ui.toast(
-        t("toast.aiSynced", {
-          count: added.length,
-          book: book.name,
-          total: formatMoney(total, book.currency),
-        }),
+        crossMonth
+          ? t("toast.aiSyncedMonth", {
+              count: added.length,
+              book: book.name,
+              month: targetMonths.map((m) => formatMonth(m)).join(" / "),
+              total: formatMoney(total, book.currency),
+            })
+          : t("toast.aiSynced", {
+              count: added.length,
+              book: book.name,
+              total: formatMoney(total, book.currency),
+            }),
         "success"
       );
       setText("");
@@ -208,10 +217,17 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
 
     if (added.length > 0) {
       const tx = added[0];
+      const txMonth = tx.date.slice(0, 7);
+      const isCrossMonth = txMonth !== activeMonth;
       ctx.ui.toast(
-        t(tx.type === "income" ? "toast.addedIncome" : "toast.addedExpense", {
-          amount: formatMoney(tx.amount, book.currency),
-        }),
+        isCrossMonth
+          ? t(tx.type === "income" ? "toast.addedIncomeMonth" : "toast.addedExpenseMonth", {
+              amount: formatMoney(tx.amount, book.currency),
+              month: formatMonth(txMonth),
+            })
+          : t(tx.type === "income" ? "toast.addedIncome" : "toast.addedExpense", {
+              amount: formatMoney(tx.amount, book.currency),
+            }),
         "success"
       );
       setText("");
@@ -220,8 +236,15 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
     }
   };
 
+  const willRouteToAi = Boolean(text.trim()) && (isComplex || !parsed?.valid);
   const selectedAiDrafts = aiDrafts.filter((d) => d.selected);
   const selectedAiTotal = selectedAiDrafts.reduce((s, d) => s + d.amount, 0);
+  const aiCrossMonths = useMemo(() => {
+    const months = Array.from(
+      new Set(selectedAiDrafts.map((d) => d.date.slice(0, 7)).filter((m) => m !== activeMonth))
+    );
+    return months;
+  }, [selectedAiDrafts, activeMonth]);
 
   return (
     <div
@@ -288,20 +311,6 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
           className="flex-1 min-w-0 bg-transparent text-body-sm text-[var(--uo-text-primary)] placeholder:text-[var(--uo-text-muted)] outline-none"
         />
 
-        {/* Real AI Parse Button */}
-        <button
-          type="button"
-          disabled={!text.trim() || aiLoading}
-          onClick={() => void handleRunAiParse()}
-          title={t("quick.aiMultiHint")}
-          className="h-7 px-2.5 rounded-sm border border-[var(--uo-accent)]/40 bg-[var(--uo-accent)]/8 hover:bg-[var(--uo-accent)]/15 text-label-sm font-medium text-[var(--uo-accent)] inline-flex items-center gap-1 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
-        >
-          <Wand2 className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">
-            {aiLoading ? t("action.aiParsing") : t("action.aiSmartParse")}
-          </span>
-        </button>
-
         {/* Multi-Receipt Batch Scanner Trigger */}
         <button
           type="button"
@@ -313,16 +322,26 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
           <span className="hidden sm:inline">{t("quick.receiptBtn")}</span>
         </button>
 
+        {/* Unified Smart Primary Action: Quick Submit OR AI Parse (no duplicate AI Parse button) */}
         <button
           type="submit"
           disabled={!text.trim() || aiLoading}
+          title={willRouteToAi ? t("quick.aiMultiHint") : undefined}
           className="h-7 px-3 rounded-sm bg-[var(--uo-accent)] text-white text-label-sm font-medium inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-45 transition-opacity whitespace-nowrap shrink-0"
         >
-          <span>
-            {text.trim() && (isComplex || !parsed?.valid)
-              ? t("action.aiSmartParse")
-              : t("quick.submit")}
-          </span>
+          {aiLoading ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>{t("action.aiParsing")}</span>
+            </>
+          ) : willRouteToAi ? (
+            <>
+              <Wand2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{t("action.aiSmartParse")}</span>
+            </>
+          ) : (
+            <span>{t("quick.submit")}</span>
+          )}
         </button>
       </form>
 
@@ -349,15 +368,29 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
           <span className="px-2 py-0.5 rounded-xs bg-[var(--uo-bg-muted)] text-[var(--uo-text-secondary)] tabular-nums">
             {parsed.date}
           </span>
+          {parsed.date.slice(0, 7) !== activeMonth && (
+            <span className="px-2 py-0.5 rounded-xs bg-[var(--uo-accent)]/10 text-[var(--uo-accent)] font-medium whitespace-nowrap">
+              {t("quick.crossMonthBadge", { month: formatMonth(parsed.date.slice(0, 7)) })}
+            </span>
+          )}
           {book.modules.reimburse && parsed.reimburseStatus !== "none" && (
             <ReimburseBadge
               status={parsed.reimburseStatus}
               label={reimburseLabel(parsed.reimburseStatus)}
             />
           )}
-          <span className="ml-auto text-[var(--uo-text-muted)] hidden md:inline">
-            {t("quick.aiMultiHint")}
-          </span>
+          {parsed.valid && (
+            <button
+              type="button"
+              disabled={aiLoading}
+              onClick={() => void handleRunAiParse()}
+              className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs text-[11px] text-[var(--uo-accent)] hover:bg-[var(--uo-accent)]/10 transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+            >
+              <Wand2 className="w-3 h-3 shrink-0" />
+              <span>{t("quick.useAiInstead")}</span>
+              <span className="hidden md:inline opacity-65">(Ctrl+↵)</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -372,12 +405,21 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
       {aiDrafts.length > 0 && (
         <div className="mt-2.5 pt-2.5 border-t border-[var(--uo-border)] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <span className="font-medium text-[var(--uo-text-primary)] tabular-nums">
-              {t("quick.aiPreviewTitle", {
-                count: selectedAiDrafts.length,
-                total: formatMoney(selectedAiTotal, book.currency),
-              })}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-medium text-[var(--uo-text-primary)] tabular-nums">
+                {t("quick.aiPreviewTitle", {
+                  count: selectedAiDrafts.length,
+                  total: formatMoney(selectedAiTotal, book.currency),
+                })}
+              </span>
+              {aiCrossMonths.length > 0 && (
+                <span className="px-2 py-0.5 rounded-xs bg-[var(--uo-accent)]/10 text-[var(--uo-accent)] text-[11px] font-medium whitespace-nowrap">
+                  {t("quick.crossMonthBadge", {
+                    month: aiCrossMonths.map((m) => formatMonth(m)).join(" / "),
+                  })}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -433,9 +475,21 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
                 <span className="text-[11px] text-[var(--uo-text-secondary)] whitespace-nowrap">
                   {categoryLabel(d.category)}
                 </span>
-                <span className="text-[11px] font-mono tabular-nums text-[var(--uo-text-muted)] whitespace-nowrap">
-                  {d.date}
-                </span>
+                <input
+                  type="date"
+                  value={d.date}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    if (!nextDate) return;
+                    setAiDrafts((prev) =>
+                      prev.map((x) =>
+                        x.tempId === d.tempId ? { ...x, date: nextDate } : x
+                      )
+                    );
+                  }}
+                  aria-label={t("drawer.dateLabel")}
+                  className="h-6 px-1.5 rounded-xs border border-transparent hover:border-[var(--uo-border)] focus:border-[var(--uo-accent)] bg-transparent text-[11px] font-mono tabular-nums text-[var(--uo-text-muted)] focus:text-[var(--uo-text-primary)] outline-none shrink-0"
+                />
                 {book.modules.reimburse && d.type === "expense" && (
                   <ReimburseBadge
                     status={d.reimburseStatus}

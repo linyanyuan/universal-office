@@ -2,11 +2,16 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import type { HostContext, LayoutMode } from "@uoffice/plugin-sdk";
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronLeft,
+  Code2,
+  Columns2,
+  Copy,
   Download,
   FileCode,
+  FileCode2,
   FileText,
   FileUp,
   Folder,
@@ -22,13 +27,20 @@ import {
   MoreHorizontal,
   PanelLeft,
   Pin,
+  Plus,
   RotateCcw,
   Search,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import type { FolderRecord, NoteRecord, PageWidthMode } from "../store";
 import { useNotesI18n } from "../i18n";
+import {
+  copyNoteAsMarkdown,
+  copyNoteAsRichText,
+  exportNoteAsHtml,
+} from "../exportUtils";
 import { ExportMenu } from "./ExportMenu";
 import { NoteInfoPopover } from "./NoteInfoPopover";
 
@@ -49,6 +61,7 @@ export interface NotesHeaderProps {
   outlineVisible: boolean;
   historyVisible: boolean;
   focusMode: boolean;
+  saveStatus?: "saved" | "saving";
   getEditorHtml: () => string;
   onToggleSidebar: () => void;
   onToggleOutline: () => void;
@@ -60,17 +73,35 @@ export interface NotesHeaderProps {
   onToggleStar: () => void;
   onMoveToFolder: (folderId: string) => void;
   onExportMarkdown: () => void;
+  onExportHtml?: () => void;
+  onCopyRichText?: () => void;
+  onCopyMarkdown?: () => void;
   onLockNote?: () => void;
   onTogglePrivate?: () => void;
+  onDuplicateNote?: () => void;
+  onMoveToTrash?: () => void;
   onChangeVaultPassword?: () => void;
   onCreateNote?: () => void;
   onImportMarkdown?: () => void;
   onDeleteNote?: () => void;
   onRestoreNote?: () => void;
+  onDeletePermanently?: () => void;
   onDeleteNotePermanently?: () => void;
   onBackToList?: () => void;
   onOpenFind?: () => void;
   onManageTags?: () => void;
+  docTabs?: Array<{ noteId: string; title: string; isPrivate?: boolean; sourceIndex?: number }>;
+  activeTabIndex?: number;
+  isSplitMode?: boolean;
+  isFocusedPane?: boolean;
+  paneSide?: "left" | "right";
+  onSelectDocTab?: (index: number) => void;
+  onCloseDocTab?: (index: number) => void;
+  onNewDocTab?: () => void;
+  onSplitRight?: () => void;
+  onClosePaneGroup?: () => void;
+  onMoveTabToOtherPane?: (index: number) => void;
+  onCloseOtherTabs?: (index: number) => void;
 }
 
 interface FlattenedFolderItem {
@@ -131,6 +162,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   outlineVisible,
   historyVisible,
   focusMode,
+  saveStatus = "saved",
   getEditorHtml,
   onToggleSidebar,
   onToggleOutline,
@@ -142,29 +174,111 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   onToggleStar,
   onMoveToFolder,
   onExportMarkdown,
+  onExportHtml,
+  onCopyRichText,
+  onCopyMarkdown,
   onLockNote,
   onTogglePrivate,
+  onDuplicateNote,
+  onMoveToTrash,
   onChangeVaultPassword,
   onImportMarkdown,
   onDeleteNote,
   onRestoreNote,
+  onDeletePermanently,
   onDeleteNotePermanently,
   onBackToList,
   onOpenFind,
   onManageTags,
+  docTabs,
+  activeTabIndex = 0,
+  isSplitMode = false,
+  isFocusedPane = true,
+  paneSide = "left",
+  onSelectDocTab,
+  onCloseDocTab,
+  onNewDocTab,
+  onSplitRight,
+  onClosePaneGroup,
+  onMoveTabToOtherPane,
+  onCloseOtherTabs,
 }) => {
   const isMobile = layoutMode === "mobile";
   const { t } = useNotesI18n(ctx);
+  const handleMoveToTrash = onMoveToTrash ?? onDeleteNote;
+  const handleDeletePermanently = onDeletePermanently ?? onDeleteNotePermanently;
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
+  const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
+  const [desktopMenuPos, setDesktopMenuPos] = useState<{ left: number; top: number }>({
+    left: 8,
+    top: 44,
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileMoveOpen, setMobileMoveOpen] = useState(false);
   const [mobileMenuPos, setMobileMenuPos] = useState<{ left: number; top: number }>({
     left: 8,
     top: 48,
   });
+  const [folderMenuPos, setFolderMenuPos] = useState<{ left: number; top: number }>({
+    left: 8,
+    top: 48,
+  });
+  const [overflowTabsOpen, setOverflowTabsOpen] = useState(false);
+  const [overflowTabsPos, setOverflowTabsPos] = useState<{ left: number; top: number }>({
+    left: 8,
+    top: 44,
+  });
+  const [tabMenu, setTabMenu] = useState<{
+    noteId: string;
+    sourceIndex: number;
+    left: number;
+    top: number;
+  } | null>(null);
+  const getTabSourceIndex = (tab: { sourceIndex?: number }, fallbackIdx: number) =>
+    tab.sourceIndex ?? fallbackIdx;
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const folderMenuRef = useRef<HTMLDivElement | null>(null);
+  const desktopMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const desktopMenuRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
+  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const showTabCapsules =
+    !isMobile && Boolean(isSplitMode || (docTabs && docTabs.length > 1));
+
+  const { visibleTabIndices, overflowTabIndices } = useMemo(() => {
+    const tabs = docTabs ?? [];
+    const total = tabs.length;
+    if (total === 0) {
+      return { visibleTabIndices: [] as number[], overflowTabIndices: [] as number[] };
+    }
+    const maxVisible = 4;
+    if (total <= maxVisible) {
+      return {
+        visibleTabIndices: tabs.map((_, i) => i),
+        overflowTabIndices: [] as number[],
+      };
+    }
+    const safeActive = Math.max(0, Math.min(activeTabIndex, total - 1));
+    let start = Math.max(0, safeActive - Math.floor(maxVisible / 2));
+    if (start + maxVisible > total) {
+      start = Math.max(0, total - maxVisible);
+    }
+    const end = start + maxVisible;
+    const visible: number[] = [];
+    const overflow: number[] = [];
+    for (let i = 0; i < total; i += 1) {
+      if (i >= start && i < end) {
+        visible.push(i);
+      } else {
+        overflow.push(i);
+      }
+    }
+    return { visibleTabIndices: visible, overflowTabIndices: overflow };
+  }, [docTabs, activeTabIndex]);
 
   const flattenedFolders = useMemo(() => flattenFolders(folders), [folders]);
 
@@ -175,13 +289,25 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
     return folderName;
   }, [folderPath, folderName]);
 
+  useLayoutEffect(() => {
+    if (!folderMenuOpen || !dropdownRef.current) return;
+    const rect = dropdownRef.current.getBoundingClientRect();
+    const menuWidth = 224;
+    const padding = 8;
+    const vw = window.innerWidth;
+    const left = Math.max(padding, Math.min(rect.left, vw - menuWidth - padding));
+    const top = Math.min(rect.bottom + 4, Math.max(padding, window.innerHeight - 160));
+    setFolderMenuPos({ left, top });
+  }, [folderMenuOpen]);
+
   useEffect(() => {
     if (!folderMenuOpen) return;
 
     const handlePointerDown = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setFolderMenuOpen(false);
-      }
+      const target = e.target as Node;
+      if (dropdownRef.current?.contains(target)) return;
+      if (folderMenuRef.current?.contains(target)) return;
+      setFolderMenuOpen(false);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -189,21 +315,136 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
         setFolderMenuOpen(false);
       }
     };
+    const handleResize = () => setFolderMenuOpen(false);
 
-    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("mousedown", handlePointerDown, true);
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleResize);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("mousedown", handlePointerDown, true);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleResize);
     };
   }, [folderMenuOpen]);
 
   // Close menus when switching notes or locking
   useEffect(() => {
     setFolderMenuOpen(false);
+    setDesktopMenuOpen(false);
     setMobileMenuOpen(false);
     setMobileMoveOpen(false);
+    setOverflowTabsOpen(false);
+    setTabMenu(null);
   }, [activeNote?.id, isLocked]);
+
+  useEffect(() => {
+    setTabMenu(null);
+  }, [docTabs?.length]);
+
+  useLayoutEffect(() => {
+    if (!overflowTabsOpen || !overflowBtnRef.current) return;
+    const rect = overflowBtnRef.current.getBoundingClientRect();
+    const menuWidth = 224;
+    const padding = 8;
+    const vw = window.innerWidth;
+    const left = Math.max(padding, Math.min(rect.left, vw - menuWidth - padding));
+    const top = Math.min(rect.bottom + 4, Math.max(padding, window.innerHeight - 200));
+    setOverflowTabsPos({ left, top });
+  }, [overflowTabsOpen, overflowTabIndices.length]);
+
+  useEffect(() => {
+    if (!overflowTabsOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (overflowBtnRef.current?.contains(target)) return;
+      if (overflowMenuRef.current?.contains(target)) return;
+      setOverflowTabsOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOverflowTabsOpen(false);
+      }
+    };
+    const handleWindowChange = () => setOverflowTabsOpen(false);
+    document.addEventListener("mousedown", handleOutside, true);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleWindowChange);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside, true);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleWindowChange);
+    };
+  }, [overflowTabsOpen]);
+
+  useEffect(() => {
+    if (!tabMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (tabMenuRef.current?.contains(e.target as Node)) return;
+      setTabMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setTabMenu(null);
+      }
+    };
+    const handleWindowChange = () => setTabMenu(null);
+    document.addEventListener("mousedown", handleOutside, true);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleWindowChange);
+    window.addEventListener("scroll", handleWindowChange, true);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside, true);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleWindowChange);
+      window.removeEventListener("scroll", handleWindowChange, true);
+    };
+  }, [tabMenu]);
+
+  useLayoutEffect(() => {
+    if (!desktopMenuOpen || !desktopMenuTriggerRef.current) return;
+    const rect = desktopMenuTriggerRef.current.getBoundingClientRect();
+    const menuWidth = 216;
+    const padding = 8;
+    const vw = window.innerWidth;
+    const left = Math.max(padding, Math.min(rect.right - menuWidth, vw - menuWidth - padding));
+    const top = Math.min(rect.bottom + 6, Math.max(padding, window.innerHeight - 160));
+    setDesktopMenuPos({ left, top });
+  }, [desktopMenuOpen]);
+
+  useEffect(() => {
+    if (!desktopMenuOpen) return;
+
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (desktopMenuTriggerRef.current?.contains(target)) return;
+      if (desktopMenuRef.current?.contains(target)) return;
+      setDesktopMenuOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setDesktopMenuOpen(false);
+      }
+    };
+    const handleScroll = (e: Event) => {
+      if (desktopMenuRef.current?.contains(e.target as Node)) return;
+      setDesktopMenuOpen(false);
+    };
+    const handleResize = () => setDesktopMenuOpen(false);
+
+    document.addEventListener("mousedown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [desktopMenuOpen]);
 
   useLayoutEffect(() => {
     if (!mobileMenuOpen || !mobileMenuTriggerRef.current) return;
@@ -248,18 +489,45 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
     };
   }, [mobileMenuOpen]);
 
+  const handleExportHtmlAction = () => {
+    if (!activeNote) return;
+    if (onExportHtml) {
+      onExportHtml();
+      return;
+    }
+    void exportNoteAsHtml(ctx, activeNote, getEditorHtml, isLocked);
+  };
+
+  const handleCopyRichTextAction = () => {
+    if (!activeNote) return;
+    if (onCopyRichText) {
+      onCopyRichText();
+      return;
+    }
+    void copyNoteAsRichText(ctx, activeNote, getEditorHtml, isLocked);
+  };
+
+  const handleCopyMarkdownAction = () => {
+    if (!activeNote) return;
+    if (onCopyMarkdown) {
+      onCopyMarkdown();
+      return;
+    }
+    void copyNoteAsMarkdown(ctx, activeNote, isLocked);
+  };
+
   if (isMobile) {
     const mobileMenuItemClass =
-      "w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center justify-between gap-2 text-[#111315] dark:text-[#F3F4F6] active:bg-black/[0.05] dark:active:bg-white/[0.08] transition-colors select-none";
+      "w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center justify-between gap-2 text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors select-none";
 
     return (
-      <header className="h-12 shrink-0 px-3 border-b border-black/[0.06] dark:border-white/[0.08] bg-white/90 dark:bg-[#0D0E10]/90 backdrop-blur-md flex items-center justify-between gap-2 min-w-0">
+      <header className="h-12 shrink-0 px-3 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-background/90 dark:bg-dark-background/90 backdrop-blur-md flex items-center justify-between gap-2 min-w-0">
         {/* Left: ← 笔记 returning to Library List */}
         <button
           type="button"
           onClick={onBackToList ?? onToggleSidebar}
           aria-label={t("mobile.backToList")}
-          className="h-9 -ml-1.5 px-1.5 pr-2.5 rounded-lg inline-flex items-center gap-0.5 text-[15px] font-medium text-[#111315] dark:text-[#F3F4F6] active:bg-black/[0.05] dark:active:bg-white/[0.08] transition-colors shrink-0 select-none"
+          className="h-9 -ml-1.5 px-1.5 pr-2.5 rounded-lg inline-flex items-center gap-0.5 text-[15px] font-medium text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors shrink-0 select-none"
         >
           <ChevronLeft className="w-5 h-5" strokeWidth={1.75} />
           <span>{t("mobile.notesTitle")}</span>
@@ -272,7 +540,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             onClick={() => ctx.ui.openAiSidebar()}
             title={t("mobile.aiAssistantAria")}
             aria-label={t("mobile.aiAssistantAria")}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#374151] dark:text-[#D1D5DB] active:bg-black/[0.06] dark:active:bg-white/[0.1] transition-colors"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors"
           >
             <MessageSquare className="w-[19px] h-[19px]" strokeWidth={1.5} />
           </button>
@@ -283,7 +551,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             onClick={() => onOpenFind?.()}
             title={t("mobile.findInNoteAria")}
             aria-label={t("mobile.findInNoteAria")}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#374151] dark:text-[#D1D5DB] active:bg-black/[0.06] dark:active:bg-white/[0.1] disabled:opacity-35 transition-colors"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high disabled:opacity-35 transition-colors"
           >
             <Search className="w-[19px] h-[19px]" strokeWidth={1.5} />
           </button>
@@ -302,8 +570,8 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             aria-label={t("sidebar.moreActions")}
             className={`w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-35 transition-colors ${
               mobileMenuOpen
-                ? "bg-black/[0.07] dark:bg-white/[0.12] text-[#1A56DB] dark:text-[#60A5FA]"
-                : "text-[#374151] dark:text-[#D1D5DB] active:bg-black/[0.06] dark:active:bg-white/[0.1]"
+                ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-office-blue dark:text-dark-primary"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high"
             }`}
           >
             <MoreHorizontal className="w-[20px] h-[20px]" strokeWidth={1.5} />
@@ -320,14 +588,30 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
               role="menu"
               aria-label={t("sidebar.moreActions")}
               style={{ left: mobileMenuPos.left, top: mobileMenuPos.top }}
-              className="fixed z-50 w-[240px] max-h-[78vh] overflow-y-auto p-1.5 rounded-xl bg-white dark:bg-[#181A1F] border border-black/[0.08] dark:border-white/[0.1] shadow-[0_12px_32px_rgba(15,23,42,0.16)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.56)] animate-fade-slide flex flex-col gap-0.5"
+              className="fixed z-50 w-[248px] max-h-[78vh] overflow-y-auto p-1.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_12px_32px_rgba(15,23,42,0.16)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.56)] animate-fade-slide flex flex-col gap-0.5"
             >
               {isLocked ? (
                 <>
-                  <div className="px-3 py-2 text-[12.5px] text-[#8D94A2] flex items-center gap-2 select-none">
-                    <Lock className="w-3.5 h-3.5 text-[#1A56DB] dark:text-[#60A5FA] shrink-0" />
+                  <div className="px-3 py-2 text-[12.5px] text-light-outline dark:text-dark-outline flex items-center gap-2 select-none">
+                    <Lock className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
                     <span>{t("header.privateLocked")}</span>
                   </div>
+                  {!activeNote.trashed && onTogglePrivate && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onTogglePrivate();
+                        setMobileMenuOpen(false);
+                      }}
+                      className={mobileMenuItemClass}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <LockOpen className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                        <span className="truncate">{t("context.removePrivate")}</span>
+                      </span>
+                    </button>
+                  )}
                   {hasVaultPassword && onChangeVaultPassword && (
                     <button
                       type="button"
@@ -344,28 +628,69 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       </span>
                     </button>
                   )}
-                  {onDeleteNote && !activeNote.trashed && (
-                    <>
-                      <div className="h-px my-1 bg-black/[0.06] dark:bg-white/[0.08]" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onDeleteNote();
-                          setMobileMenuOpen(false);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 transition-colors select-none"
-                      >
-                        <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-                        <span className="truncate">{t("context.moveToTrash")}</span>
-                      </button>
-                    </>
+                  {activeNote.trashed ? (
+                    (onRestoreNote || handleDeletePermanently) && (
+                      <>
+                        <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                        {onRestoreNote && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onRestoreNote();
+                              setMobileMenuOpen(false);
+                            }}
+                            className={mobileMenuItemClass}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <RotateCcw
+                                className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
+                                strokeWidth={1.6}
+                              />
+                              <span className="truncate">{t("context.restore")}</span>
+                            </span>
+                          </button>
+                        )}
+                        {handleDeletePermanently && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              handleDeletePermanently();
+                              setMobileMenuOpen(false);
+                            }}
+                            className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
+                          >
+                            <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
+                            <span className="truncate">{t("context.deletePermanently")}</span>
+                          </button>
+                        )}
+                      </>
+                    )
+                  ) : (
+                    handleMoveToTrash && (
+                      <>
+                        <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            handleMoveToTrash();
+                            setMobileMenuOpen(false);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
+                        >
+                          <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
+                          <span className="truncate">{t("context.moveToTrash")}</span>
+                        </button>
+                      </>
+                    )
                   )}
                 </>
               ) : (
                 <>
                   {/* Editor Mode Switch (Rich / Source) */}
-                  <div className="grid grid-cols-2 p-0.5 mb-1 rounded-lg bg-[#F3F5F8] dark:bg-[#232730]">
+                  <div className="grid grid-cols-2 p-0.5 mb-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container">
                     <button
                       type="button"
                       onClick={() => {
@@ -374,8 +699,8 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       }}
                       className={`h-8 px-2 rounded-md text-[13px] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         editorMode === "rich"
-                          ? "bg-white dark:bg-[#14161A] text-[#111315] dark:text-[#F3F4F6] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                          : "text-[#6B7280] dark:text-[#9BA1AE]"
+                          ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
                       }`}
                     >
                       <FileText className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
@@ -389,8 +714,8 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       }}
                       className={`h-8 px-2 rounded-md text-[13px] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         editorMode === "markdown"
-                          ? "bg-white dark:bg-[#14161A] text-[#111315] dark:text-[#F3F4F6] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                          : "text-[#6B7280] dark:text-[#9BA1AE]"
+                          ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
                       }`}
                     >
                       <FileCode className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
@@ -414,7 +739,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                           <Pin
                             className={`w-4 h-4 shrink-0 ${
                               activeNote.pinned
-                                ? "text-[#1A56DB] dark:text-[#60A5FA]"
+                                ? "text-office-blue dark:text-dark-primary"
                                 : "opacity-75"
                             }`}
                             strokeWidth={1.6}
@@ -438,7 +763,9 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                         <span className="flex items-center gap-2.5 min-w-0">
                           <Star
                             className={`w-4 h-4 shrink-0 ${
-                              activeNote.starred ? "text-amber-500" : "opacity-75"
+                              activeNote.starred
+                                ? "text-light-warning dark:text-dark-warning"
+                                : "opacity-75"
                             }`}
                             strokeWidth={1.6}
                             fill={activeNote.starred ? "currentColor" : "none"}
@@ -473,7 +800,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                         />
                       </button>
                       {mobileMoveOpen && (
-                        <div className="my-1 ml-3 pl-2 border-l border-black/[0.08] dark:border-white/[0.1] max-h-40 overflow-y-auto flex flex-col gap-0.5">
+                        <div className="my-1 ml-3 pl-2 border-l border-light-outline-variant dark:border-dark-outline-variant max-h-40 overflow-y-auto flex flex-col gap-0.5">
                           {flattenedFolders.map(({ folder, depth }) => {
                             const isCurrent = folder.id === activeNote.folderId;
                             return (
@@ -488,8 +815,8 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                                 }}
                                 className={`w-full pr-2.5 py-2 rounded-md text-left text-[13px] flex items-center justify-between gap-1.5 ${
                                   isCurrent
-                                    ? "bg-[#1A56DB]/10 text-[#1A56DB] dark:text-[#60A5FA] font-medium"
-                                    : "text-[#525866] dark:text-[#9BA1AE] active:bg-black/[0.05] dark:active:bg-white/[0.08]"
+                                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
                                 }`}
                               >
                                 <span className="truncate">{folder.name}</span>
@@ -520,6 +847,24 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                     </button>
                   )}
 
+                  {/* Duplicate Note */}
+                  {!activeNote.trashed && onDuplicateNote && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onDuplicateNote();
+                        setMobileMenuOpen(false);
+                      }}
+                      className={mobileMenuItemClass}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Copy className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                        <span className="truncate">{t("context.duplicate")}</span>
+                      </span>
+                    </button>
+                  )}
+
                   {/* Private Lock / Unlock Controls */}
                   {!activeNote.trashed && (
                     <>
@@ -535,7 +880,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                         >
                           <span className="flex items-center gap-2.5 min-w-0">
                             <Lock
-                              className="w-4 h-4 shrink-0 text-[#1A56DB] dark:text-[#60A5FA]"
+                              className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
                               strokeWidth={1.6}
                             />
                             <span className="truncate">{t("header.lockNow")}</span>
@@ -585,7 +930,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                     </>
                   )}
 
-                  <div className="h-px my-1 bg-black/[0.06] dark:bg-white/[0.08]" />
+                  <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
 
                   {/* Outline & Version History */}
                   <button
@@ -604,7 +949,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       </span>
                     </span>
                     {outlineVisible && (
-                      <Check className="w-4 h-4 shrink-0 text-[#1A56DB] dark:text-[#60A5FA]" />
+                      <Check className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary" />
                     )}
                   </button>
 
@@ -624,13 +969,17 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       </span>
                     </span>
                     {historyVisible && (
-                      <Check className="w-4 h-4 shrink-0 text-[#1A56DB] dark:text-[#60A5FA]" />
+                      <Check className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary" />
                     )}
                   </button>
 
-                  <div className="h-px my-1 bg-black/[0.06] dark:bg-white/[0.08]" />
+                  <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
 
-                  {/* Export & Import */}
+                  {/* Export & Copy Section */}
+                  <div className="px-3 pt-1.5 pb-1 text-[11px] font-medium text-light-outline dark:text-dark-outline select-none">
+                    {t("mobile.exportSection")}
+                  </div>
+
                   <button
                     type="button"
                     role="menuitem"
@@ -646,27 +995,75 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                     </span>
                   </button>
 
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleExportHtmlAction();
+                      setMobileMenuOpen(false);
+                    }}
+                    className={mobileMenuItemClass}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <FileCode2 className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                      <span className="truncate">{t("export.html")}</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleCopyRichTextAction();
+                      setMobileMenuOpen(false);
+                    }}
+                    className={mobileMenuItemClass}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Copy className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                      <span className="truncate">{t("export.copyRichText")}</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleCopyMarkdownAction();
+                      setMobileMenuOpen(false);
+                    }}
+                    className={mobileMenuItemClass}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Code2 className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                      <span className="truncate">{t("export.copyMarkdown")}</span>
+                    </span>
+                  </button>
+
                   {onImportMarkdown && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onImportMarkdown();
-                        setMobileMenuOpen(false);
-                      }}
-                      className={mobileMenuItemClass}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <FileUp className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                        <span className="truncate">{t("sidebar.importAria")}</span>
-                      </span>
-                    </button>
+                    <>
+                      <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onImportMarkdown();
+                          setMobileMenuOpen(false);
+                        }}
+                        className={mobileMenuItemClass}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <FileUp className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                          <span className="truncate">{t("sidebar.importAria")}</span>
+                        </span>
+                      </button>
+                    </>
                   )}
 
                   {/* Delete / Restore Actions */}
                   {activeNote.trashed ? (
                     <>
-                      <div className="h-px my-1 bg-black/[0.06] dark:bg-white/[0.08]" />
+                      <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
                       {onRestoreNote && (
                         <button
                           type="button"
@@ -679,22 +1076,22 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                         >
                           <span className="flex items-center gap-2.5 min-w-0">
                             <RotateCcw
-                              className="w-4 h-4 shrink-0 text-[#1A56DB] dark:text-[#60A5FA]"
+                              className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
                               strokeWidth={1.6}
                             />
                             <span className="truncate">{t("context.restore")}</span>
                           </span>
                         </button>
                       )}
-                      {onDeleteNotePermanently && (
+                      {handleDeletePermanently && (
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
-                            onDeleteNotePermanently();
+                            handleDeletePermanently();
                             setMobileMenuOpen(false);
                           }}
-                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 transition-colors select-none"
+                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
                         >
                           <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
                           <span className="truncate">{t("context.deletePermanently")}</span>
@@ -702,17 +1099,17 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       )}
                     </>
                   ) : (
-                    onDeleteNote && (
+                    handleMoveToTrash && (
                       <>
-                        <div className="h-px my-1 bg-black/[0.06] dark:bg-white/[0.08]" />
+                        <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
-                            onDeleteNote();
+                            handleMoveToTrash();
                             setMobileMenuOpen(false);
                           }}
-                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 transition-colors select-none"
+                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
                         >
                           <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
                           <span className="truncate">{t("context.moveToTrash")}</span>
@@ -722,7 +1119,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                   )}
 
                   {/* Document Stats Footer */}
-                  <div className="mt-1 pt-2 px-3 pb-1 border-t border-black/[0.06] dark:border-white/[0.08] font-mono text-[11.5px] tabular-nums text-[#8D94A2] select-none">
+                  <div className="mt-1 pt-2 px-3 pb-1 border-t border-light-outline-variant dark:border-dark-outline-variant font-mono text-[11.5px] tabular-nums text-light-outline dark:text-dark-outline select-none">
                     {t("header.wordCountReadTime", {
                       words: wordCount,
                       minutes: readingMinutes,
@@ -737,11 +1134,377 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
     );
   }
 
+  const desktopMenuItemClass =
+    "w-full px-2.5 py-1.5 rounded-sm text-left text-body-sm flex items-center gap-2 text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-100 select-none";
+  const hasDesktopMoreActions = activeNote
+    ? activeNote.trashed
+      ? Boolean(onRestoreNote || handleDeletePermanently)
+      : Boolean(
+          isSplitMode ||
+            onTogglePrivate ||
+            (!isLocked && onDuplicateNote) ||
+            handleMoveToTrash
+        )
+    : false;
+  const desktopMoreMenu =
+    desktopMenuOpen &&
+    activeNote &&
+    hasDesktopMoreActions &&
+    typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={desktopMenuRef}
+            role="menu"
+            aria-label={t("header.moreActionsAria")}
+            style={{ left: desktopMenuPos.left, top: desktopMenuPos.top }}
+            className="fixed z-50 w-[216px] max-h-[75vh] overflow-y-auto p-1 rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.48)] animate-fade-slide"
+          >
+            <div className="px-2.5 py-1 text-[11px] font-medium text-light-outline dark:text-dark-outline select-none">
+              {t("header.moreSectionTitle")}
+            </div>
+            {activeNote.trashed ? (
+              <>
+                {onRestoreNote && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onRestoreNote();
+                      setDesktopMenuOpen(false);
+                    }}
+                    className={desktopMenuItemClass}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary" />
+                    <span className="truncate">{t("context.restore")}</span>
+                  </button>
+                )}
+                {handleDeletePermanently && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleDeletePermanently();
+                      setDesktopMenuOpen(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-sm text-left text-body-sm flex items-center gap-2 text-light-error dark:text-dark-error hover:bg-light-error-container/40 dark:hover:bg-dark-error-container/30 transition-colors duration-100 select-none"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t("context.deletePermanently")}</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {isSplitMode && !isLocked && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onTogglePin();
+                        setDesktopMenuOpen(false);
+                      }}
+                      className={desktopMenuItemClass}
+                    >
+                      <Pin
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          activeNote.pinned
+                            ? "text-office-blue dark:text-dark-primary"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        }`}
+                        fill={activeNote.pinned ? "currentColor" : "none"}
+                      />
+                      <span className="truncate">
+                        {activeNote.pinned ? t("header.unpin") : t("header.pin")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleStar();
+                        setDesktopMenuOpen(false);
+                      }}
+                      className={desktopMenuItemClass}
+                    >
+                      <Star
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          activeNote.starred
+                            ? "text-light-warning dark:text-dark-warning"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        }`}
+                        fill={activeNote.starred ? "currentColor" : "none"}
+                      />
+                      <span className="truncate">
+                        {activeNote.starred ? t("header.unstar") : t("header.star")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-no-pane-focus="true"
+                      onClick={() => {
+                        onToggleHistory();
+                        setDesktopMenuOpen(false);
+                      }}
+                      className={desktopMenuItemClass}
+                    >
+                      <History className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                      <span className="truncate">
+                        {historyVisible ? t("header.hideHistory") : t("header.showHistory")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleFocusMode();
+                        setDesktopMenuOpen(false);
+                      }}
+                      className={desktopMenuItemClass}
+                    >
+                      {focusMode ? (
+                        <Minimize2 className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                      )}
+                      <span className="truncate">
+                        {focusMode ? t("header.exitFocusTooltip") : t("header.enterFocusTooltip")}
+                      </span>
+                    </button>
+                    <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                  </>
+                )}
+                {onTogglePrivate && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onTogglePrivate();
+                      setDesktopMenuOpen(false);
+                    }}
+                    className={desktopMenuItemClass}
+                  >
+                    {activeNote.isPrivate ? (
+                      <LockOpen className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    )}
+                    <span className="truncate">
+                      {activeNote.isPrivate
+                        ? t("context.removePrivate")
+                        : t("context.makePrivate")}
+                    </span>
+                  </button>
+                )}
+                {!isLocked && onDuplicateNote && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onDuplicateNote();
+                      setDesktopMenuOpen(false);
+                    }}
+                    className={desktopMenuItemClass}
+                  >
+                    <Copy className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    <span className="truncate">{t("context.duplicate")}</span>
+                  </button>
+                )}
+                {handleMoveToTrash && (
+                  <>
+                    {(onTogglePrivate || (!isLocked && onDuplicateNote)) && (
+                      <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        handleMoveToTrash();
+                        setDesktopMenuOpen(false);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-sm text-left text-body-sm flex items-center gap-2 text-light-error dark:text-dark-error hover:bg-light-error-container/40 dark:hover:bg-dark-error-container/30 transition-colors duration-100 select-none"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t("context.moveToTrash")}</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>,
+          document.body
+        )
+      : null;
+
+  const overflowTabsMenu =
+    overflowTabsOpen &&
+    overflowTabIndices.length > 0 &&
+    docTabs &&
+    typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={overflowMenuRef}
+            role="menu"
+            style={{ left: overflowTabsPos.left, top: overflowTabsPos.top }}
+            className="fixed z-50 w-56 max-h-72 overflow-y-auto p-1 rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.48)] animate-fade-slide flex flex-col gap-0.5"
+          >
+            {overflowTabIndices.map((idx) => {
+              const tab = docTabs[idx];
+              if (!tab) return null;
+              const sourceIdx = getTabSourceIndex(tab, idx);
+              const isTabActive = idx === activeTabIndex;
+              const title = tab.title || t("common.untitledNote");
+              const canClose = Boolean(onCloseDocTab && (isSplitMode || docTabs.length > 1));
+              return (
+                <div
+                  key={`${tab.noteId}-${sourceIdx}`}
+                  data-middle-click-tab="true"
+                  className={`group/otab flex items-center justify-between gap-1 px-2 py-1.5 rounded-sm text-body-sm transition-colors ${
+                    isTabActive
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                      : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSelectDocTab?.(sourceIdx);
+                      setOverflowTabsOpen(false);
+                    }}
+                    className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+                  >
+                    {tab.isPrivate && (
+                      <Lock className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary" />
+                    )}
+                    <span className="truncate">{title}</span>
+                  </button>
+                  {canClose && (
+                    <button
+                      type="button"
+                      data-no-pane-focus="true"
+                      aria-label={t("tabs.closeTabAria", { title })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseDocTab?.(sourceIdx);
+                      }}
+                      className="w-4 h-4 rounded-xs shrink-0 flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-black/[0.06] dark:hover:bg-white/[0.1]"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>,
+          document.body
+        )
+      : null;
+
+  const tabContextMenuPortal =
+    tabMenu && docTabs && typeof document !== "undefined"
+      ? (() => {
+          const tab = docTabs.find(
+            (item, idx) =>
+              item.noteId === tabMenu.noteId &&
+              getTabSourceIndex(item, idx) === tabMenu.sourceIndex
+          );
+          if (!tab) return null;
+          const title = tab.title || t("common.untitledNote");
+          const canMove = Boolean(onMoveTabToOtherPane && (isSplitMode || docTabs.length > 1));
+          const canCloseOthers = Boolean(onCloseOtherTabs && docTabs.length > 1);
+          const canClose = Boolean(onCloseDocTab && (isSplitMode || docTabs.length > 1));
+          if (!canMove && !canCloseOthers && !canClose) return null;
+          const menuWidth = 188;
+          const padding = 8;
+          const left = Math.max(
+            padding,
+            Math.min(tabMenu.left, window.innerWidth - menuWidth - padding)
+          );
+          const top = Math.max(
+            padding,
+            Math.min(tabMenu.top, window.innerHeight - 130)
+          );
+          return createPortal(
+            <div
+              ref={tabMenuRef}
+              role="menu"
+              style={{ left, top }}
+              className="fixed z-50 w-[188px] p-1 rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.48)] animate-fade-slide flex flex-col gap-0.5"
+            >
+              {canMove && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onMoveTabToOtherPane?.(tabMenu.sourceIndex);
+                    setTabMenu(null);
+                  }}
+                  className={desktopMenuItemClass}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                  <span className="truncate">{t("tabs.moveToOtherPane")}</span>
+                </button>
+              )}
+              {canCloseOthers && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseOtherTabs?.(tabMenu.sourceIndex);
+                    setTabMenu(null);
+                  }}
+                  className={desktopMenuItemClass}
+                >
+                  <X className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                  <span className="truncate">{t("tabs.closeOthers")}</span>
+                </button>
+              )}
+              {canClose && (
+                <>
+                  {(canMove || canCloseOthers) && (
+                    <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-no-pane-focus="true"
+                    onClick={() => {
+                      onCloseDocTab?.(tabMenu.sourceIndex);
+                      setTabMenu(null);
+                    }}
+                    className={desktopMenuItemClass}
+                  >
+                    <X className="w-3.5 h-3.5 shrink-0 text-light-outline dark:text-dark-outline" />
+                    <span className="truncate">{t("tabs.closeTabAria", { title })}</span>
+                  </button>
+                </>
+              )}
+            </div>,
+            document.body
+          );
+        })()
+      : null;
+
   return (
-    <header className="h-11 shrink-0 px-3 md:px-4 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-2">
-      {/* Left: Sidebar Toggle + Folder Dropdown Breadcrumb (or Focus Mode indicator) */}
+    <header
+      className={`relative h-11 shrink-0 px-3 ${
+        isSplitMode ? "md:px-2.5" : "md:px-4"
+      } border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-2 transition-opacity duration-150 ${
+        isSplitMode && !isFocusedPane ? "opacity-85" : ""
+      }`}
+    >
+      {isSplitMode && isFocusedPane && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-[2px] bg-office-blue dark:bg-dark-primary pointer-events-none"
+        />
+      )}
+
+      {/* Left: Sidebar Toggle + Integrated Capsule Tabs (Option B) OR Folder Breadcrumb */}
       <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
-        {!focusMode && (
+        {!focusMode && (!isSplitMode || paneSide !== "right") && (
           <button
             type="button"
             onClick={onToggleSidebar}
@@ -757,14 +1520,117 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
           </button>
         )}
 
-        {focusMode && (
+        {focusMode && !isSplitMode && (
           <span className="h-6 px-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap select-none">
             <span>{t("header.focusMode")}</span>
             <span className="opacity-70 font-mono text-[10px]">{t("header.escToExit")}</span>
           </span>
         )}
 
-        {activeNote ? (
+        {showTabCapsules && docTabs ? (
+          <div
+            role="tablist"
+            className="flex items-center gap-1 flex-1 min-w-0 overflow-hidden"
+          >
+            {visibleTabIndices.map((idx) => {
+              const tab = docTabs[idx];
+              if (!tab) return null;
+              const sourceIdx = getTabSourceIndex(tab, idx);
+              const isTabActive = idx === activeTabIndex;
+              const title = tab.title || t("common.untitledNote");
+              const canClose = Boolean(onCloseDocTab && (isSplitMode || docTabs.length > 1));
+              return (
+                <div
+                  key={`${tab.noteId}-${sourceIdx}`}
+                  role="tab"
+                  aria-selected={isTabActive}
+                  data-middle-click-tab="true"
+                  title={title}
+                  onMouseDown={(e) => {
+                    if (e.button === 1 && canClose) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1 && canClose) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onCloseDocTab?.(sourceIdx);
+                    }
+                  }}
+                  onClick={() => onSelectDocTab?.(sourceIdx)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabMenu({
+                      noteId: tab.noteId,
+                      sourceIndex: sourceIdx,
+                      left: e.clientX,
+                      top: e.clientY,
+                    });
+                  }}
+                  className={`group/tab h-7 px-2.5 rounded-md inline-flex items-center gap-1.5 min-w-0 shrink max-w-[168px] text-[12.5px] cursor-pointer transition-colors duration-150 select-none ${
+                    isTabActive
+                      ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-medium border border-light-outline-variant/80 dark:border-dark-outline-variant/80"
+                      : "border border-transparent text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 hover:bg-light-surface-container/60 dark:hover:bg-dark-surface-container/60 hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  }`}
+                >
+                  {tab.isPrivate && (
+                    <Lock className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary" />
+                  )}
+                  <span className="truncate min-w-0">{title}</span>
+                  {canClose && (
+                    <button
+                      type="button"
+                      data-no-pane-focus="true"
+                      aria-label={t("tabs.closeTabAria", { title })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseDocTab?.(sourceIdx);
+                      }}
+                      className={`w-4 h-4 -mr-1 rounded-xs shrink-0 flex items-center justify-center transition-opacity ${
+                        isTabActive
+                          ? "opacity-60 hover:opacity-100 hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
+                          : "opacity-0 group-hover/tab:opacity-70 hover:!opacity-100 hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
+                      }`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {overflowTabIndices.length > 0 && (
+              <button
+                ref={overflowBtnRef}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={overflowTabsOpen}
+                onClick={() => setOverflowTabsOpen((v) => !v)}
+                className={`h-7 px-2 rounded-md shrink-0 text-[11.5px] font-mono tabular-nums transition-colors ${
+                  overflowTabsOpen
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                    : "bg-light-surface-container/70 dark:bg-dark-surface-container/70 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                }`}
+              >
+                {t("tabs.moreTabs", { count: overflowTabIndices.length })}
+              </button>
+            )}
+
+            {onNewDocTab && (
+              <button
+                type="button"
+                onClick={onNewDocTab}
+                title={t("tabs.newTabTooltip")}
+                aria-label={t("tabs.newTabTooltip")}
+                className="w-7 h-7 rounded-md shrink-0 flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        ) : activeNote ? (
           <nav
             aria-label={t("header.notePathAria")}
             className="flex items-center gap-1 min-w-0 text-label-sm"
@@ -784,51 +1650,58 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                 )}
               </button>
 
-              {folderMenuOpen && flattenedFolders.length > 0 && !isLocked && (
-                <div
-                  role="menu"
-                  className="absolute left-0 top-full mt-1 z-30 w-56 py-1 rounded bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_6px_20px_rgba(0,0,0,0.08)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.36)] animate-fade-slide"
-                >
-                  <div className="px-2.5 py-1 text-[11px] font-medium text-light-outline dark:text-dark-outline">
-                    {t("header.moveToFolder")}
-                  </div>
-                  <div className="max-h-60 overflow-y-auto px-1 flex flex-col gap-0.5">
-                    {flattenedFolders.map(({ folder, depth }) => {
-                      const isCurrent = folder.id === activeNote.folderId;
-                      const indentPx = 8 + Math.min(depth, 5) * 14;
-                      return (
-                        <button
-                          key={folder.id}
-                          type="button"
-                          role="menuitem"
-                          style={{ paddingLeft: `${indentPx}px` }}
-                          onClick={() => {
-                            if (!isCurrent) {
-                              onMoveToFolder(folder.id);
-                            }
-                            setFolderMenuOpen(false);
-                          }}
-                          className={`w-full pr-2 py-1.5 rounded-sm text-left text-body-sm flex items-center justify-between gap-2 transition-colors duration-150 ${
-                            isCurrent
-                              ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
-                              : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                          }`}
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            <Folder
-                              className={`w-3.5 h-3.5 shrink-0 ${
-                                depth > 0 ? "opacity-60" : "opacity-80"
-                              }`}
-                            />
-                            <span className="truncate">{folder.name}</span>
-                          </span>
-                          {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              {folderMenuOpen &&
+                flattenedFolders.length > 0 &&
+                !isLocked &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={folderMenuRef}
+                    role="menu"
+                    style={{ left: folderMenuPos.left, top: folderMenuPos.top }}
+                    className="fixed z-50 w-56 py-1 rounded bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.48)] animate-fade-slide"
+                  >
+                    <div className="px-2.5 py-1 text-[11px] font-medium text-light-outline dark:text-dark-outline">
+                      {t("header.moveToFolder")}
+                    </div>
+                    <div className="max-h-60 overflow-y-auto px-1 flex flex-col gap-0.5">
+                      {flattenedFolders.map(({ folder, depth }) => {
+                        const isCurrent = folder.id === activeNote.folderId;
+                        const indentPx = 8 + Math.min(depth, 5) * 14;
+                        return (
+                          <button
+                            key={folder.id}
+                            type="button"
+                            role="menuitem"
+                            style={{ paddingLeft: `${indentPx}px` }}
+                            onClick={() => {
+                              if (!isCurrent) {
+                                onMoveToFolder(folder.id);
+                              }
+                              setFolderMenuOpen(false);
+                            }}
+                            className={`w-full pr-2 py-1.5 rounded-sm text-left text-body-sm flex items-center justify-between gap-2 transition-colors duration-150 ${
+                              isCurrent
+                                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                                : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <Folder
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  depth > 0 ? "opacity-60" : "opacity-80"
+                                }`}
+                              />
+                              <span className="truncate">{folder.name}</span>
+                            </span>
+                            {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
 
             <span className="hidden 2xl:inline text-light-outline dark:text-dark-outline select-none shrink-0">
@@ -850,7 +1723,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
 
       {/* Right: Locked State vs Full Unlocked Controls */}
       {activeNote && isLocked && (
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <span className="h-7 px-2.5 rounded-sm bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1.5 whitespace-nowrap select-none">
             <Lock className="w-3 h-3 text-office-blue dark:text-dark-primary shrink-0" />
             <span>{t("header.privateLocked")}</span>
@@ -866,14 +1739,66 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
               <KeyRound className="w-3.5 h-3.5" />
             </button>
           )}
+          {hasDesktopMoreActions && (
+            <button
+              ref={desktopMenuTriggerRef}
+              type="button"
+              onClick={() => setDesktopMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={desktopMenuOpen}
+              title={t("header.moreActionsAria")}
+              aria-label={t("header.moreActionsAria")}
+              className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 ${
+                desktopMenuOpen
+                  ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          )}
+          {isSplitMode && onClosePaneGroup && (
+            <button
+              type="button"
+              data-no-pane-focus="true"
+              onClick={onClosePaneGroup}
+              title={t("tabs.closeGroupTooltip")}
+              aria-label={t("tabs.closeGroupTooltip")}
+              className="w-7 h-7 rounded-sm flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-150"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )}
 
       {activeNote && !isLocked && (
         <div className="flex items-center gap-1 shrink-0">
-          <span className="hidden 2xl:inline-flex items-center font-mono text-[11px] tabular-nums whitespace-nowrap text-light-outline dark:text-dark-outline pr-1 select-none">
-            {t("header.wordCountReadTime", { words: wordCount, minutes: readingMinutes })}
-          </span>
+          {!isSplitMode && !activeNote.trashed && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="hidden lg:inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap select-none shrink-0"
+            >
+              <span
+                aria-hidden="true"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  saveStatus === "saving"
+                    ? "bg-amber-500 animate-pulse"
+                    : "bg-emerald-500"
+                }`}
+              />
+              <span>
+                {saveStatus === "saving" ? t("header.saving") : t("header.saved")}
+              </span>
+            </span>
+          )}
+
+          {!isSplitMode && (
+            <span className="hidden 2xl:inline-flex items-center font-mono text-[11px] tabular-nums whitespace-nowrap text-light-outline dark:text-dark-outline pr-1 select-none">
+              {t("header.wordCountReadTime", { words: wordCount, minutes: readingMinutes })}
+            </span>
+          )}
 
           {/* Private Note Unlocked Controls: Lock Now + Change Vault Password */}
           {activeNote.isPrivate && (
@@ -903,41 +1828,45 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onTogglePin}
-            disabled={activeNote.trashed}
-            title={activeNote.pinned ? t("header.unpin") : t("header.pin")}
-            aria-label={activeNote.pinned ? t("header.unpin") : t("header.pin")}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none ${
-              activeNote.pinned
-                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
-                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
-            }`}
-          >
-            <Pin
-              className="w-3.5 h-3.5"
-              fill={activeNote.pinned ? "currentColor" : "none"}
-            />
-          </button>
+          {!isSplitMode && (
+            <>
+              <button
+                type="button"
+                onClick={onTogglePin}
+                disabled={activeNote.trashed}
+                title={activeNote.pinned ? t("header.unpin") : t("header.pin")}
+                aria-label={activeNote.pinned ? t("header.unpin") : t("header.pin")}
+                className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none ${
+                  activeNote.pinned
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                }`}
+              >
+                <Pin
+                  className="w-3.5 h-3.5"
+                  fill={activeNote.pinned ? "currentColor" : "none"}
+                />
+              </button>
 
-          <button
-            type="button"
-            onClick={onToggleStar}
-            disabled={activeNote.trashed}
-            title={activeNote.starred ? t("header.unstar") : t("header.star")}
-            aria-label={activeNote.starred ? t("header.unstar") : t("header.star")}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none ${
-              activeNote.starred
-                ? "text-light-warning dark:text-dark-warning hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
-            }`}
-          >
-            <Star
-              className="w-3.5 h-3.5"
-              fill={activeNote.starred ? "currentColor" : "none"}
-            />
-          </button>
+              <button
+                type="button"
+                onClick={onToggleStar}
+                disabled={activeNote.trashed}
+                title={activeNote.starred ? t("header.unstar") : t("header.star")}
+                aria-label={activeNote.starred ? t("header.unstar") : t("header.star")}
+                className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none ${
+                  activeNote.starred
+                    ? "text-light-warning dark:text-dark-warning hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                }`}
+              >
+                <Star
+                  className="w-3.5 h-3.5"
+                  fill={activeNote.starred ? "currentColor" : "none"}
+                />
+              </button>
+            </>
+          )}
 
           {/* Multi-format Export & Clipboard Menu */}
           <ExportMenu
@@ -949,29 +1878,34 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
           />
 
           {/* Document Stats & Page Width Popover */}
-          <NoteInfoPopover
-            note={activeNote}
-            folderPath={folderPath}
-            wordCount={wordCount}
-            readingMinutes={readingMinutes}
-            pageWidth={pageWidth}
-            onChangePageWidth={onChangePageWidth}
-          />
+          {!isSplitMode && (
+            <NoteInfoPopover
+              note={activeNote}
+              folderPath={folderPath}
+              wordCount={wordCount}
+              readingMinutes={readingMinutes}
+              pageWidth={pageWidth}
+              onChangePageWidth={onChangePageWidth}
+            />
+          )}
 
           {/* Version History Drawer Toggle */}
-          <button
-            type="button"
-            onClick={onToggleHistory}
-            title={historyVisible ? t("header.hideHistory") : t("header.showHistory")}
-            aria-label={historyVisible ? t("header.hideHistory") : t("header.showHistory")}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 ${
-              historyVisible
-                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
-                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-          </button>
+          {!isSplitMode && (
+            <button
+              type="button"
+              data-no-pane-focus="true"
+              onClick={onToggleHistory}
+              title={historyVisible ? t("header.hideHistory") : t("header.showHistory")}
+              aria-label={historyVisible ? t("header.hideHistory") : t("header.showHistory")}
+              className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 ${
+                historyVisible
+                  ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           {/* Rich / Markdown Segmented Switch */}
           <div
@@ -984,7 +1918,9 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
               role="tab"
               aria-selected={editorMode === "rich"}
               onClick={() => onChangeEditorMode("rich")}
-              className={`px-2 py-0.5 rounded-xs text-label-sm whitespace-nowrap transition-colors duration-150 ${
+              className={`${
+                isSplitMode ? "px-1.5" : "px-2"
+              } py-0.5 rounded-xs text-label-sm whitespace-nowrap transition-colors duration-150 ${
                 editorMode === "rich"
                   ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_1px_rgba(0,0,0,0.04)]"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -997,18 +1933,21 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
               role="tab"
               aria-selected={editorMode === "markdown"}
               onClick={() => onChangeEditorMode("markdown")}
-              className={`px-2 py-0.5 rounded-xs text-label-sm font-mono whitespace-nowrap transition-colors duration-150 ${
+              className={`${
+                isSplitMode ? "px-1.5" : "px-2"
+              } py-0.5 rounded-xs text-label-sm font-mono whitespace-nowrap transition-colors duration-150 ${
                 editorMode === "markdown"
                   ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_1px_rgba(0,0,0,0.04)]"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
               }`}
             >
-              {t("header.markdownMode")}
+              {isSplitMode ? t("header.sourceMode") : t("header.markdownMode")}
             </button>
           </div>
 
           <button
             type="button"
+            data-no-pane-focus="true"
             onClick={onToggleOutline}
             title={outlineVisible ? t("header.hideOutline") : t("header.showOutline")}
             aria-label={outlineVisible ? t("header.hideOutline") : t("header.showOutline")}
@@ -1021,26 +1960,77 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             <ListTree className="w-4 h-4" />
           </button>
 
+          {/* Split Right Trigger (Single Pane only) */}
+          {!isSplitMode && onSplitRight && (
+            <button
+              type="button"
+              onClick={onSplitRight}
+              title={t("tabs.splitRightTooltip")}
+              aria-label={t("tabs.splitRightTooltip")}
+              className="w-7 h-7 rounded-sm flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-150"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           {/* Focus Mode Toggle */}
-          <button
-            type="button"
-            onClick={onToggleFocusMode}
-            title={focusMode ? t("header.exitFocusTooltip") : t("header.enterFocusTooltip")}
-            aria-label={focusMode ? t("header.exitFocusAria") : t("header.enterFocusAria")}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 ${
-              focusMode
-                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
-                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
-            }`}
-          >
-            {focusMode ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-          </button>
+          {!isSplitMode && (
+            <button
+              type="button"
+              onClick={onToggleFocusMode}
+              title={focusMode ? t("header.exitFocusTooltip") : t("header.enterFocusTooltip")}
+              aria-label={focusMode ? t("header.exitFocusAria") : t("header.enterFocusAria")}
+              className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 ${
+                focusMode
+                  ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              }`}
+            >
+              {focusMode ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
+          {hasDesktopMoreActions && (
+            <button
+              ref={desktopMenuTriggerRef}
+              type="button"
+              onClick={() => setDesktopMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={desktopMenuOpen}
+              title={t("header.moreActionsAria")}
+              aria-label={t("header.moreActionsAria")}
+              className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-150 ${
+                desktopMenuOpen
+                  ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          )}
+
+          {isSplitMode && onClosePaneGroup && (
+            <button
+              type="button"
+              data-no-pane-focus="true"
+              onClick={onClosePaneGroup}
+              title={t("tabs.closeGroupTooltip")}
+              aria-label={t("tabs.closeGroupTooltip")}
+              className="w-7 h-7 rounded-sm flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-150"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )}
+
+      {desktopMoreMenu}
+      {overflowTabsMenu}
+      {tabContextMenuPortal}
     </header>
   );
 };

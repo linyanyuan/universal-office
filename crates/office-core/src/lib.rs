@@ -1,5 +1,6 @@
 pub mod context_reader;
 pub mod error;
+pub mod external_files;
 pub mod files;
 pub mod llm_proxy;
 pub mod plugin_mgr;
@@ -18,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use url::Url;
 
-pub use context_reader::{LocalContextAttachment, LocalImageFile};
+pub use context_reader::{LocalContextAttachment, LocalImageFile, LocalTextFile};
 pub use error::{AppError, AppResult};
+pub use external_files::{ExternalNoteCheckResult, ExternalNoteFileInfo};
 pub use files::{FileRegistry, OpenedFileHandle};
 pub use llm_proxy::{
     build_http_client, resolve_endpoint_url, AiProviderConfig, AiProviderView, FetchModelsRequest,
@@ -27,12 +29,14 @@ pub use llm_proxy::{
     TestConnectionRequest, TestConnectionResult,
 };
 pub use plugin_mgr::{
-    PluginEntry, PluginInstallPreview, PluginManager, PluginManifest, PluginRecord,
+    DevMountInfo, PluginEntry, PluginInstallPreview, PluginManager, PluginManifest, PluginRecord,
     RegistryFetchResult, ResolvedAsset, SkillIndexItem,
 };
 pub use plugin_publish::{
-    GithubTokenStatus, PluginPublisher, PreparedPublishPackage, PublishMetadataInput,
-    PublishPreflightCheck, PublishSubmitResult, DEFAULT_UPSTREAM_REGISTRY_REPO,
+    AdminModerateResult, AdminModerationQueue, AdminQueueItem, AdminTokenStatus, GithubTokenStatus,
+    ManagedPublishedPlugin, PluginPublisher, PreparedPublishPackage, PublishMetadataInput,
+    PublishPreflightCheck, PublishSubmitResult, SkillDraftInput, SubmissionStatusItem,
+    UnpublishResult, WithdrawSubmissionResult, DEFAULT_UPSTREAM_REGISTRY_REPO,
 };
 pub use secret_vault::SecretVault;
 pub use storage::{
@@ -204,6 +208,93 @@ impl OfficeCore {
         self.publisher.prepare_package(source_path, is_dir)
     }
 
+    pub fn plugin_publish_prepare_skill(
+        &self,
+        draft: &SkillDraftInput,
+    ) -> AppResult<PreparedPublishPackage> {
+        self.publisher.prepare_skill_draft(draft)
+    }
+
+    pub fn plugin_publish_list_managed(&self) -> AppResult<Vec<ManagedPublishedPlugin>> {
+        self.publisher.list_managed_plugins()
+    }
+
+    pub async fn plugin_publish_unpublish(
+        &self,
+        gateway_url: &str,
+        plugin_id: &str,
+        reason: &str,
+    ) -> AppResult<UnpublishResult> {
+        self.publisher
+            .unpublish_via_gateway(gateway_url, plugin_id, reason)
+            .await
+    }
+
+    pub async fn plugin_publish_fetch_statuses(
+        &self,
+        gateway_url: &str,
+    ) -> AppResult<Vec<SubmissionStatusItem>> {
+        self.publisher.fetch_submission_statuses(gateway_url).await
+    }
+
+    pub async fn plugin_publish_withdraw(
+        &self,
+        gateway_url: &str,
+        plugin_id: &str,
+    ) -> AppResult<WithdrawSubmissionResult> {
+        self.publisher
+            .withdraw_submission(gateway_url, plugin_id)
+            .await
+    }
+
+    pub fn plugin_admin_status(&self) -> AppResult<AdminTokenStatus> {
+        self.publisher.admin_status()
+    }
+
+    pub async fn plugin_admin_set_token(
+        &self,
+        gateway_url: &str,
+        token: &str,
+    ) -> AppResult<AdminTokenStatus> {
+        self.publisher.admin_set_token(gateway_url, token).await
+    }
+
+    pub fn plugin_admin_clear_token(&self) -> AppResult<AdminTokenStatus> {
+        self.publisher.admin_clear_token()
+    }
+
+    pub async fn plugin_admin_list_queue(
+        &self,
+        gateway_url: &str,
+    ) -> AppResult<AdminModerationQueue> {
+        self.publisher.admin_list_queue(gateway_url).await
+    }
+
+    pub async fn plugin_admin_moderate(
+        &self,
+        gateway_url: &str,
+        plugin_id: &str,
+        action: &str,
+        reason: Option<&str>,
+        pr_number: Option<u64>,
+    ) -> AppResult<AdminModerateResult> {
+        self.publisher
+            .admin_moderate(gateway_url, plugin_id, action, reason, pr_number)
+            .await
+    }
+
+    pub async fn plugin_market_api(
+        &self,
+        gateway_base_url: &str,
+        path: &str,
+        method: &str,
+        payload: Option<JsonValue>,
+    ) -> AppResult<JsonValue> {
+        self.publisher
+            .market_api_request(gateway_base_url, path, method, payload)
+            .await
+    }
+
     pub fn plugin_publish_staged_file_name(&self, staging_id: &str) -> AppResult<String> {
         self.publisher.staged_file_name(staging_id)
     }
@@ -322,6 +413,24 @@ impl OfficeCore {
         context_reader::read_image_data_url(path, max_bytes)
     }
 
+    pub fn register_dropped_paths(&self, paths: &[PathBuf]) -> AppResult<()> {
+        self.files.register_dropped_paths(paths)
+    }
+
+    pub fn read_dropped_text_file(
+        &self,
+        path: &Path,
+        allowed_extensions: Option<&[String]>,
+        max_bytes: Option<usize>,
+    ) -> AppResult<LocalTextFile> {
+        if !self.files.is_dropped_path_allowed(path)? {
+            return Err(AppError::PermissionDenied(
+                "仅允许读取用户通过系统拖放传入的本地文件".into(),
+            ));
+        }
+        context_reader::read_dropped_text_file(path, allowed_extensions, max_bytes)
+    }
+
     // -------------------------------------------------------------------------
     // Plugin Management Facade
     // -------------------------------------------------------------------------
@@ -336,6 +445,10 @@ impl OfficeCore {
 
     pub fn plugin_install_dir_preview(&self, dir_path: &Path) -> AppResult<PluginInstallPreview> {
         self.plugins.install_dir_preview(dir_path)
+    }
+
+    pub fn plugin_install_skill_md(&self, file_path: &Path) -> AppResult<PluginInstallPreview> {
+        self.plugins.install_skill_md_preview(file_path)
     }
 
     pub async fn plugin_fetch_registry(&self, url: &str) -> AppResult<RegistryFetchResult> {
@@ -392,6 +505,34 @@ impl OfficeCore {
         rel_path: &str,
     ) -> AppResult<ResolvedAsset> {
         self.plugins.resolve_plugin_asset(plugin_id, rel_path)
+    }
+
+    pub fn plugin_dev_mount_dir(&self, dir_path: &Path) -> AppResult<DevMountInfo> {
+        self.plugins.mount_dev_dir(dir_path)
+    }
+
+    pub fn plugin_dev_unmount_dir(&self, plugin_id: &str) -> AppResult<bool> {
+        self.plugins.unmount_dev_dir(plugin_id)
+    }
+
+    pub fn plugin_dev_list_mounts(&self) -> AppResult<Vec<DevMountInfo>> {
+        self.plugins.list_dev_mounts()
+    }
+
+    pub fn plugin_dev_refresh_manifest(&self, plugin_id: &str) -> AppResult<DevMountInfo> {
+        self.plugins.refresh_dev_mount_manifest(plugin_id)
+    }
+
+    pub fn plugin_dev_set_auto_reload(
+        &self,
+        plugin_id: &str,
+        auto_reload: bool,
+    ) -> AppResult<DevMountInfo> {
+        self.plugins.set_dev_mount_auto_reload(plugin_id, auto_reload)
+    }
+
+    pub fn plugin_dev_compute_fingerprint(&self, plugin_id: &str) -> AppResult<Option<String>> {
+        self.plugins.compute_dev_mount_fingerprint(plugin_id)
     }
 
     // -------------------------------------------------------------------------
@@ -568,6 +709,52 @@ impl OfficeCore {
         data: &[u8],
     ) -> AppResult<()> {
         self.files.write_binary(plugin_id, handle_id, data)
+    }
+
+    // -------------------------------------------------------------------------
+    // External Note Editing & Safe Desktop File Actions
+    // -------------------------------------------------------------------------
+
+    pub fn notes_prepare_external_file(
+        &self,
+        note_id: &str,
+        title: &str,
+        content: &str,
+        is_private: bool,
+    ) -> AppResult<ExternalNoteFileInfo> {
+        let sync_cfg = self.sync.get_config()?;
+        external_files::prepare_external_note_file(
+            &self.data_dir,
+            &sync_cfg,
+            note_id,
+            title,
+            content,
+            is_private,
+        )
+    }
+
+    pub fn notes_check_external_file(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+    ) -> AppResult<ExternalNoteCheckResult> {
+        let sync_cfg = self.sync.get_config()?;
+        external_files::check_external_note_file(
+            &self.data_dir,
+            &sync_cfg,
+            path,
+            expected_sha256,
+        )
+    }
+
+    pub fn file_reveal_in_explorer(&self, path: &str) -> AppResult<()> {
+        let sync_cfg = self.sync.get_config()?;
+        external_files::reveal_file_in_explorer(&self.data_dir, &sync_cfg, path)
+    }
+
+    pub fn file_open_default(&self, path: &str) -> AppResult<()> {
+        let sync_cfg = self.sync.get_config()?;
+        external_files::open_file_default(&self.data_dir, &sync_cfg, path)
     }
 
     pub fn system_get_info(&self) -> SystemInfo {
@@ -754,7 +941,7 @@ fn clean_path(path: &Path) -> PathBuf {
     strip_windows_verbatim(out)
 }
 
-fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let s = path.to_string_lossy();
@@ -768,14 +955,14 @@ fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
-fn canonical_display_path(path: &Path) -> PathBuf {
+pub(crate) fn canonical_display_path(path: &Path) -> PathBuf {
     match fs::canonicalize(path) {
         Ok(canon) => strip_windows_verbatim(canon),
         Err(_) => clean_path(path),
     }
 }
 
-fn normalize_for_compare(path: &Path) -> PathBuf {
+pub(crate) fn normalize_for_compare(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return normalize_case(strip_windows_verbatim(canon));
     }
@@ -820,7 +1007,7 @@ fn paths_equivalent(a: &Path, b: &Path) -> bool {
     normalize_for_compare(a) == normalize_for_compare(b)
 }
 
-fn is_subpath(candidate: &Path, parent: &Path) -> bool {
+pub(crate) fn is_subpath(candidate: &Path, parent: &Path) -> bool {
     let norm_candidate = normalize_for_compare(candidate);
     let norm_parent = normalize_for_compare(parent);
     norm_candidate != norm_parent && norm_candidate.starts_with(&norm_parent)
@@ -2206,5 +2393,30 @@ description: "GB/T 9704 公文写作与润色校对规范"
         assert_eq!(dir_att.kind, "local_folder");
         assert!(dir_att.content.contains("notes.md"));
         assert!(!dir_att.content.contains("node_modules"));
+    }
+
+    #[test]
+    fn dropped_text_file_requires_registered_os_drop_path() {
+        let ws = TempWorkspace::new("dropped-text-guard");
+        let core = OfficeCore::with_options(ws.path(), false).unwrap();
+
+        let md_file = ws.path().join("dropped.md");
+        fs::write(&md_file, "# 拖入笔记\n\n安全校验通过").unwrap();
+        let exts = vec![".md".to_string(), ".markdown".to_string(), ".txt".to_string()];
+
+        // Unregistered path must be rejected with PermissionDenied
+        let err = core
+            .read_dropped_text_file(&md_file, Some(&exts), None)
+            .unwrap_err();
+        assert!(matches!(err, AppError::PermissionDenied(_)));
+
+        // Once registered via OS drop event, reading succeeds
+        core.register_dropped_paths(&[md_file.clone()]).unwrap();
+        let file = core
+            .read_dropped_text_file(&md_file, Some(&exts), None)
+            .unwrap();
+        assert_eq!(file.name, "dropped.md");
+        assert_eq!(file.extension, ".md");
+        assert_eq!(file.content, "# 拖入笔记\n\n安全校验通过");
     }
 }

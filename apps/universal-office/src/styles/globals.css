@@ -374,3 +374,29 @@ html[data-uo-layout="mobile"] ::-webkit-scrollbar {
 html[data-uo-layout="mobile"] * {
   scrollbar-width: none;
 }
+
+@media print {
+  header,
+  nav,
+  aside,
+  footer,
+  .uo-editor-ribbon,
+  .uo-find-bar,
+  .uo-bubble-bar,
+  .uo-table-float-bar,
+  .uo-table-edge-rail {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #root,
+  main,
+  .uo-tiptap-shell,
+  .uo-paper-scroll {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}

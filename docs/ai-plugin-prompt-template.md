@@ -28,7 +28,7 @@
 - 功能描述：<用 2-5 句话描述你要做什么>
 
 ## 2. 四位一体 `.uop` 目录结构
-- `manifest.json`（声明元数据、views、skills、permissions）
+- `manifest.json`（声明元数据、views、commands/radialCommands、skills、permissions）
 - `src/index.ts`（`export default definePlugin({ manifest, activate, deactivate, views })`）
 - `src/MainView.tsx`（React 19 视图，接收 `{ ctx, layoutMode, openedFile, params }`）
 - `src/style.css`（使用宿主 `--uo-*` CSS 变量，打包输出为 `ui/style.css`）
@@ -44,6 +44,7 @@
 5. 所有 `riskLevel: "write" | "destructive"` 的 AI 工具必须提供 `describeAction(args)` 预览。
 6. `activate(ctx)` 中注册的全部 `Disposable` 必须在 `deactivate()` 中统一 `.dispose()`。
 7. 适配 `layoutMode === "mobile"` 窄屏布局，核心交互不依赖 hover。
+8. **快捷键与快捷圆盘统一交由宿主托管**：高频操作在 `manifest.json` 的 `contributes.commands`（`{ id, title, shortcut?, icon?, category? }`）和可选 `contributes.radialCommands` 中声明，并在 `activate(ctx)` 中通过 `ctx.ui.registerCommand(id, handler)` 注册；宿主会自动接入设置页改键、冲突检测、命令面板与快捷圆盘。严禁私自在 `window` 上绑定全局快捷键；默认 `shortcut` 使用跨平台 `Mod` 写法（如 `Mod+Shift+E`），避开 `Alt+Space`、`Ctrl+Space`、`Alt+F4`、`Alt+Q`、`Mod+K`、`Mod+,` 等系统或宿主保留键。
 
 ## 4. 验证与打包
 完成后请执行 `npm run typecheck && npm run build && npm run pack`，并报告生成的 `.uop` 文件路径与 SHA-256。

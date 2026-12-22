@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "com.uoffice.official-doc",
   "name": "公文写作助手",
-  "version": "2.1.0",
+  "version": "3.1.0",
   "minHostVersion": "0.1.0",
-  "description": "严格遵循 GB/T 9704-2012 党政机关公文格式，提供红头预览、一键校对批注、AI 润色修订与标准 .docx 导出。",
+  "description": "严格遵循 GB/T 9704-2012 党政机关公文格式，提供 10 类文种红头预览、0ms 确定性硬错与 AI 反证去噪/全文一致性双引擎校对、红绿 Diff 润色追改、占位符回填及标准 .docx 导出。",
   "category": "文档办公",
   "sizeLabel": "4.6 MB",
   "author": {
@@ -36,21 +36,42 @@
       {
         "id": "official-doc.export",
         "title": "导出标准公文 .docx",
-        "shortcut": "Mod+Shift+E"
+        "shortcut": "Mod+Shift+E",
+        "icon": "file-down",
+        "category": "plugin"
+      },
+      {
+        "id": "official-doc.new",
+        "title": "新建公文稿件",
+        "icon": "file-plus",
+        "category": "plugin"
+      },
+      {
+        "id": "official-doc.proofread",
+        "title": "执行当前公文校对",
+        "icon": "check-check",
+        "category": "plugin"
       }
+    ],
+    "radialCommands": [
+      "official-doc.export",
+      "official-doc.new",
+      "host.commandPalette",
+      "host.toggleCopilot"
     ],
     "skills": [
       {
         "id": "official-writing",
         "path": "skills/official-writing/SKILL.md",
         "name": "GB/T 9704 公文写作与校对规范",
-        "description": "依据 GB/T 9704-2012 党政机关公文格式与行文规范起草、润色、校对请示、通知、纪要与函。"
+        "description": "依据 GB/T 9704-2012 党政机关公文格式与行文规范起草、润色、校对通知、通报、请示、报告、函、纪要、工作方案、工作总结、讲话稿及通用材料。"
       }
     ]
   },
   "permissions": [
     "storage:self",
     "files:open-handled-types",
+    "files:.txt,.md",
     "ai:register-tools",
     "ai:register-skills",
     "ai:read-active-context",

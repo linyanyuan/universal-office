@@ -24,7 +24,7 @@ export function TitleBar() {
   const copilotOpen = useWorkspaceStore((s) => s.copilotOpen);
   const selectTab = useWorkspaceStore((s) => s.selectTab);
   const closeTab = useWorkspaceStore((s) => s.closeTab);
-  const addNewNoteTab = useWorkspaceStore((s) => s.addNewNoteTab);
+  const openPluginView = useWorkspaceStore((s) => s.openPluginView);
   const toggleCopilot = useWorkspaceStore((s) => s.toggleCopilot);
 
   const plugins = usePluginStore((s) => s.plugins);
@@ -141,7 +141,9 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => {
-              addNewNoteTab();
+              const notesEntry = pluginRuntime.getPlugin("com.uoffice.notes");
+              const viewMeta = notesEntry?.manifest.contributes?.views?.[0];
+              openPluginView("com.uoffice.notes", viewMeta?.id ?? "notes.workspace");
               pluginRuntime.emitEvent("notes:create", {
                 title: t("commandPalette.newNote"),
               });

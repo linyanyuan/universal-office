@@ -36,8 +36,115 @@
       {
         "id": "notes.new",
         "title": "新建笔记",
-        "shortcut": "Mod+N"
+        "shortcut": "Mod+N",
+        "icon": "file-plus",
+        "category": "notes"
+      },
+      {
+        "id": "notes.save",
+        "title": "立即保存笔记",
+        "shortcut": "Mod+S",
+        "icon": "save",
+        "category": "notes"
+      },
+      {
+        "id": "notes.find",
+        "title": "文档内查找",
+        "shortcut": "Mod+F",
+        "icon": "search",
+        "category": "notes"
+      },
+      {
+        "id": "notes.replace",
+        "title": "文档内查找并替换",
+        "shortcut": "Mod+H",
+        "icon": "replace",
+        "category": "notes"
+      },
+      {
+        "id": "notes.search",
+        "title": "搜索笔记库",
+        "shortcut": "Mod+Shift+F",
+        "icon": "folder-search",
+        "category": "notes"
+      },
+      {
+        "id": "notes.toggleSidebar",
+        "title": "切换左侧笔记目录",
+        "shortcut": "Mod+Shift+B",
+        "icon": "panel-left",
+        "category": "notes"
+      },
+      {
+        "id": "notes.toggleOutline",
+        "title": "切换大纲面板",
+        "shortcut": "Mod+Shift+O",
+        "icon": "list-tree",
+        "category": "notes"
+      },
+      {
+        "id": "notes.toggleHistory",
+        "title": "打开历史版本",
+        "shortcut": "Mod+Shift+H",
+        "icon": "history",
+        "category": "notes"
+      },
+      {
+        "id": "notes.toggleSourceMode",
+        "title": "切换源码 / 预览模式",
+        "shortcut": "Mod+Shift+M",
+        "icon": "code-2",
+        "category": "notes"
+      },
+      {
+        "id": "notes.toggleFocus",
+        "title": "切换专注模式",
+        "shortcut": "Mod+Alt+F",
+        "icon": "maximize-2",
+        "category": "notes"
+      },
+      {
+        "id": "notes.splitRight",
+        "title": "在右侧分屏打开",
+        "shortcut": "Mod+\\",
+        "icon": "columns-2",
+        "category": "tabs"
+      },
+      {
+        "id": "notes.closeTab",
+        "title": "关闭当前笔记标签",
+        "shortcut": "Mod+W",
+        "icon": "x",
+        "category": "tabs"
+      },
+      {
+        "id": "notes.reopenTab",
+        "title": "重新打开关闭的标签",
+        "shortcut": "Mod+Shift+T",
+        "icon": "rotate-ccw",
+        "category": "tabs"
+      },
+      {
+        "id": "notes.focusOtherPane",
+        "title": "切换左右分屏焦点",
+        "shortcut": "Mod+Alt+ArrowRight",
+        "icon": "arrow-left-right",
+        "category": "tabs"
+      },
+      {
+        "id": "notes.openTrash",
+        "title": "打开笔记回收站",
+        "icon": "trash-2",
+        "category": "notes"
       }
+    ],
+    "radialCommands": [
+      "notes.new",
+      "notes.splitRight",
+      "notes.toggleHistory",
+      "notes.toggleOutline",
+      "notes.toggleSourceMode",
+      "notes.toggleFocus"
     ],
     "skills": [
       {
@@ -51,7 +158,7 @@
   "permissions": [
     "storage:self",
     "files:open-handled-types",
-    "files:.md,.markdown",
+    "files:.md,.markdown,.txt",
     "ai:register-tools",
     "ai:register-skills",
     "ai:read-active-context"

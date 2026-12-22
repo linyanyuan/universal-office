@@ -1,6 +1,6 @@
 {
   "name": "@uoffice/plugin-sample-official-doc",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -10,7 +10,8 @@
   },
   "dependencies": {
     "@uoffice/plugin-sdk": "*",
-    "docx": "^9.2.0"
+    "docx": "^9.2.0",
+    "fflate": "*"
   },
   "peerDependencies": {
     "lucide-react": "*",

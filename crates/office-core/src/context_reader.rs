@@ -16,6 +16,11 @@ const DEFAULT_FOLDER_MAX_CHARS: usize = 28_000;
 const MAX_FILE_SIZE_BYTES: u64 = 15 * 1024 * 1024; // 15 MB
 const DEFAULT_IMAGE_MAX_BYTES: usize = 15 * 1024 * 1024; // 15 MB
 const MAX_IMAGE_MAX_BYTES: usize = 25 * 1024 * 1024; // 25 MB
+const DEFAULT_TEXT_MAX_BYTES: usize = 5 * 1024 * 1024; // 5 MB
+const MAX_TEXT_MAX_BYTES: usize = 15 * 1024 * 1024; // 15 MB
+const ALLOWED_DROPPED_TEXT_EXTS: &[&str] = &[
+    "md", "markdown", "txt", "mdx", "csv", "tsv", "json", "yaml", "yml", "html", "htm", "xml",
+];
 const MAX_FOLDER_DEPTH: usize = 5;
 const BINARY_PROBE_BYTES: usize = 8 * 1024;
 const PER_FILE_EXCERPT_CAP: usize = 4_000;
@@ -41,6 +46,16 @@ pub struct LocalImageFile {
     pub mime_type: String,
     pub size_bytes: u64,
     pub data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTextFile {
+    pub path: String,
+    pub name: String,
+    pub extension: String,
+    pub size_bytes: u64,
+    pub content: String,
 }
 
 pub fn read_image_data_url(path: &Path, max_bytes: Option<usize>) -> AppResult<LocalImageFile> {
@@ -109,6 +124,82 @@ pub fn read_image_data_url(path: &Path, max_bytes: Option<usize>) -> AppResult<L
         mime_type: mime.to_string(),
         size_bytes: bytes.len() as u64,
         data_url: format!("data:{mime};base64,{encoded}"),
+    })
+}
+
+pub fn read_dropped_text_file(
+    path: &Path,
+    allowed_extensions: Option<&[String]>,
+    max_bytes: Option<usize>,
+) -> AppResult<LocalTextFile> {
+    let limit = max_bytes
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_TEXT_MAX_BYTES)
+        .min(MAX_TEXT_MAX_BYTES);
+
+    if !path.is_file() {
+        return Err(AppError::Validation(format!(
+            "文件不存在或不是普通文件: {}",
+            path.display()
+        )));
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if ext.is_empty() || !ALLOWED_DROPPED_TEXT_EXTS.contains(&ext.as_str()) {
+        return Err(AppError::Validation(
+            "仅支持拖入受支持的纯文本/Markdown 文件".into(),
+        ));
+    }
+
+    if let Some(requested) = allowed_extensions {
+        let normalized: Vec<String> = requested
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !normalized.is_empty() && !normalized.iter().any(|allowed| allowed == &ext) {
+            return Err(AppError::Validation(format!(
+                "不支持拖入 .{ext} 格式文件"
+            )));
+        }
+    }
+
+    let meta = fs::metadata(path)?;
+    let size_bytes = meta.len();
+    if size_bytes > limit as u64 {
+        return Err(AppError::Validation(format!(
+            "文件体积 ({}) 超过上限 ({})，无法直接导入",
+            format_size_label(size_bytes),
+            format_size_label(limit as u64)
+        )));
+    }
+
+    let bytes = fs::read(path)?;
+    if bytes.len() > limit {
+        return Err(AppError::Validation(format!(
+            "文件体积 ({}) 超过上限 ({})，无法直接导入",
+            format_size_label(bytes.len() as u64),
+            format_size_label(limit as u64)
+        )));
+    }
+
+    let content = decode_text_bytes(&bytes)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+
+    Ok(LocalTextFile {
+        path: normalize_display_path(path),
+        name,
+        extension: format!(".{ext}"),
+        size_bytes: bytes.len() as u64,
+        content,
     })
 }
 
@@ -856,6 +947,57 @@ mod tests {
         let err = read_image_data_url(&img_path, Some(32)).unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
         assert!(err.to_string().contains("超过上限"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_dropped_text_file_reads_markdown_and_strips_bom() {
+        let dir = temp_dir("text-md");
+        let md_path = dir.join("Weekly.MD");
+        fs::write(&md_path, "\u{feff}# 周报\n\n- 完成拖放导入").unwrap();
+
+        let exts = vec![".md".to_string(), ".markdown".to_string(), ".txt".to_string()];
+        let file = read_dropped_text_file(&md_path, Some(&exts), None).unwrap();
+        assert_eq!(file.name, "Weekly.MD");
+        assert_eq!(file.extension, ".md");
+        assert_eq!(file.content, "# 周报\n\n- 完成拖放导入");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_dropped_text_file_rejects_disallowed_extension() {
+        let dir = temp_dir("text-disallowed-ext");
+        let json_path = dir.join("config.json");
+        fs::write(&json_path, r#"{"ok":true}"#).unwrap();
+
+        let exts = vec![".md".to_string(), ".txt".to_string()];
+        let err = read_dropped_text_file(&json_path, Some(&exts), None).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+        assert!(err.to_string().contains(".json"));
+
+        let exe_path = dir.join("demo.exe");
+        fs::write(&exe_path, b"not text").unwrap();
+        let err2 = read_dropped_text_file(&exe_path, None, None).unwrap_err();
+        assert!(matches!(err2, AppError::Validation(_)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_dropped_text_file_rejects_oversized_and_binary_file() {
+        let dir = temp_dir("text-oversized-binary");
+        let big_path = dir.join("big.md");
+        fs::write(&big_path, vec![b'a'; 128]).unwrap();
+        let err = read_dropped_text_file(&big_path, None, Some(32)).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+        assert!(err.to_string().contains("超过上限"));
+
+        let bin_path = dir.join("fake.md");
+        fs::write(&bin_path, &[0x00, 0x01, 0x02, 0x03]).unwrap();
+        let err_bin = read_dropped_text_file(&bin_path, None, None).unwrap_err();
+        assert!(matches!(err_bin, AppError::Validation(_)));
 
         let _ = fs::remove_dir_all(&dir);
     }

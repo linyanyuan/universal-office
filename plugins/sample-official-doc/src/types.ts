@@ -1,0 +1,241 @@
+export type OfficialDocKind =
+  | "通知"
+  | "通报"
+  | "请示"
+  | "报告"
+  | "函"
+  | "纪要"
+  | "工作方案"
+  | "工作总结"
+  | "讲话稿"
+  | "通用材料";
+
+export const OFFICIAL_DOC_KINDS: readonly OfficialDocKind[] = [
+  "通知",
+  "通报",
+  "请示",
+  "报告",
+  "函",
+  "纪要",
+  "工作方案",
+  "工作总结",
+  "讲话稿",
+  "通用材料",
+] as const;
+
+export interface OfficialDocMeta {
+  /** 是否开启 GB/T 9704 红头公文版式 */
+  redHeaderEnabled: boolean;
+  /** 发文机关标志（红头） */
+  header: string;
+  /** 发文字号（如：万办发〔2026〕18号） */
+  docNo: string;
+  /** 主送机关（如：各有关单位：） */
+  recipient: string;
+  /** 发文机关署名 */
+  signer: string;
+  /** 成文日期（如：2026年12月22日） */
+  date: string;
+}
+
+export type ProofreadIssueSource = "local" | "ai";
+export type ProofreadIssueSeverity = "error" | "warning" | "info";
+export type ProofreadIssueCategory =
+  | "format"
+  | "wording"
+  | "punctuation"
+  | "structure"
+  | "finance"
+  | "policy";
+export type ProofreadIssueField =
+  | "body"
+  | "title"
+  | "docNo"
+  | "header"
+  | "date";
+
+export type ProofreadIssueTier = "error" | "review" | "suggestion";
+export type ProofreadErrorType =
+  | "typo"
+  | "grammar"
+  | "norm"
+  | "logic"
+  | "format"
+  | "style";
+export type ProofreadReviewStatus =
+  | "deterministic"
+  | "confirmed"
+  | "uncertain"
+  | "rejected"
+  | "not_requested"
+  | "not_needed";
+export type ProofreadPresetId = "strict" | "daily" | "typo";
+
+export interface ProofreadEvidenceSpan {
+  start: number;
+  end: number;
+  original: string;
+}
+
+export interface ProofreadIssue {
+  id: string;
+  source: ProofreadIssueSource;
+  severity: ProofreadIssueSeverity;
+  category: ProofreadIssueCategory;
+  field: ProofreadIssueField;
+  /** 0-based start index within target field string */
+  start: number;
+  /** 0-based exclusive end index within target field string */
+  end: number;
+  /** Exact matched original snippet */
+  from: string;
+  /** Suggested replacement text (omit when advisory/manual-check only) */
+  to?: string;
+  /** Short human-readable issue title */
+  title: string;
+  /** Detailed explanation / standard reference */
+  why: string;
+  /** Stable fingerprint for persistent ignore across edits */
+  fingerprint: string;
+  /** Presentation tier: hard error / manual review / style suggestion */
+  tier?: ProofreadIssueTier;
+  /** Fine-grained error classification badge */
+  errorType?: ProofreadErrorType;
+  /** Verification status after local deterministic or AI counter-verification pass */
+  reviewStatus?: ProofreadReviewStatus;
+  /** Counter-verification rationale */
+  reviewReason?: string;
+  /** Whether produced by a 0ms deterministic hard-error rule */
+  deterministic?: boolean;
+  /** Whether eligible for safe one-click batch fix (zero-false-positive local rules only) */
+  safeFix?: boolean;
+  /** Consistency issue marker: carries multiple verbatim evidence spans and never auto-replaces */
+  kind?: "replacement" | "consistency";
+  /** Subject/topic for consistency conflicts */
+  subject?: string;
+  /** 2-4 verbatim evidence spans in body for consistency checks */
+  evidenceSpans?: ProofreadEvidenceSpan[];
+}
+
+export type AiProofreadStage =
+  | "local"
+  | "discovery"
+  | "verify"
+  | "consistency"
+  | "done";
+
+export interface AiProofreadProgress {
+  stage: AiProofreadStage;
+  label: string;
+  completedChunks: number;
+  totalChunks: number;
+  foundCount: number;
+  verifiedCount: number;
+  rejectedCount: number;
+  consistencyEnabled: boolean;
+  verifyEnabled: boolean;
+  startedAt: number;
+}
+
+export interface OfficialDraft {
+  id: string;
+  kind: OfficialDocKind;
+  title: string;
+  text: string;
+  meta: OfficialDocMeta;
+  createdAt: number;
+  updatedAt: number;
+  /** Persistent ignored issue fingerprints */
+  ignoredFingerprints: string[];
+  /** Optional AI deep-proofread findings cached on the draft */
+  aiIssues: ProofreadIssue[];
+}
+
+export interface DraftIndexEntry {
+  id: string;
+  kind: OfficialDocKind;
+  title: string;
+  excerpt: string;
+  redHeaderEnabled: boolean;
+  docNo: string;
+  charCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SaveStatus = "saved" | "saving" | "error";
+
+export type AiRewriteActionId =
+  | "polish"
+  | "rewrite"
+  | "revise"
+  | "expand"
+  | "shorten"
+  | "continue";
+
+export type ComposeLengthKey = "short" | "medium" | "long" | "extended";
+
+export interface TextRange {
+  start: number;
+  end: number;
+}
+
+export interface TextHighlightSegment {
+  start: number;
+  end: number;
+  text: string;
+  kind:
+    | "plain"
+    | "error"
+    | "warning"
+    | "info"
+    | "selection"
+    | "polishing"
+    | "flash";
+  issueId?: string;
+  issueAt?: number;
+}
+
+export interface ParsedImportedDocument {
+  title: string;
+  text: string;
+  kind: OfficialDocKind;
+  meta: Partial<OfficialDocMeta>;
+  sourceFileName: string;
+}
+
+export function createDefaultDocMeta(
+  overrides?: Partial<OfficialDocMeta>
+): OfficialDocMeta {
+  return {
+    redHeaderEnabled: false,
+    header: "",
+    docNo: "",
+    recipient: "",
+    signer: "",
+    date: "",
+    ...overrides,
+  };
+}
+
+export function countBodyCharacters(text: string): number {
+  return text.replace(/\s/g, "").length;
+}
+
+export function normalizeDocKind(raw?: string): OfficialDocKind {
+  if (!raw) return "通知";
+  const trimmed = raw.trim();
+  if ((OFFICIAL_DOC_KINDS as readonly string[]).includes(trimmed)) {
+    return trimmed as OfficialDocKind;
+  }
+  if (trimmed.includes("请示")) return "请示";
+  if (trimmed.includes("通报")) return "通报";
+  if (trimmed.includes("报告")) return "报告";
+  if (trimmed.includes("纪要")) return "纪要";
+  if (trimmed.includes("方案")) return "工作方案";
+  if (trimmed.includes("总结")) return "工作总结";
+  if (trimmed.includes("讲话")) return "讲话稿";
+  if (trimmed.includes("函")) return "函";
+  if (trimmed.includes("通知")) return "通知";
+  return "通用材料";
+}

@@ -55,7 +55,114 @@ export const BUILTIN_NOTES_MANIFEST: PluginManifest = {
         id: "notes.new",
         title: "新建笔记",
         shortcut: "Mod+N",
+        icon: "file-plus",
+        category: "notes",
       },
+      {
+        id: "notes.save",
+        title: "立即保存笔记",
+        shortcut: "Mod+S",
+        icon: "save",
+        category: "notes",
+      },
+      {
+        id: "notes.find",
+        title: "文档内查找",
+        shortcut: "Mod+F",
+        icon: "search",
+        category: "notes",
+      },
+      {
+        id: "notes.replace",
+        title: "文档内查找并替换",
+        shortcut: "Mod+H",
+        icon: "replace",
+        category: "notes",
+      },
+      {
+        id: "notes.search",
+        title: "搜索笔记库",
+        shortcut: "Mod+Shift+F",
+        icon: "folder-search",
+        category: "notes",
+      },
+      {
+        id: "notes.toggleSidebar",
+        title: "切换左侧笔记目录",
+        shortcut: "Mod+Shift+B",
+        icon: "panel-left",
+        category: "notes",
+      },
+      {
+        id: "notes.toggleOutline",
+        title: "切换大纲面板",
+        shortcut: "Mod+Shift+O",
+        icon: "list-tree",
+        category: "notes",
+      },
+      {
+        id: "notes.toggleHistory",
+        title: "打开历史版本",
+        shortcut: "Mod+Shift+H",
+        icon: "history",
+        category: "notes",
+      },
+      {
+        id: "notes.toggleSourceMode",
+        title: "切换源码 / 预览模式",
+        shortcut: "Mod+Shift+M",
+        icon: "code-2",
+        category: "notes",
+      },
+      {
+        id: "notes.toggleFocus",
+        title: "切换专注模式",
+        shortcut: "Mod+Alt+F",
+        icon: "maximize-2",
+        category: "notes",
+      },
+      {
+        id: "notes.splitRight",
+        title: "在右侧分屏打开",
+        shortcut: "Mod+\\",
+        icon: "columns-2",
+        category: "tabs",
+      },
+      {
+        id: "notes.closeTab",
+        title: "关闭当前笔记标签",
+        shortcut: "Mod+W",
+        icon: "x",
+        category: "tabs",
+      },
+      {
+        id: "notes.reopenTab",
+        title: "重新打开关闭的标签",
+        shortcut: "Mod+Shift+T",
+        icon: "rotate-ccw",
+        category: "tabs",
+      },
+      {
+        id: "notes.focusOtherPane",
+        title: "切换左右分屏焦点",
+        shortcut: "Mod+Alt+ArrowRight",
+        icon: "arrow-left-right",
+        category: "tabs",
+      },
+      {
+        id: "notes.openTrash",
+        title: "打开笔记回收站",
+        icon: "trash-2",
+        category: "notes",
+      },
+    ],
+    radialCommands: [
+      "notes.new",
+      "notes.splitRight",
+      "notes.toggleHistory",
+      "notes.toggleOutline",
+      "notes.toggleSourceMode",
+      "notes.toggleFocus",
     ],
     skills: [
       {
@@ -70,7 +177,7 @@ export const BUILTIN_NOTES_MANIFEST: PluginManifest = {
   permissions: [
     "storage:self",
     "files:open-handled-types",
-    "files:.md,.markdown",
+    "files:.md,.markdown,.txt",
     "ai:register-tools",
     "ai:register-skills",
     "ai:read-active-context",
@@ -240,6 +347,36 @@ export const builtinNotesPlugin = definePlugin({
           const wordCount = countWords(note.content);
           const headings = extractTocHeadings(note.content);
           const pendingExpensesMatches = note.content.match(/待入账/g);
+          const state = notesStore.getState();
+          let secondaryNote:
+            | { id: string; title: string; snippet: string; locked: false }
+            | undefined;
+          if (state.panes.right !== null) {
+            const otherGroup =
+              state.focusedPane === "left" ? state.panes.right : state.panes.left;
+            if (otherGroup && otherGroup.tabs.length > 0) {
+              const otherIdx = Math.max(
+                0,
+                Math.min(otherGroup.activeIndex, otherGroup.tabs.length - 1)
+              );
+              const otherNoteId = otherGroup.tabs[otherIdx];
+              const otherNote = state.notes.find((n) => n.id === otherNoteId);
+              if (
+                otherNote &&
+                otherNote.id !== note.id &&
+                !otherNote.isPrivate &&
+                !isProtectedPrivateNote(otherNote) &&
+                otherNote.content.trim().length > 0
+              ) {
+                secondaryNote = {
+                  id: otherNote.id,
+                  title: otherNote.title || "未命名笔记",
+                  snippet: otherNote.content.slice(0, 4000),
+                  locked: false,
+                };
+              }
+            }
+          }
           return {
             title: note.title,
             entityType: "note",
@@ -254,6 +391,7 @@ export const builtinNotesPlugin = definePlugin({
               headingsCount: headings.length,
               pendingExpensesCount: pendingExpensesMatches ? pendingExpensesMatches.length : 0,
               updatedAt: note.updatedAt,
+              ...(secondaryNote ? { secondaryNote } : {}),
             },
           };
         },
@@ -639,7 +777,7 @@ export const builtinNotesPlugin = definePlugin({
       })
     );
 
-    // Register Command
+    // Register Commands
     activeDisposables.push(
       ctx.ui.registerCommand("notes.new", () => {
         const created = notesStore.createNote({ title: nt("common.untitledNote") });
@@ -647,6 +785,32 @@ export const builtinNotesPlugin = definePlugin({
         ctx.ui.toast(nt("toast.noteCreated", { title: created.title }), "success");
       })
     );
+
+    const forwardedCommands = [
+      "notes.save",
+      "notes.find",
+      "notes.replace",
+      "notes.search",
+      "notes.toggleSidebar",
+      "notes.toggleOutline",
+      "notes.toggleHistory",
+      "notes.toggleSourceMode",
+      "notes.toggleFocus",
+      "notes.splitRight",
+      "notes.closeTab",
+      "notes.reopenTab",
+      "notes.focusOtherPane",
+      "notes.openTrash",
+    ] as const;
+
+    for (const commandId of forwardedCommands) {
+      activeDisposables.push(
+        ctx.ui.registerCommand(commandId, () => {
+          notesStore.enqueuePendingCommand(commandId);
+          ctx.events.emit("notes:command", { command: commandId });
+        })
+      );
+    }
 
     // Event Bus Synchronization
     activeDisposables.push(
@@ -746,10 +910,31 @@ export const builtinNotesPlugin = definePlugin({
         void notesStore.reloadFromStorage();
       })
     );
+
+    if (typeof window !== "undefined") {
+      const handleFlush = () => {
+        void notesStore.flushPersistence();
+      };
+      const handleVisibility = () => {
+        if (document.visibilityState === "hidden") {
+          void notesStore.flushPersistence();
+        }
+      };
+      window.addEventListener("beforeunload", handleFlush);
+      document.addEventListener("visibilitychange", handleVisibility);
+      activeDisposables.push({
+        dispose() {
+          window.removeEventListener("beforeunload", handleFlush);
+          document.removeEventListener("visibilitychange", handleVisibility);
+        },
+      });
+    }
   },
 
   deactivate() {
-    notesStore.lockAllPrivateNotes();
+    void notesStore.flushPersistence().finally(() => {
+      notesStore.lockAllPrivateNotes();
+    });
     for (const d of activeDisposables) d.dispose();
     activeDisposables = [];
   },

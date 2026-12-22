@@ -2,18 +2,22 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use office_core::{
-    AiMessageRecord, AiProviderConfig, AiProviderView, AiSessionRecord, AppError, AppResult,
-    AutostartState, DataDirChangeResult, FetchModelsRequest, FetchModelsResult, GithubTokenStatus,
-    HttpProxyResponse, LocalContextAttachment, LocalImageFile, OfficeCore, OpenedFileHandle,
+    AdminModerateResult, AdminModerationQueue, AdminTokenStatus, AiMessageRecord, AiProviderConfig,
+    AiProviderView, AiSessionRecord, AppError, AppResult, AutostartState, DataDirChangeResult,
+    DevMountInfo, ExternalNoteCheckResult, ExternalNoteFileInfo, FetchModelsRequest,
+    FetchModelsResult, GithubTokenStatus, HttpProxyResponse, LocalContextAttachment,
+    LocalImageFile, LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle,
     PluginInstallPreview, PluginRecord, PreparedPublishPackage, PublishMetadataInput,
-    PublishSubmitResult, RegistryFetchResult, SearchDocInput, SearchHit, SkillIndexItem,
-    SqlExecuteResult, StreamEvent, SyncConfigInput, SyncConfigView, SyncRunResult, SyncStatusView,
-    SyncTestResult, SystemFontInfo, SystemInfo, TestConnectionRequest, TestConnectionResult,
+    PublishSubmitResult, RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput,
+    SkillIndexItem, SqlExecuteResult, StreamEvent, SubmissionStatusItem, SyncConfigInput,
+    SyncConfigView, SyncRunResult, SyncStatusView, SyncTestResult, SystemFontInfo, SystemInfo,
+    TestConnectionRequest, TestConnectionResult, UnpublishResult, WithdrawSubmissionResult,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
 use tauri::State;
 
+use crate::dev_watcher::DevWatcher;
 use crate::tray::TrayController;
 
 // -----------------------------------------------------------------------------
@@ -56,6 +60,31 @@ pub fn plugin_install_dir_preview(
     dir_path: String,
 ) -> AppResult<PluginInstallPreview> {
     core.plugin_install_dir_preview(&PathBuf::from(dir_path))
+}
+
+#[tauri::command]
+pub async fn plugin_pick_skill_md_file() -> AppResult<Option<String>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let picked = rfd::AsyncFileDialog::new()
+            .add_filter("Skill Markdown (.md)", &["md", "markdown"])
+            .pick_file()
+            .await;
+        Ok(picked.map(|handle| handle.path().to_string_lossy().into_owned()))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub fn plugin_install_skill_md(
+    core: State<'_, OfficeCore>,
+    file_path: String,
+) -> AppResult<PluginInstallPreview> {
+    core.plugin_install_skill_md(&PathBuf::from(file_path))
 }
 
 #[tauri::command]
@@ -146,6 +175,53 @@ pub async fn plugin_pick_dir() -> AppResult<Option<String>> {
 }
 
 #[tauri::command]
+pub fn plugin_dev_mount_dir(
+    core: State<'_, OfficeCore>,
+    watcher: State<'_, DevWatcher>,
+    dir_path: String,
+) -> AppResult<DevMountInfo> {
+    let info = core.plugin_dev_mount_dir(&PathBuf::from(dir_path))?;
+    watcher.notify();
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn plugin_dev_unmount_dir(
+    core: State<'_, OfficeCore>,
+    watcher: State<'_, DevWatcher>,
+    plugin_id: String,
+) -> AppResult<bool> {
+    let removed = core.plugin_dev_unmount_dir(&plugin_id)?;
+    watcher.notify();
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn plugin_dev_list_mounts(core: State<'_, OfficeCore>) -> AppResult<Vec<DevMountInfo>> {
+    core.plugin_dev_list_mounts()
+}
+
+#[tauri::command]
+pub fn plugin_dev_refresh_manifest(
+    core: State<'_, OfficeCore>,
+    plugin_id: String,
+) -> AppResult<DevMountInfo> {
+    core.plugin_dev_refresh_manifest(&plugin_id)
+}
+
+#[tauri::command]
+pub fn plugin_dev_set_auto_reload(
+    core: State<'_, OfficeCore>,
+    watcher: State<'_, DevWatcher>,
+    plugin_id: String,
+    auto_reload: bool,
+) -> AppResult<DevMountInfo> {
+    let info = core.plugin_dev_set_auto_reload(&plugin_id, auto_reload)?;
+    watcher.notify();
+    Ok(info)
+}
+
+#[tauri::command]
 pub fn plugin_publish_prepare(
     core: State<'_, OfficeCore>,
     source_path: String,
@@ -222,6 +298,121 @@ pub async fn plugin_publish_via_github(
     let core_owned = core.inner().clone();
     core_owned
         .plugin_publish_via_github(&meta, target_repo.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub fn plugin_publish_prepare_skill(
+    core: State<'_, OfficeCore>,
+    draft: SkillDraftInput,
+) -> AppResult<PreparedPublishPackage> {
+    core.plugin_publish_prepare_skill(&draft)
+}
+
+#[tauri::command]
+pub fn plugin_publish_list_managed(
+    core: State<'_, OfficeCore>,
+) -> AppResult<Vec<ManagedPublishedPlugin>> {
+    core.plugin_publish_list_managed()
+}
+
+#[tauri::command]
+pub async fn plugin_publish_unpublish(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+    plugin_id: String,
+    reason: String,
+) -> AppResult<UnpublishResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_publish_unpublish(&gateway_url, &plugin_id, &reason)
+        .await
+}
+
+#[tauri::command]
+pub async fn plugin_publish_fetch_statuses(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+) -> AppResult<Vec<SubmissionStatusItem>> {
+    let core_owned = core.inner().clone();
+    core_owned.plugin_publish_fetch_statuses(&gateway_url).await
+}
+
+#[tauri::command]
+pub async fn plugin_publish_withdraw(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+    plugin_id: String,
+) -> AppResult<WithdrawSubmissionResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_publish_withdraw(&gateway_url, &plugin_id)
+        .await
+}
+
+#[tauri::command]
+pub fn plugin_admin_status(core: State<'_, OfficeCore>) -> AppResult<AdminTokenStatus> {
+    core.plugin_admin_status()
+}
+
+#[tauri::command]
+pub async fn plugin_admin_set_token(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+    token: String,
+) -> AppResult<AdminTokenStatus> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_admin_set_token(&gateway_url, &token)
+        .await
+}
+
+#[tauri::command]
+pub fn plugin_admin_clear_token(core: State<'_, OfficeCore>) -> AppResult<AdminTokenStatus> {
+    core.plugin_admin_clear_token()
+}
+
+#[tauri::command]
+pub async fn plugin_admin_list_queue(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+) -> AppResult<AdminModerationQueue> {
+    let core_owned = core.inner().clone();
+    core_owned.plugin_admin_list_queue(&gateway_url).await
+}
+
+#[tauri::command]
+pub async fn plugin_admin_moderate(
+    core: State<'_, OfficeCore>,
+    gateway_url: String,
+    plugin_id: String,
+    action: String,
+    reason: Option<String>,
+    pr_number: Option<u64>,
+) -> AppResult<AdminModerateResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_admin_moderate(
+            &gateway_url,
+            &plugin_id,
+            &action,
+            reason.as_deref(),
+            pr_number,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn plugin_market_api(
+    core: State<'_, OfficeCore>,
+    gateway_base_url: String,
+    path: String,
+    method: String,
+    payload: Option<JsonValue>,
+) -> AppResult<JsonValue> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .plugin_market_api(&gateway_base_url, &path, &method, payload)
         .await
 }
 
@@ -493,6 +684,73 @@ pub fn file_write_binary(
 }
 
 #[tauri::command]
+pub async fn file_save_as(
+    core: State<'_, OfficeCore>,
+    plugin_id: String,
+    default_name: String,
+    data: Vec<u8>,
+) -> AppResult<Option<OpenedFileHandle>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let clean_name = default_name.trim();
+        let effective_name = if clean_name.is_empty() {
+            "untitled.txt"
+        } else {
+            clean_name
+        };
+
+        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(effective_name);
+        if let Some(ext) = std::path::Path::new(effective_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+        {
+            let filter_label = match ext.as_str() {
+                "md" | "markdown" => "Markdown (*.md)",
+                "html" | "htm" => "HTML (*.html)",
+                "txt" => "Plain Text (*.txt)",
+                "json" => "JSON (*.json)",
+                "csv" => "CSV (*.csv)",
+                "docx" => "Word Document (*.docx)",
+                "pdf" => "PDF (*.pdf)",
+                _ => "File",
+            };
+            dialog = dialog.add_filter(filter_label, &[ext.as_str()]);
+        }
+
+        let Some(picked) = dialog.save_file().await else {
+            return Ok(None);
+        };
+
+        let path = picked.path().to_path_buf();
+        let write_path = path.clone();
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            if let Some(parent) = write_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&write_path, &data)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("File save task failed: {e}")))??;
+
+        let handle = core.file_register(&plugin_id, path)?;
+        Ok(Some(handle))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (&core, plugin_id, default_name, data);
+        Err(AppError::Validation(
+            "Native save dialog is unavailable on mobile".into(),
+        ))
+    }
+}
+
+#[tauri::command]
 pub async fn file_read_image_data_url(
     core: State<'_, OfficeCore>,
     path: String,
@@ -504,6 +762,65 @@ pub async fn file_read_image_data_url(
     })
     .await
     .map_err(|e| AppError::Internal(format!("Image read task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn file_read_dropped_text(
+    core: State<'_, OfficeCore>,
+    path: String,
+    extensions: Option<Vec<String>>,
+    max_bytes: Option<usize>,
+) -> AppResult<LocalTextFile> {
+    let core_owned = core.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        core_owned.read_dropped_text_file(
+            &PathBuf::from(path),
+            extensions.as_deref(),
+            max_bytes,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Text file read task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn notes_prepare_external_file(
+    core: State<'_, OfficeCore>,
+    note_id: String,
+    title: String,
+    content: String,
+    is_private: bool,
+) -> AppResult<ExternalNoteFileInfo> {
+    let core_owned = core.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        core_owned.notes_prepare_external_file(&note_id, &title, &content, is_private)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Prepare external note file task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn notes_check_external_file(
+    core: State<'_, OfficeCore>,
+    path: String,
+    expected_sha256: String,
+) -> AppResult<ExternalNoteCheckResult> {
+    let core_owned = core.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        core_owned.notes_check_external_file(&path, &expected_sha256)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Check external note file task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn file_reveal_in_explorer(core: State<'_, OfficeCore>, path: String) -> AppResult<()> {
+    core.file_reveal_in_explorer(&path)
+}
+
+#[tauri::command]
+pub fn file_open_default(core: State<'_, OfficeCore>, path: String) -> AppResult<()> {
+    core.file_open_default(&path)
 }
 
 #[tauri::command]

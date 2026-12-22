@@ -1,3 +1,7 @@
+import { PLUGIN_CATEGORIES } from "@/components/marketplace/marketplaceConstants";
+
+export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+
 export type AiPluginCapabilityId =
   | "storage"
   | "ai"
@@ -9,7 +13,7 @@ export interface AiPluginPromptInput {
   name: string;
   pluginId: string;
   description: string;
-  category: "文档办公" | "财务效率" | "思维工具" | "其他";
+  category: PluginCategory;
   capabilities: AiPluginCapabilityId[];
   networkDomain?: string;
 }
@@ -22,6 +26,49 @@ export function suggestPluginId(name: string): string {
     .slice(0, 28);
   return `com.community.${ascii || "my-plugin"}`;
 }
+
+export function suggestSkillPluginId(name: string): string {
+  const ascii = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return `com.community.skill.${ascii || "my-skill"}`;
+}
+
+export function buildSkillMarkdownTemplate(
+  name: string,
+  triggerDesc: string
+): string {
+  const cleanName = name.trim() || "效率助手技能";
+  const cleanTrigger =
+    triggerDesc.trim() ||
+    "当用户需要按固定专业规范整理、提炼或审查文本内容时触发。";
+
+  return `# ${cleanName}
+
+## 适用场景
+${cleanTrigger}
+
+## 执行步骤
+1. **理解目标**：识别用户输入的核心主题、受众与期望输出格式；若关键信息缺失，用一句话简短追问。
+2. **结构化拆解**：按「核心结论 → 关键要点 → 风险/卡点 → 下一步行动」提炼信息，剔除冗余口语。
+3. **自检校验**：确认专有名词、时间节点、数字指标与原文完全一致，禁止臆造事实。
+
+## 输出格式
+- 使用清晰的 Markdown 分级标题与无序列表，重点结论加粗。
+- 涉及待办事项时统一标注：\`- [ ] 任务内容（负责人 / 截止时间）\`。
+
+## 约束与边界
+- 保持客观、专业、简洁，避免空话与过度客套。
+- 若输入文本包含隐私或敏感数据，仅做必要结构化总结，不在回复中扩写无关推测。
+`;
+}
+
+export const DEFAULT_SKILL_MARKDOWN_TEMPLATE = buildSkillMarkdownTemplate(
+  "周报结构化提炼助手",
+  "当用户粘贴零散工作记录、聊天记录或待办清单，希望生成结构化周报、管理层摘要或下周计划时触发。"
+);
 
 export function resolvePermissionsFromCapabilities(
   capabilities: AiPluginCapabilityId[],
@@ -77,7 +124,7 @@ export function buildAiPluginPrompt(input: AiPluginPromptInput): string {
   ${desc}
 
 ## 2. 四位一体 \`.uop\` 插件包结构（必须严格遵守）
-- \`manifest.json\`：声明 \`schemaVersion: 1\`、\`id\`、\`name\`、\`version\`、\`minHostVersion: "0.1.0"\`、\`platforms: ["windows", "macos", "android"]\`、\`entry: { "module": "ui/index.js", "style": "ui/style.css" }\`、\`contributes.views\`、\`contributes.skills\`、\`permissions\`。
+- \`manifest.json\`：声明 \`schemaVersion: 1\`、\`id\`、\`name\`、\`version\`、\`minHostVersion: "0.1.0"\`、\`platforms: ["windows", "macos", "android"]\`、\`entry: { "module": "ui/index.js", "style": "ui/style.css" }\`、\`contributes.views\`、\`contributes.commands\`（可选默认快捷键）、\`contributes.radialCommands\`（可选快捷圆盘槽位）、\`contributes.skills\`、\`permissions\`。
 - \`src/index.ts\`：使用 \`definePlugin({ manifest, activate, deactivate, views })\` 默认导出插件模块。
 - \`src/MainView.tsx\`：React 19 视图组件，接收 \`{ ctx, layoutMode, openedFile, params }\`。
 - \`src/style.css\`：独立样式表，全部使用宿主 \`--uo-*\` CSS 变量，打包输出至 \`ui/style.css\`（不可依赖宿主未使用的 Tailwind 类名）。
@@ -120,11 +167,16 @@ ctx.crossPlugin.call(targetPluginId, method, payload) / expose(method, handler)
 6. **彻底清理副作用**：\`activate(ctx)\` 返回的所有 \`Disposable\` 必须在 \`deactivate()\` 中全部 \`.dispose()\`。
 7. **兼顾桌面与手机**：根据 \`layoutMode === "mobile"\` 做好窄屏单列自适应，核心交互不依赖悬停（hover）。
 
+8. **快捷键与快捷圆盘统一交由宿主托管**：
+   - 为高频操作在 \`manifest.json\` 的 \`contributes.commands\` 声明 \`{ id, title, shortcut?, icon?, category? }\`（可选在 \`contributes.radialCommands\` 列出 4~6 个默认圆盘槽位 ID），并在 \`activate(ctx)\` 中通过 \`ctx.ui.registerCommand(id, handler)\` 注册执行逻辑。
+   - 宿主会自动把声明的命令接入 **「系统设置 → 快捷键与快捷圆盘」**（支持用户自定义改键与冲突检测）、\`Ctrl+K\` 命令面板以及上下文快捷圆盘。
+   - **严禁插件在 \`window\` 上私自监听全局快捷键**（局部编辑器内的 \`Ctrl+S\`/\`Ctrl+Z\` 必须限定在插件根容器内且不拦截输入框）；默认 \`shortcut\` 须用跨平台 \`Mod\` 写法（如 \`Mod+Shift+E\`），**禁止占用系统与宿主保留键**（\`Alt+Space\`、\`Ctrl+Space\`、\`Alt+F4\`、\`Alt+Q\`、\`Mod+K\`、\`Mod+,\`）。
+
 ## 6. 交付与验证步骤
 1. 实现上述全部源码文件并保持 TypeScript 严格模式 0 报错；
 2. 运行 \`npm install && npm run typecheck && npm run build\` 产出 \`ui/index.js\` 与 \`ui/style.css\`；
 3. 运行 \`npm run pack\` 校验并生成 \`<pluginId>-<version>.uop\` 安装包和 SHA-256；
-4. 告诉我如何在 Universal Office「插件中心 → 本地导入」直接拖入 \`.uop\`（或在「开发者中心」填 \`http://localhost:5174\` 热重载调试）。
+4. 告诉我如何运行 \`npm run dev\`（监听编译到 \`ui/\`），然后在 Universal Office「插件中心 → 开发者中心 → 选择本地插件目录」直接挂载目录自动热重载调试，确认无误后再点「打包发布」或拖入 \`.uop\`。
 `;
 }
 
@@ -253,14 +305,15 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
     minHostVersion: string;
     description: string;
     icon?: string;
-    category?: "文档办公" | "财务效率" | "思维工具" | "效率工具" | "其他";
+    category?: "文档办公" | "财务效率" | "效率工具" | "思维创意" | "开发辅助" | "其他";
     sizeLabel?: string;
     author?: { name: string; url?: string };
     platforms: Platform[];
     entry: { module: string; style?: string };
     contributes?: {
       views?: Array<{ id: string; title: string; icon: string; location: "sidebar"; mobileTab?: boolean }>;
-      commands?: Array<{ id: string; title: string; shortcut?: string }>;
+      commands?: Array<{ id: string; title: string; shortcut?: string; icon?: string; category?: string }>;
+      radialCommands?: string[];
       skills?: Array<{ id: string; path: string; name?: string; description?: string }>;
     };
     permissions: string[];
@@ -608,7 +661,8 @@ export function buildStandaloneStarterZip(input: AiPluginPromptInput): {
     private: true,
     type: "module",
     scripts: {
-      dev: "vite --port 5174 --cors",
+      dev: "vite build --watch",
+      "dev:serve": "vite preview --port 5174 --cors",
       build: "vite build",
       typecheck: "tsc --noEmit",
       pack: "npm run build && node scripts/pack-uop.mjs",
@@ -769,8 +823,8 @@ description: ${description}
 1. 解压后用 Cursor / Claude Code / Antigravity / VS Code 打开本文件夹。
 2. 安装依赖：\`npm install\`
 3. 将目录内的 \`AI_PROMPT.md\` 发给你的 AI 编程助手，让它直接按需求补全代码。
-4. 本地热重载调试：\`npm run dev\`，然后在 Universal Office「插件中心 → 开发者中心」填入 \`http://localhost:5174\`。
-5. 打包成 \`.uop\`：\`npm run pack\`，产物位于 \`dist/${pluginId}-0.1.0.uop\`，拖入「插件中心 → 本地导入」即可安装。
+4. 本地目录自动热重载调试（推荐）：运行 \`npm run dev\`（实时监听编译输出到 \`ui/\`），在 Universal Office「插件中心 → 开发者中心」点击「选择本地插件目录」选中本项目文件夹，之后每次保存代码都会自动热重载。
+5. 调试无误后发布或打包：可直接在开发者中心点击「打包发布」提交到官方市场，或运行 \`npm run pack\` 生成 \`dist/${pluginId}-0.1.0.uop\`。
 6. 投稿上架官方市场：发布 \`.uop\` 到你的 GitHub Release，向 \`https://github.com/linyanyuan/universal-office-registry\` 提交 PR。
 `;
 

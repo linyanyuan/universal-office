@@ -644,9 +644,13 @@ function isLockedContextSummary(ctx: ActiveContextSummary | null): boolean {
   return false;
 }
 
-function isLockedAttachedRef(ref: AttachedContextRef): boolean {
-  if (ref.label.includes("已锁定私密笔记")) return true;
-  if (ref.snippet && ref.snippet.includes("私密笔记已锁定")) return true;
+const LOCKED_SENTINEL = "私密笔记已锁定，内容受密码保护";
+type AttachedContextRefWithLock = AttachedContextRef & { locked?: boolean };
+
+function isLockedAttachedRef(ref: AttachedContextRefWithLock): boolean {
+  if (ref.locked === true) return true;
+  if (ref.locked === false) return false;
+  if (ref.snippet === LOCKED_SENTINEL) return true;
   return false;
 }
 
