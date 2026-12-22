@@ -17,14 +17,17 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   CircleAlert,
   Clock3,
   Copy,
   Ellipsis,
+  Eye,
   Feather,
   FilePlus2,
   FileText,
   FileUp,
+  LayoutTemplate,
   LoaderCircle,
   Maximize2,
   MessageSquare,
@@ -33,6 +36,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
+  Pencil,
   Redo2,
   RefreshCw,
   ScanText,
@@ -41,7 +45,11 @@ import {
   Stamp,
   Trash2,
   Undo2,
+  Upload,
   Wand2,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   COMPOSE_LENGTH_OPTIONS,
@@ -57,6 +65,7 @@ import {
   cleanContinueOutput,
   cleanDraftOutput,
   cleanRewriteOutput,
+  COMPOSE_REFERENCE_MAX,
   parseTitleCandidates,
   resolveParagraphRangeAtCaret,
   stripAiWrapping,
@@ -71,8 +80,17 @@ import {
   parseDocxBytes,
   parseTextFileBytes,
   parseTextFileContent,
+  pickReferenceFiles,
+  type UploadedReferenceFile,
 } from "./docxImport";
 import { exportOfficialDocumentToDocx } from "./exportDocx";
+import {
+  applyOfficialDocFormat,
+  classifyOfficialParagraph,
+  inferLayoutPresetForKind,
+  OFFICIAL_LAYOUT_PRESETS,
+  resolveEffectiveLayoutPreset,
+} from "./formatEngine";
 import { useOfficialDocI18n } from "./i18n";
 import {
   mergeAndFilterIssues,
@@ -89,6 +107,7 @@ import {
   type ComposeLengthKey,
   type OfficialDocKind,
   type OfficialDocMeta,
+  type OfficialLayoutPreset,
   type ParsedImportedDocument,
   type ProofreadIssue,
   type ProofreadPresetId,
@@ -97,6 +116,13 @@ import {
 
 type HomeMode = "draft" | "proofread";
 type PanelTab = "write" | "proofread";
+type PageViewMode = "paged" | "continuous";
+
+// Standard GB/T 9704 A4 paper dimensions at 96 DPI (210mm × 297mm = 794px × 1123px)
+// Margins: top 132px, bottom 133px -> printable height 858px = 22 lines × 39px
+const A4_WIDTH_PX = 794;
+const A4_PRINTABLE_HEIGHT_PX = 858;
+const ZOOM_STEPS = [0.75, 0.85, 1, 1.15] as const;
 
 interface CandidateRevision {
   id: number;
@@ -187,6 +213,7 @@ const homeUiCache: {
   length: ComposeLengthKey;
   input: string;
   reference: string;
+  refFiles: UploadedReferenceFile[];
   panelTab: PanelTab;
   proofreadPreset: ProofreadPresetId;
   consistencyCheck: boolean;
@@ -196,6 +223,7 @@ const homeUiCache: {
   length: "medium",
   input: "",
   reference: "",
+  refFiles: [],
   panelTab: "proofread",
   proofreadPreset: "strict",
   consistencyCheck: false,
@@ -223,14 +251,42 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   const [homeLength, setHomeLength] = useState<ComposeLengthKey>(homeUiCache.length);
   const [homeInput, setHomeInput] = useState<string>(homeUiCache.input);
   const [homeReference, setHomeReference] = useState<string>(homeUiCache.reference);
-  const [homeRefOpen, setHomeRefOpen] = useState<boolean>(
+  const [homeRefFiles, setHomeRefFiles] = useState<UploadedReferenceFile[]>(
+    homeUiCache.refFiles
+  );
+  const [homeRefPasteOpen, setHomeRefPasteOpen] = useState<boolean>(
     Boolean(homeUiCache.reference.trim())
   );
+  const [homeRefOpen, setHomeRefOpen] = useState<boolean>(
+    Boolean(homeUiCache.reference.trim() || homeUiCache.refFiles.length > 0)
+  );
+  const [refUploading, setRefUploading] = useState(false);
+  const [notePickerOpen, setNotePickerOpen] = useState(false);
+  const [notePickerLoading, setNotePickerLoading] = useState(false);
+  const [notePickerQuery, setNotePickerQuery] = useState("");
+  const [notePickerItems, setNotePickerItems] = useState<
+    Array<{
+      id: string;
+      title: string;
+      folderName: string;
+      wordCount: number;
+      snippet: string;
+      updatedLabel: string;
+    }>
+  >([]);
+  const [notePickerSelectedIds, setNotePickerSelectedIds] = useState<string[]>([]);
+  const [notePickerImporting, setNotePickerImporting] = useState(false);
 
   // Editor state
   const [panelTab, setPanelTab] = useState<PanelTab>(homeUiCache.panelTab);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [redHeaderFormOpen, setRedHeaderFormOpen] = useState(false);
+  const [formattedPreview, setFormattedPreview] = useState(false);
+  const [pageViewMode, setPageViewMode] = useState<PageViewMode>("paged");
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageCount, setPageCount] = useState<number>(1);
+  const [zoomMode, setZoomMode] = useState<"fit" | number>("fit");
+  const [canvasWidth, setCanvasWidth] = useState<number>(860);
   const [openMenuId, setOpenMenuId] = useState<string>("");
   const [selection, setSelection] = useState<TextRange | null>(null);
   const [caretPos, setCaretPos] = useState<number>(0);
@@ -266,6 +322,8 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
 
   // Refs
   const rootRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
@@ -277,9 +335,17 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   const privacyPromptInFlightRef = useRef(false);
   const userStoppedProofreadRef = useRef(false);
   const programmaticLocateRef = useRef(false);
+  const pendingLocateRef = useRef<{
+    start: number;
+    end: number;
+    issueId?: string;
+  } | null>(null);
+  const notePickerOpenRef = useRef(false);
   const bodyDragActiveRef = useRef(false);
   const candidateIdSeqRef = useRef(0);
   const busyRef = useRef(false);
+
+  notePickerOpenRef.current = notePickerOpen;
 
   const anyWriteBusy = writeBusy || followUpBusy || toolBusy !== null;
   busyRef.current = anyWriteBusy || aiProofreadBusy;
@@ -290,6 +356,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     homeUiCache.length = homeLength;
     homeUiCache.input = homeInput;
     homeUiCache.reference = homeReference;
+    homeUiCache.refFiles = homeRefFiles;
     homeUiCache.panelTab = panelTab;
     homeUiCache.proofreadPreset = proofreadPreset;
     homeUiCache.consistencyCheck = consistencyCheck;
@@ -299,6 +366,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     homeLength,
     homeInput,
     homeReference,
+    homeRefFiles,
     panelTab,
     proofreadPreset,
     consistencyCheck,
@@ -345,6 +413,11 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     };
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (notePickerOpenRef.current) {
+          e.preventDefault();
+          setNotePickerOpen(false);
+          return;
+        }
         setOpenMenuId("");
         setFloatAnchor(null);
       }
@@ -440,7 +513,108 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     setFlashRange(null);
     setOpenMenuId("");
     setRedHeaderFormOpen(false);
+    setFormattedPreview(false);
+    setCurrentPage(1);
+    setPageCount(1);
   }, [activeDraft?.id]);
+
+  // Measure canvas width for responsive A4 auto-fit zoom
+  useLayoutEffect(() => {
+    const el = canvasRef.current;
+    if (!el || isMobile) return;
+    const update = () => {
+      setCanvasWidth(el.clientWidth || 860);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeDraft?.id, panelCollapsed, isMobile]);
+
+  const effectiveZoom = useMemo(() => {
+    if (isMobile) return 1;
+    if (zoomMode !== "fit") return zoomMode;
+    const available = Math.max(360, canvasWidth - 48);
+    return Math.min(1, Math.max(0.62, Number((available / A4_WIDTH_PX).toFixed(3))));
+  }, [isMobile, zoomMode, canvasWidth]);
+
+  // Auto-resize body textarea to full content height so multi-page A4 flow works seamlessly
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const resize = () => {
+      el.style.height = "auto";
+      const minH = isMobile ? 260 : 520;
+      el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (el.parentElement) observer.observe(el.parentElement);
+    return () => {
+      observer.disconnect();
+      el.style.height = "";
+    };
+  }, [activeDraft?.text, activeDraft?.id, isMobile]);
+
+  // Compute exact A4 page count from full document flow height
+  useLayoutEffect(() => {
+    const el = flowRef.current;
+    if (!el || isMobile) return;
+    const measure = () => {
+      const h = el.scrollHeight;
+      const nextCount = Math.max(1, Math.ceil(Math.max(0, h - 12) / A4_PRINTABLE_HEIGHT_PX));
+      setPageCount(nextCount);
+      setCurrentPage((prev) => Math.min(prev, nextCount));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [
+    activeDraft?.id,
+    activeDraft?.title,
+    activeDraft?.text,
+    activeDraft?.meta.redHeaderEnabled,
+    activeDraft?.meta.header,
+    activeDraft?.meta.docNo,
+    activeDraft?.meta.recipient,
+    activeDraft?.meta.signer,
+    activeDraft?.meta.date,
+    activeDraft?.meta.issuer,
+    activeDraft?.meta.footnote,
+    activeDraft?.meta.cc,
+    activeDraft?.meta.printInfo,
+    activeDraft?.meta.layoutPreset,
+    formattedPreview,
+    isMobile,
+  ]);
+
+  const goToPage = useCallback(
+    (target: number) => {
+      const clamped = Math.max(1, Math.min(pageCount, target));
+      setCurrentPage(clamped);
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      if (pageViewMode === "paged") {
+        canvas.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        const y = (clamped - 1) * A4_PRINTABLE_HEIGHT_PX * effectiveZoom;
+        canvas.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+      }
+    },
+    [pageCount, pageViewMode, effectiveZoom]
+  );
+
+  const stepZoom = useCallback(
+    (delta: -1 | 1) => {
+      const cur = zoomMode === "fit" ? effectiveZoom : zoomMode;
+      const idx = ZOOM_STEPS.findIndex((z) => z >= cur - 0.02);
+      const baseIdx = idx === -1 ? ZOOM_STEPS.length - 1 : idx;
+      const nextIdx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, baseIdx + delta));
+      setZoomMode(ZOOM_STEPS[nextIdx]);
+    },
+    [zoomMode, effectiveZoom]
+  );
 
   // Auto-resize title textarea
   useLayoutEffect(() => {
@@ -768,7 +942,193 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     [tr]
   );
 
-  // Home: AI Draft from key points (with doc-kind skeleton, length tier & optional reference)
+  const combinedHomeReference = useMemo(() => {
+    const chunks: string[] = [];
+    homeRefFiles.forEach((f, idx) => {
+      const tag = f.source === "note" ? "参考笔记" : "参考资料";
+      chunks.push(`【${tag} ${idx + 1}：${f.name}】\n${f.content}`);
+    });
+    if (homeReference.trim()) {
+      chunks.push(`【补充参考文本】\n${homeReference.trim()}`);
+    }
+    return chunks.join("\n\n");
+  }, [homeRefFiles, homeReference]);
+
+  const handleOpenNotePicker = async () => {
+    setNotePickerOpen(true);
+    setNotePickerQuery("");
+    setNotePickerSelectedIds(
+      homeRefFiles
+        .filter((f) => f.source === "note" && f.noteId)
+        .map((f) => f.noteId as string)
+    );
+    setNotePickerLoading(true);
+    try {
+      const list = await ctx.crossPlugin.call<
+        string,
+        Array<{
+          id: string;
+          title: string;
+          folderName: string;
+          wordCount: number;
+          snippet: string;
+          updatedLabel: string;
+        }>
+      >("com.uoffice.notes", "listNotes", "");
+      if (!mountedRef.current) return;
+      setNotePickerItems(Array.isArray(list) ? list : []);
+    } catch {
+      if (!mountedRef.current) return;
+      setNotePickerItems([]);
+      ctx.ui.toast(
+        tr(
+          "未检测到已启用的内置笔记本，无法读取本地笔记。",
+          "Built-in Notes plugin is unavailable."
+        ),
+        "warning"
+      );
+    } finally {
+      if (mountedRef.current) setNotePickerLoading(false);
+    }
+  };
+
+  const handleConfirmNotePicker = async () => {
+    if (notePickerImporting) return;
+    setNotePickerImporting(true);
+    try {
+      const selectedSet = new Set(notePickerSelectedIds);
+      const existingNotesById = new Map(
+        homeRefFiles
+          .filter((f) => f.source === "note" && f.noteId)
+          .map((f) => [f.noteId as string, f])
+      );
+      const loadedNotes: UploadedReferenceFile[] = [];
+      let skippedCount = 0;
+
+      for (const noteId of notePickerSelectedIds) {
+        const cached = existingNotesById.get(noteId);
+        if (cached) {
+          loadedNotes.push(cached);
+          continue;
+        }
+        const detail = await ctx.crossPlugin.call<
+          string,
+          { id?: string; title?: string; markdown?: string; locked?: boolean } | null
+        >("com.uoffice.notes", "readNoteById", noteId);
+        if (!detail || detail.locked || typeof detail.markdown !== "string") {
+          skippedCount += 1;
+          continue;
+        }
+        const content = detail.markdown.trim();
+        if (!content) {
+          skippedCount += 1;
+          continue;
+        }
+        const name = detail.title?.trim() || tr("未命名笔记", "Untitled Note");
+        loadedNotes.push({
+          id: `note-ref-${noteId}`,
+          name,
+          content,
+          charCount: content.replace(/\s/g, "").length,
+          source: "note",
+          noteId,
+        });
+      }
+
+      if (!mountedRef.current) return;
+      setHomeRefFiles((prev) => {
+        const nonNotes = prev.filter((f) => f.source !== "note");
+        const retained = loadedNotes.filter((n) => n.noteId && selectedSet.has(n.noteId));
+        return [...nonNotes, ...retained];
+      });
+      setHomeRefOpen(true);
+      setNotePickerOpen(false);
+      if (loadedNotes.length > 0) {
+        ctx.ui.toast(
+          tr(
+            `已将 ${loadedNotes.length} 篇本地笔记挂入参考资料${skippedCount > 0 ? `（跳过 ${skippedCount} 篇锁定或空笔记）` : ""}`,
+            `Attached ${loadedNotes.length} local note(s) as reference${skippedCount > 0 ? ` (skipped ${skippedCount} locked/empty)` : ""}`
+          ),
+          "success"
+        );
+      } else if (skippedCount > 0) {
+        ctx.ui.toast(
+          tr(
+            `所选的 ${skippedCount} 篇笔记已锁定、已删除或正文为空，未挂入参考资料。`,
+            `Skipped ${skippedCount} locked, deleted, or empty note(s).`
+          ),
+          "warning"
+        );
+      }
+    } catch (err) {
+      ctx.ui.toast(
+        tr(
+          `读取本地笔记失败：${extractErrorMessage(err)}`,
+          `Failed to load local notes: ${extractErrorMessage(err)}`
+        ),
+        "error"
+      );
+    } finally {
+      if (mountedRef.current) setNotePickerImporting(false);
+    }
+  };
+
+  const handleUploadReferenceFiles = async () => {
+    if (refUploading || writeBusy) return;
+    setRefUploading(true);
+    try {
+      const picked = await pickReferenceFiles(ctx);
+      if (!mountedRef.current || picked.length === 0) return;
+      setHomeRefFiles((prev) => {
+        const byKey = new Map(
+          prev.map((item) => [`${item.source ?? "file"}:${item.name}`, item])
+        );
+        for (const item of picked) {
+          byKey.set(`${item.source ?? "file"}:${item.name}`, item);
+        }
+        return Array.from(byKey.values());
+      });
+      setHomeRefOpen(true);
+      ctx.ui.toast(
+        tr(
+          `已上传 ${picked.length} 份参考资料`,
+          `Uploaded ${picked.length} reference file(s)`
+        ),
+        "success"
+      );
+    } catch (err) {
+      ctx.ui.toast(
+        tr(
+          `读取参考资料失败：${extractErrorMessage(err)}`,
+          `Failed to read reference files: ${extractErrorMessage(err)}`
+        ),
+        "error"
+      );
+    } finally {
+      if (mountedRef.current) setRefUploading(false);
+    }
+  };
+
+  const handleApplyOfficialFormat = (explicitPreset?: OfficialLayoutPreset) => {
+    if (!activeDraft || anyWriteBusy || aiProofreadBusy) return;
+    const formatted = applyOfficialDocFormat(activeDraft, explicitPreset);
+    officialDocStore.updateActiveDraft(
+      {
+        kind: formatted.kind,
+        title: formatted.title,
+        text: formatted.text,
+        meta: formatted.meta,
+      },
+      { immediateHistory: true }
+    );
+    setOpenMenuId("");
+    setFormattedPreview(true);
+    setCurrentPage(1);
+    canvasRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    ctx.ui.toast(formatted.changes.slice(0, 4).join(" · "), "success");
+  };
+
+  // Home: AI Draft from key points (with doc-kind skeleton, length tier & multi-file references)
   const handleHomeAiDraft = async () => {
     const prompt = homeInput.trim();
     if (!prompt || anyWriteBusy) return;
@@ -791,7 +1151,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
         kind: homeKind,
         topic: prompt,
         length: homeLength,
-        reference: homeReference,
+        reference: combinedHomeReference,
       });
 
       const result = await ctx.ai.inlineGenerate({
@@ -840,6 +1200,9 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       });
       setHomeInput("");
       setHomeReference("");
+      setHomeRefFiles([]);
+      setHomeRefPasteOpen(false);
+      setNotePickerSelectedIds([]);
       setHomeRefOpen(false);
       setPanelTab("proofread");
       setPanelCollapsed(false);
@@ -1315,9 +1678,14 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     }
   };
 
-  // Locate body span smoothly inside textarea + mirror
+  // Locate body span smoothly across A4 pages + mirror highlight
   const handleLocateBodySpan = useCallback(
     (span: { start: number; end: number }, issueId?: string) => {
+      if (formattedPreview) {
+        pendingLocateRef.current = { start: span.start, end: span.end, issueId };
+        setFormattedPreview(false);
+        return;
+      }
       const el = bodyRef.current;
       const latestText =
         officialDocStore.getSnapshot().activeDraft?.text ??
@@ -1327,11 +1695,14 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       const safeStart = Math.max(0, Math.min(span.start, latestText.length));
       const safeEnd = Math.max(safeStart, Math.min(span.end, latestText.length));
       programmaticLocateRef.current = true;
-      el.focus();
+      el.focus({ preventScroll: true });
       el.setSelectionRange(safeStart, safeEnd);
 
       const mirror = mirrorRef.current;
-      if (mirror) {
+      const flow = flowRef.current;
+      const canvas = canvasRef.current;
+
+      if (mirror && flow) {
         const selector = issueId
           ? `[data-issue-id="${CSS.escape(issueId)}"][data-at="${safeStart}"]`
           : `[data-at="${safeStart}"]`;
@@ -1343,26 +1714,73 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
               )
             : null);
         if (mark) {
-          const offset =
-            mark.getBoundingClientRect().top -
-            mirror.getBoundingClientRect().top;
-          el.scrollTop = Math.max(
-            0,
-            mirror.scrollTop + offset - el.clientHeight / 2
+          const zoomDiv = isMobile ? 1 : effectiveZoom;
+          const offsetInFlow =
+            (mark.getBoundingClientRect().top - flow.getBoundingClientRect().top) /
+            zoomDiv;
+          const targetPage = Math.max(
+            1,
+            Math.min(pageCount, Math.floor(Math.max(0, offsetInFlow) / A4_PRINTABLE_HEIGHT_PX) + 1)
           );
+          if (!isMobile) {
+            setCurrentPage(targetPage);
+          }
+          if (canvas) {
+            if (!isMobile && pageViewMode === "paged") {
+              const withinPageY =
+                offsetInFlow - (targetPage - 1) * A4_PRINTABLE_HEIGHT_PX;
+              canvas.scrollTo({
+                top: Math.max(0, withinPageY * zoomDiv - canvas.clientHeight * 0.35),
+                behavior: "smooth",
+              });
+            } else {
+              const markTopInCanvas =
+                canvas.scrollTop +
+                mark.getBoundingClientRect().top -
+                canvas.getBoundingClientRect().top;
+              canvas.scrollTo({
+                top: Math.max(0, markTopInCanvas - canvas.clientHeight * 0.4),
+                behavior: "smooth",
+              });
+            }
+          }
           return;
         }
       }
-      if (latestText.length > 0 && el.scrollHeight > el.clientHeight) {
+
+      if (canvas && latestText.length > 0 && flow) {
         const ratio = safeStart / latestText.length;
-        el.scrollTop = Math.max(
-          0,
-          ratio * el.scrollHeight - el.clientHeight * 0.4
+        const estimatedY = ratio * flow.scrollHeight;
+        const targetPage = Math.max(
+          1,
+          Math.min(pageCount, Math.floor(estimatedY / A4_PRINTABLE_HEIGHT_PX) + 1)
         );
+        if (!isMobile) {
+          setCurrentPage(targetPage);
+        }
+        if (pageViewMode === "continuous" || isMobile) {
+          canvas.scrollTo({
+            top: Math.max(0, estimatedY * effectiveZoom - canvas.clientHeight * 0.35),
+            behavior: "smooth",
+          });
+        }
       }
     },
-    [activeDraft?.text]
+    [activeDraft?.text, formattedPreview, isMobile, effectiveZoom, pageCount, pageViewMode]
   );
+
+  // Execute deferred locate (page jump + scroll) after exiting formattedPreview
+  useEffect(() => {
+    if (formattedPreview || !pendingLocateRef.current) return;
+    const req = pendingLocateRef.current;
+    pendingLocateRef.current = null;
+    const rafId = requestAnimationFrame(() => {
+      if (mountedRef.current) {
+        handleLocateBodySpan({ start: req.start, end: req.end }, req.issueId);
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [formattedPreview, handleLocateBodySpan]);
 
   // Locate proofread issue (body, title, or red-header meta fields)
   const handleLocateIssue = (issue: ProofreadIssue) => {
@@ -1384,8 +1802,18 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
         activeDraft &&
         !activeDraft.meta.redHeaderEnabled
       ) {
+        const nextPreset =
+          activeDraft.meta.layoutPreset && activeDraft.meta.layoutPreset !== "plain"
+            ? activeDraft.meta.layoutPreset
+            : inferLayoutPresetForKind(activeDraft.kind, true);
         officialDocStore.updateActiveDraft(
-          { meta: { ...activeDraft.meta, redHeaderEnabled: true } },
+          {
+            meta: {
+              ...activeDraft.meta,
+              redHeaderEnabled: true,
+              layoutPreset: nextPreset,
+            },
+          },
           { immediateHistory: true }
         );
       }
@@ -1518,15 +1946,6 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     }
   };
 
-  const handleDraftFromNotes = () => {
-    const kLabel = kindLabel(homeKind);
-    const prompt = isEn
-      ? `Read my currently active note via com.uoffice.notes.read_current and draft an official ${kLabel} following GB/T 9704-2012 using create_document. Mark any missing facts with 【待补】.`
-      : `请先调用 com.uoffice.notes.read_current 读取我当前打开的笔记内容，提炼核心事实后按 GB/T 9704-2012 规范调用 create_document 为我起草一份正式「${kLabel}」，缺失的机关、文号、人名或日期用【待补】标注。`;
-    ctx.ui.openAiSidebar(prompt);
-    ctx.ui.toast(t("toast.aiCopilotOpened"), "info");
-  };
-
   const handleExportDocx = async () => {
     if (!activeDraft || exporting) return;
     setExporting(true);
@@ -1545,8 +1964,19 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   const handleToggleRedHeader = () => {
     if (!activeDraft) return;
     const nextEnabled = !activeDraft.meta.redHeaderEnabled;
+    const nextPreset: OfficialLayoutPreset = nextEnabled
+      ? activeDraft.meta.layoutPreset && activeDraft.meta.layoutPreset !== "plain"
+        ? activeDraft.meta.layoutPreset
+        : inferLayoutPresetForKind(activeDraft.kind, true)
+      : "plain";
     officialDocStore.updateActiveDraft(
-      { meta: { ...activeDraft.meta, redHeaderEnabled: nextEnabled } },
+      {
+        meta: {
+          ...activeDraft.meta,
+          redHeaderEnabled: nextEnabled,
+          layoutPreset: nextPreset,
+        },
+      },
       { immediateHistory: true }
     );
     setRedHeaderFormOpen(nextEnabled);
@@ -1824,32 +2254,144 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                     <div className="od-ref-head">
                       <span>
                         {tr(
-                          "参考材料（来文、纪要或旧稿，AI 将据实拟稿不编造）",
-                          "Reference material (source memo/draft)"
+                          "参考资料（支持上传多份文件或引用本地笔记，AI 据实拟稿不编造）",
+                          "Reference materials (upload files or attach local notes)"
                         )}
                       </span>
-                      {homeReference && (
+                      <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="od-btn-xs"
+                          disabled={writeBusy || refUploading}
+                          onClick={() => void handleUploadReferenceFiles()}
+                        >
+                          {refUploading ? (
+                            <LoaderCircle className="od-spin" style={{ width: 12, height: 12 }} />
+                          ) : (
+                            <Upload style={{ width: 12, height: 12 }} />
+                          )}
+                          <span>{tr("上传文件", "Upload files")}</span>
+                        </button>
                         <button
                           type="button"
                           className="od-btn-xs"
                           disabled={writeBusy}
-                          onClick={() => setHomeReference("")}
+                          onClick={() => void handleOpenNotePicker()}
                         >
-                          {tr("清空", "Clear")}
+                          <NotebookPen style={{ width: 12, height: 12 }} />
+                          <span>{tr("引用本地笔记", "Attach notes")}</span>
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          className="od-btn-xs"
+                          disabled={writeBusy}
+                          onClick={() => setHomeRefPasteOpen((v) => !v)}
+                        >
+                          <span>
+                            {homeRefPasteOpen
+                              ? tr("收起粘贴框", "Hide text")
+                              : tr("粘贴补充", "Paste text")}
+                          </span>
+                        </button>
+                        {(homeRefFiles.length > 0 || homeReference.trim()) && (
+                          <button
+                            type="button"
+                            className="od-btn-xs"
+                            disabled={writeBusy}
+                            onClick={() => {
+                              setHomeRefFiles([]);
+                              setHomeReference("");
+                            }}
+                          >
+                            {tr("清空", "Clear")}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <textarea
-                      rows={3}
-                      className="od-ref-textarea"
-                      disabled={writeBusy}
-                      value={homeReference}
-                      onChange={(e) => setHomeReference(e.target.value)}
-                      placeholder={tr(
-                        "可粘贴上级来文要点、会议讨论记录或已有数据材料…",
-                        "Paste source notes, data, or incoming memo…"
-                      )}
-                    />
+
+                    {homeRefFiles.length > 0 ? (
+                      <div className="od-ref-file-list">
+                        {homeRefFiles.map((file) => (
+                          <span key={file.id} className="od-ref-file-chip" title={file.name}>
+                            {file.source === "note" ? (
+                              <NotebookPen style={{ width: 13, height: 13, color: "var(--blue)" }} />
+                            ) : (
+                              <FileText style={{ width: 13, height: 13 }} />
+                            )}
+                            <span className="od-ref-file-name">{file.name}</span>
+                            <em className="od-ref-file-chars">
+                              {tr(`${file.charCount} 字`, `${file.charCount}c`)}
+                            </em>
+                            <button
+                              type="button"
+                              className="od-ref-file-remove"
+                              disabled={writeBusy}
+                              aria-label={tr("移除资料", "Remove item")}
+                              onClick={() =>
+                                setHomeRefFiles((prev) =>
+                                  prev.filter((item) => item.id !== file.id)
+                                )
+                              }
+                            >
+                              <X style={{ width: 12, height: 12 }} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      !homeRefPasteOpen && (
+                        <div className="od-ref-empty-actions">
+                          <button
+                            type="button"
+                            className="od-ref-upload-drop"
+                            disabled={writeBusy || refUploading}
+                            onClick={() => void handleUploadReferenceFiles()}
+                          >
+                            <Upload style={{ width: 15, height: 15 }} />
+                            <span>
+                              {tr(
+                                "上传多份本地文件 (.docx / .txt / .md)",
+                                "Upload local files (.docx / .txt / .md)"
+                              )}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="od-ref-upload-drop"
+                            disabled={writeBusy}
+                            onClick={() => void handleOpenNotePicker()}
+                          >
+                            <NotebookPen style={{ width: 15, height: 15 }} />
+                            <span>
+                              {tr("从笔记本选择引用笔记", "Pick local notes as reference")}
+                            </span>
+                          </button>
+                        </div>
+                      )
+                    )}
+
+                    {homeRefPasteOpen && (
+                      <textarea
+                        rows={3}
+                        className="od-ref-textarea"
+                        style={{ marginTop: homeRefFiles.length > 0 ? 8 : 0 }}
+                        disabled={writeBusy}
+                        value={homeReference}
+                        onChange={(e) => setHomeReference(e.target.value)}
+                        placeholder={tr(
+                          "也可在此粘贴补充要点、会议记录或数据摘要…",
+                          "Optionally paste additional notes or data…"
+                        )}
+                      />
+                    )}
+                    {combinedHomeReference.length > COMPOSE_REFERENCE_MAX && (
+                      <div className="od-ref-limit-note">
+                        {tr(
+                          `已挂载参考内容共 ${combinedHomeReference.length} 字，起草时仅携带前 ${COMPOSE_REFERENCE_MAX} 字，建议精简或拆分成核心要点。`,
+                          `Attached references total ${combinedHomeReference.length} chars; only the first ${COMPOSE_REFERENCE_MAX} chars will be sent when drafting.`
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1897,15 +2439,20 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                       <button
                         type="button"
                         className="od-btn-sm od-ref-toggle"
-                        disabled={writeBusy}
+                        disabled={writeBusy || refUploading}
                         aria-pressed={homeRefOpen}
                         onClick={() => setHomeRefOpen((v) => !v)}
                       >
                         <Paperclip style={{ width: 13, height: 13 }} />
                         <span>
-                          {homeReference.trim()
-                            ? tr("已附材料", "Ref attached")
-                            : tr("参考材料", "Reference")}
+                          {homeRefFiles.length > 0
+                            ? tr(
+                                `参考资料 (${homeRefFiles.length})`,
+                                `Refs (${homeRefFiles.length})`
+                              )
+                            : homeReference.trim()
+                              ? tr("已附材料", "Ref attached")
+                              : tr("参考资料", "References")}
                         </span>
                       </button>
                     </>
@@ -1981,14 +2528,6 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                 >
                   <FileUp />
                   {t("home.importDoc")}
-                </button>
-                <button
-                  type="button"
-                  disabled={writeBusy}
-                  onClick={handleDraftFromNotes}
-                >
-                  <NotebookPen />
-                  {t("home.fromNote")}
                 </button>
                 <button
                   type="button"
@@ -2166,6 +2705,82 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                 true
               )}
 
+            {/* One-Click GB/T 9704 Official Document Auto-Formatter + 5-Preset Picker */}
+            <div className="od-menu od-format-split">
+              <button
+                type="button"
+                className="od-btn-sm od-format-main"
+                disabled={anyWriteBusy || aiProofreadBusy}
+                onClick={() => handleApplyOfficialFormat()}
+                title={tr(
+                  "按当前文种自动执行 GB/T 9704 一键排版（支持 Ctrl+Z 撤销）",
+                  "One-click GB/T 9704 formatting based on document type (Ctrl+Z undoable)"
+                )}
+              >
+                <LayoutTemplate />
+                {!isMobile && <span>{tr("一键排版", "Auto Format")}</span>}
+              </button>
+              <button
+                type="button"
+                className="od-btn-sm od-format-caret"
+                disabled={anyWriteBusy || aiProofreadBusy}
+                aria-expanded={openMenuId === "editor-format"}
+                aria-label={tr("选择公文排版版式", "Choose official layout preset")}
+                onClick={() =>
+                  setOpenMenuId(openMenuId === "editor-format" ? "" : "editor-format")
+                }
+              >
+                <ChevronDown />
+              </button>
+              {openMenuId === "editor-format" && (
+                <div className="od-popup od-right od-format-popup">
+                  <div className="od-format-popup-head">
+                    {tr("选择公文版式一键套版（GB/T 9704）", "Apply GB/T 9704 Layout Preset")}
+                  </div>
+                  {OFFICIAL_LAYOUT_PRESETS.map((preset) => {
+                    const activePreset = resolveEffectiveLayoutPreset(
+                      activeDraft.kind,
+                      activeDraft.meta
+                    );
+                    const isCurrent = activePreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className="od-format-option"
+                        onClick={() => handleApplyOfficialFormat(preset.id)}
+                      >
+                        <div className="od-format-option-main">
+                          <strong>{isEn ? preset.nameEn : preset.nameZh}</strong>
+                          <small>{isEn ? preset.descEn : preset.descZh}</small>
+                        </div>
+                        {isCurrent && <Check />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {!isMobile && (
+              <button
+                type="button"
+                className="od-btn-sm"
+                aria-pressed={formattedPreview}
+                onClick={() => setFormattedPreview((v) => !v)}
+                title={
+                  formattedPreview
+                    ? tr("切换回编辑原文", "Switch back to edit mode")
+                    : tr("切换排版成稿预览（显示一二三级国标字体）", "Preview formatted GB/T 9704 typography")
+                }
+              >
+                {formattedPreview ? <Pencil /> : <Eye />}
+                <span>
+                  {formattedPreview ? tr("编辑原文", "Edit") : tr("排版预览", "Preview")}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               className={
@@ -2279,183 +2894,565 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
               panelCollapsed && !isMobile ? " od-panel-collapsed" : ""
             }`}
           >
-            <div
-              className="od-canvas"
-              style={{ flexDirection: "column", gap: 12 }}
-              onScroll={() => setFloatAnchor(null)}
-            >
-              {redHeaderFormOpen && (
-                <div style={{ maxWidth: 790, width: "100%", margin: "0 auto" }}>
-                  <RedHeaderForm
-                    meta={activeDraft.meta}
-                    isEn={isEn}
-                    disabled={writeBusy}
-                    onChange={handleMetaChange}
-                  />
-                </div>
-              )}
-
-              <section className="od-page" style={{ flex: 1 }}>
-                {activeDraft.meta.redHeaderEnabled ? (
-                  <>
-                    <div
-                      className="od-paper-redhead"
-                      onClick={() => setRedHeaderFormOpen(true)}
-                      style={{ cursor: "pointer" }}
-                      title={tr("点击编辑版头红头信息", "Click to edit red-header metadata")}
-                    >
-                      {activeDraft.meta.header ||
-                        tr("发文机关标志（点击填写）", "Issuing Authority Banner")}
-                    </div>
-                    {activeDraft.meta.docNo && (
-                      <div
-                        className="od-paper-docno"
-                        onClick={() => setRedHeaderFormOpen(true)}
-                        style={{ cursor: "pointer" }}
-                      >
-                        {activeDraft.meta.docNo}
-                      </div>
-                    )}
-                    <div className="od-paper-redline" />
-                  </>
-                ) : (
-                  activeDraft.meta.docNo && (
-                    <div
-                      className="od-paper-docno"
-                      onClick={() => setRedHeaderFormOpen(true)}
-                      style={{ cursor: "pointer" }}
-                      title={tr("点击编辑发文字号与版式要素", "Click to edit layout metadata")}
-                    >
-                      {activeDraft.meta.docNo}
-                    </div>
-                  )
-                )}
-
-                <textarea
-                  key="od-editor-title-input"
-                  ref={titleRef}
-                  rows={1}
-                  className="od-title"
-                  aria-label={t("field.title")}
-                  placeholder={t("editor.titlePlaceholder")}
-                  value={activeDraft.title}
-                  readOnly={writeBusy}
-                  onChange={(e) =>
-                    officialDocStore.updateActiveDraft({ title: e.target.value })
+            <div className="od-canvas-shell">
+              <div
+                ref={canvasRef}
+                className="od-canvas"
+                style={{ flexDirection: "column", gap: 14 }}
+                onScroll={(e) => {
+                  setFloatAnchor(null);
+                  if (!isMobile && pageViewMode === "continuous") {
+                    const top = e.currentTarget.scrollTop;
+                    const pageH = A4_PRINTABLE_HEIGHT_PX * effectiveZoom;
+                    const inferred = Math.max(
+                      1,
+                      Math.min(pageCount, Math.floor((top + pageH * 0.35) / pageH) + 1)
+                    );
+                    if (inferred !== currentPage) {
+                      setCurrentPage(inferred);
+                    }
                   }
-                />
-
-                {activeDraft.meta.recipient && (
-                  <div
-                    className="od-paper-recipient"
-                    onClick={() => setRedHeaderFormOpen(true)}
-                    style={{ cursor: "pointer" }}
-                    title={tr("点击编辑主送机关", "Click to edit recipient")}
-                  >
-                    {activeDraft.meta.recipient}
+                }}
+              >
+                {redHeaderFormOpen && (
+                  <div style={{ maxWidth: 794, width: "100%", margin: "0 auto" }}>
+                    <RedHeaderForm
+                      meta={activeDraft.meta}
+                      isEn={isEn}
+                      disabled={writeBusy}
+                      onChange={handleMetaChange}
+                    />
                   </div>
                 )}
 
-                <div className="od-body">
-                  <div aria-hidden="true" ref={mirrorRef} className="od-mirror">
-                    {renderMirrorContent()}
-                  </div>
-                  <textarea
-                    ref={bodyRef}
-                    aria-label={t("field.body")}
-                    placeholder={t("editor.bodyPlaceholder")}
-                    readOnly={writeBusy || followUpBusy || aiProofreadBusy}
-                    value={activeDraft.text}
-                    onMouseDown={() => {
-                      bodyDragActiveRef.current = true;
-                    }}
-                    onBlur={() => {
-                      setFloatAnchor(null);
-                    }}
-                    onChange={(e) => {
-                      officialDocStore.updateActiveDraft({ text: e.target.value });
-                      setCaretPos(e.currentTarget.selectionStart);
-                      setCandidate(null);
-                      setFloatAnchor(null);
-                      triggerBodyFlash(null);
-                    }}
+                <section
+                  className={
+                    isMobile
+                      ? "od-page"
+                      : `od-page od-page-a4 ${
+                          pageViewMode === "paged"
+                            ? "od-page-a4-paged"
+                            : "od-page-a4-continuous"
+                        }`
+                  }
+                  style={
+                    isMobile
+                      ? undefined
+                      : ({
+                          zoom: effectiveZoom,
+                        } as React.CSSProperties)
+                  }
+                >
+                  {!isMobile && <div className="od-a4-margin-top" />}
+
+                  <div
+                    className={isMobile ? "" : "od-a4-window"}
                     onScroll={(e) => {
-                      if (mirrorRef.current) {
-                        mirrorRef.current.scrollTop = e.currentTarget.scrollTop;
-                      }
-                      setFloatAnchor(null);
-                    }}
-                    onKeyUp={(e) => {
-                      setCaretPos(e.currentTarget.selectionStart);
-                    }}
-                    onMouseUp={(e) => {
-                      bodyDragActiveRef.current = false;
-                      const el = e.currentTarget;
-                      const start = el.selectionStart;
-                      const end = el.selectionEnd;
-                      setCaretPos(start);
                       if (
                         !isMobile &&
-                        !anyWriteBusy &&
-                        !aiProofreadBusy &&
-                        end > start &&
-                        activeDraft.text.slice(start, end).trim()
+                        pageViewMode === "paged" &&
+                        e.currentTarget.scrollTop !== 0
                       ) {
-                        const barWidth = isEn ? 385 : 316;
-                        const left = Math.max(
-                          10,
-                          Math.min(e.clientX - barWidth / 2, window.innerWidth - barWidth - 10)
-                        );
-                        const top =
-                          e.clientY - 46 > 12
-                            ? e.clientY - 46
-                            : Math.min(e.clientY + 14, window.innerHeight - 44);
-                        setFloatAnchor({ left, top });
-                      } else {
-                        setFloatAnchor(null);
+                        e.currentTarget.scrollTop = 0;
                       }
                     }}
-                    onSelect={(e) => {
-                      const { selectionStart: start, selectionEnd: end } =
-                        e.currentTarget;
-                      setCaretPos(start);
-                      if (programmaticLocateRef.current) {
-                        programmaticLocateRef.current = false;
-                        return;
-                      }
-                      if (start !== end) {
-                        setSelection({ start, end });
-                      } else if (document.activeElement === e.currentTarget) {
-                        setSelection(null);
-                        setFloatAnchor(null);
-                      }
-                    }}
-                  />
-                </div>
-
-                {(activeDraft.meta.signer || activeDraft.meta.date) && (
-                  <div
-                    className="od-paper-signoff"
-                    onClick={() => setRedHeaderFormOpen(true)}
-                    style={{ cursor: "pointer" }}
-                    title={tr("点击编辑落款与成文日期", "Click to edit signer and date")}
                   >
-                    {activeDraft.meta.signer && (
-                      <div>{activeDraft.meta.signer}</div>
-                    )}
-                    {activeDraft.meta.date && <div>{activeDraft.meta.date}</div>}
-                  </div>
-                )}
+                    <div
+                      ref={flowRef}
+                      className={isMobile ? "" : "od-a4-flow"}
+                      style={
+                        !isMobile && pageViewMode === "paged"
+                          ? {
+                              top: -((currentPage - 1) * A4_PRINTABLE_HEIGHT_PX),
+                            }
+                          : undefined
+                      }
+                    >
+                      {!isMobile &&
+                        pageViewMode === "continuous" &&
+                        pageCount > 1 && (
+                          <div className="od-a4-break-guides" aria-hidden="true">
+                            {Array.from({ length: pageCount - 1 }, (_, i) => (
+                              <div
+                                key={i + 1}
+                                className="od-a4-break-line"
+                                style={{
+                                  top: (i + 1) * A4_PRINTABLE_HEIGHT_PX,
+                                }}
+                              >
+                                <span className="od-a4-break-pill">
+                                  {tr(
+                                    `第 ${i + 1} 页结束 · 第 ${i + 2} 页`,
+                                    `End of p.${i + 1} · Page ${i + 2}`
+                                  )}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
-                <small>
-                  {kindLabel(activeDraft.kind)}　·　
-                  {t("toolbar.charCount", {
-                    count: countBodyCharacters(activeDraft.text),
-                  })}
-                  {visibleIssues.length > 0 &&
-                    `　·　${t("proofread.issueCount", { count: visibleIssues.length })}`}
-                </small>
-              </section>
+                      {(() => {
+                        const effectivePreset = resolveEffectiveLayoutPreset(
+                          activeDraft.kind,
+                          activeDraft.meta
+                        );
+                        const isLetter = effectivePreset === "letter";
+                        const isUpward = effectivePreset === "upward";
+                        const isMinutes = effectivePreset === "minutes";
+                        const showRedHeader = effectivePreset !== "plain";
+
+                        return (
+                          <>
+                            {showRedHeader ? (
+                              <>
+                                <div
+                                  className={`od-paper-redhead${
+                                    isLetter ? " od-paper-redhead-letter" : ""
+                                  }`}
+                                  onClick={() => setRedHeaderFormOpen(true)}
+                                  style={{ cursor: "pointer", whiteSpace: "pre-line" }}
+                                  title={tr("点击编辑版头红头信息", "Click to edit red-header metadata")}
+                                >
+                                  {activeDraft.meta.header ||
+                                    (isMinutes
+                                      ? tr("XX 会议纪要（点击填写）", "Meeting Minutes Banner")
+                                      : tr("发文机关标志（点击填写）", "Issuing Authority Banner"))}
+                                </div>
+
+                                {isLetter ? (
+                                  <>
+                                    <div className="od-paper-redline-double" />
+                                    {activeDraft.meta.docNo && (
+                                      <div
+                                        className="od-paper-docno od-paper-docno-right"
+                                        onClick={() => setRedHeaderFormOpen(true)}
+                                        style={{ cursor: "pointer" }}
+                                      >
+                                        {activeDraft.meta.docNo}
+                                      </div>
+                                    )}
+                                  </>
+                                ) : isUpward && activeDraft.meta.issuer?.trim() ? (
+                                  <>
+                                    <div
+                                      className="od-paper-upward-row"
+                                      onClick={() => setRedHeaderFormOpen(true)}
+                                      style={{ cursor: "pointer" }}
+                                      title={tr("点击编辑发文字号与签发人", "Click to edit doc no. and issuer")}
+                                    >
+                                      <span>{activeDraft.meta.docNo}</span>
+                                      <span>
+                                        {tr("签发人：", "Issuer: ")}
+                                        <span className="od-paper-issuer-name">
+                                          {activeDraft.meta.issuer}
+                                        </span>
+                                      </span>
+                                    </div>
+                                    <div className="od-paper-redline" />
+                                  </>
+                                ) : (
+                                  <>
+                                    {activeDraft.meta.docNo && (
+                                      <div
+                                        className="od-paper-docno"
+                                        onClick={() => setRedHeaderFormOpen(true)}
+                                        style={{ cursor: "pointer" }}
+                                      >
+                                        {activeDraft.meta.docNo}
+                                      </div>
+                                    )}
+                                    <div className="od-paper-redline" />
+                                  </>
+                                )}
+                              </>
+                            ) : (
+                              activeDraft.meta.docNo && (
+                                <div
+                                  className="od-paper-docno"
+                                  onClick={() => setRedHeaderFormOpen(true)}
+                                  style={{ cursor: "pointer" }}
+                                  title={tr("点击编辑发文字号与版式要素", "Click to edit layout metadata")}
+                                >
+                                  {activeDraft.meta.docNo}
+                                </div>
+                              )
+                            )}
+
+                            <textarea
+                              key="od-editor-title-input"
+                              ref={titleRef}
+                              rows={1}
+                              className="od-title"
+                              aria-label={t("field.title")}
+                              placeholder={t("editor.titlePlaceholder")}
+                              value={activeDraft.title}
+                              readOnly={writeBusy || formattedPreview}
+                              onChange={(e) =>
+                                officialDocStore.updateActiveDraft({ title: e.target.value })
+                              }
+                            />
+
+                            {!isMinutes && activeDraft.meta.recipient && (
+                              <div
+                                className="od-paper-recipient"
+                                onClick={() => setRedHeaderFormOpen(true)}
+                                style={{ cursor: "pointer" }}
+                                title={tr("点击编辑主送机关", "Click to edit recipient")}
+                              >
+                                {activeDraft.meta.recipient}
+                              </div>
+                            )}
+
+                            {formattedPreview ? (
+                              <div
+                                className="od-fmt-body-sheet"
+                                onDoubleClick={() => setFormattedPreview(false)}
+                                title={tr(
+                                  "双击正文或点击顶栏「编辑原文」返回编辑态",
+                                  "Double-click to switch back to edit mode"
+                                )}
+                              >
+                                {activeDraft.text
+                                  .replace(/\r\n?/g, "\n")
+                                  .split("\n")
+                                  .map((rawLine, idx) => {
+                                    if (!rawLine.trim()) {
+                                      return <div key={idx} className="od-fmt-blank" />;
+                                    }
+                                    const seg = classifyOfficialParagraph(rawLine);
+                                    if (seg.type === "h1" && seg.lead) {
+                                      return (
+                                        <p key={idx} className="od-fmt-p">
+                                          <span className="od-fmt-h1">{seg.lead}</span>
+                                          {seg.rest}
+                                        </p>
+                                      );
+                                    }
+                                    if (seg.type === "h2" && seg.lead) {
+                                      return (
+                                        <p key={idx} className="od-fmt-p">
+                                          <span className="od-fmt-h2">{seg.lead}</span>
+                                          {seg.rest}
+                                        </p>
+                                      );
+                                    }
+                                    if (seg.type === "h3" && seg.lead) {
+                                      return (
+                                        <p key={idx} className="od-fmt-p">
+                                          <span className="od-fmt-h3">{seg.lead}</span>
+                                          {seg.rest}
+                                        </p>
+                                      );
+                                    }
+                                    return (
+                                      <p key={idx} className="od-fmt-p">
+                                        {rawLine}
+                                      </p>
+                                    );
+                                  })}
+                              </div>
+                            ) : (
+                              <div className="od-body">
+                                <div aria-hidden="true" ref={mirrorRef} className="od-mirror">
+                                  {renderMirrorContent()}
+                                </div>
+                                <textarea
+                                  ref={bodyRef}
+                                  aria-label={t("field.body")}
+                                  placeholder={t("editor.bodyPlaceholder")}
+                                  readOnly={writeBusy || followUpBusy || aiProofreadBusy}
+                                  value={activeDraft.text}
+                                  onMouseDown={() => {
+                                    bodyDragActiveRef.current = true;
+                                  }}
+                                  onBlur={() => {
+                                    setFloatAnchor(null);
+                                  }}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    const nextCaret = e.currentTarget.selectionStart;
+                                    officialDocStore.updateActiveDraft({ text: nextVal });
+                                    setCaretPos(nextCaret);
+                                    setCandidate(null);
+                                    setFloatAnchor(null);
+                                    triggerBodyFlash(null);
+                                    if (
+                                      !isMobile &&
+                                      pageViewMode === "paged" &&
+                                      nextCaret >= nextVal.length - 2
+                                    ) {
+                                      requestAnimationFrame(() => {
+                                        const h = flowRef.current?.scrollHeight ?? 0;
+                                        const total = Math.max(
+                                          1,
+                                          Math.ceil(Math.max(0, h - 12) / A4_PRINTABLE_HEIGHT_PX)
+                                        );
+                                        if (total > currentPage) {
+                                          setCurrentPage(total);
+                                        }
+                                      });
+                                    }
+                                  }}
+                                  onKeyUp={(e) => {
+                                    setCaretPos(e.currentTarget.selectionStart);
+                                  }}
+                                  onMouseUp={(e) => {
+                                    bodyDragActiveRef.current = false;
+                                    const el = e.currentTarget;
+                                    const start = el.selectionStart;
+                                    const end = el.selectionEnd;
+                                    setCaretPos(start);
+                                    if (
+                                      !isMobile &&
+                                      !anyWriteBusy &&
+                                      !aiProofreadBusy &&
+                                      end > start &&
+                                      activeDraft.text.slice(start, end).trim()
+                                    ) {
+                                      const barWidth = isEn ? 385 : 316;
+                                      const left = Math.max(
+                                        10,
+                                        Math.min(
+                                          e.clientX - barWidth / 2,
+                                          window.innerWidth - barWidth - 10
+                                        )
+                                      );
+                                      const top =
+                                        e.clientY - 46 > 12
+                                          ? e.clientY - 46
+                                          : Math.min(e.clientY + 14, window.innerHeight - 44);
+                                      setFloatAnchor({ left, top });
+                                    } else {
+                                      setFloatAnchor(null);
+                                    }
+                                  }}
+                                  onSelect={(e) => {
+                                    const { selectionStart: start, selectionEnd: end } =
+                                      e.currentTarget;
+                                    setCaretPos(start);
+                                    if (programmaticLocateRef.current) {
+                                      programmaticLocateRef.current = false;
+                                      return;
+                                    }
+                                    if (start !== end) {
+                                      setSelection({ start, end });
+                                    } else if (document.activeElement === e.currentTarget) {
+                                      setSelection(null);
+                                      setFloatAnchor(null);
+                                    }
+                                  }}
+                                />
+                              </div>
+                            )}
+
+                            {!isMinutes &&
+                              (activeDraft.meta.signer || activeDraft.meta.date) && (
+                                <div
+                                  className="od-paper-signoff"
+                                  onClick={() => setRedHeaderFormOpen(true)}
+                                  style={{ cursor: "pointer" }}
+                                  title={tr("点击编辑落款与成文日期", "Click to edit signer and date")}
+                                >
+                                  {activeDraft.meta.signer && (
+                                    <div>{activeDraft.meta.signer}</div>
+                                  )}
+                                  {activeDraft.meta.date && <div>{activeDraft.meta.date}</div>}
+                                </div>
+                              )}
+
+                            {activeDraft.meta.footnote?.trim() && (
+                              <div
+                                className="od-paper-footnote"
+                                onClick={() => setRedHeaderFormOpen(true)}
+                                style={{ cursor: "pointer" }}
+                              >
+                                {(() => {
+                                  const raw = activeDraft.meta.footnote.trim();
+                                  const clean = raw
+                                    .replace(/^[（(]+/, "")
+                                    .replace(/[）)]+$/, "")
+                                    .trim();
+                                  return clean ? `（${clean}）` : raw;
+                                })()}
+                              </div>
+                            )}
+
+                            {(activeDraft.meta.cc?.trim() ||
+                              (!isLetter && activeDraft.meta.printInfo?.trim())) && (
+                              <div
+                                className={`od-paper-colophon${
+                                  isLetter ? " od-paper-colophon-letter" : ""
+                                }`}
+                                onClick={() => setRedHeaderFormOpen(true)}
+                                style={{ cursor: "pointer" }}
+                                title={tr("点击编辑版记抄送与印发信息", "Click to edit colophon")}
+                              >
+                                {activeDraft.meta.cc?.trim() && (
+                                  <div className="od-paper-colophon-row">
+                                    {tr("抄送：", "CC: ")}
+                                    {activeDraft.meta.cc
+                                      .trim()
+                                      .replace(/^抄送[：:]\s*/, "")
+                                      .replace(/[。．]+$/, "")}
+                                    。
+                                  </div>
+                                )}
+                                {!isLetter && activeDraft.meta.printInfo?.trim() && (
+                                  <div className="od-paper-colophon-row">
+                                    {activeDraft.meta.printInfo.trim()}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {!isMobile ? (
+                    <div className="od-a4-margin-bottom">
+                      {!(
+                        resolveEffectiveLayoutPreset(activeDraft.kind, activeDraft.meta) ===
+                          "letter" &&
+                        (pageViewMode === "paged"
+                          ? currentPage === 1
+                          : pageCount === 1)
+                      ) && (
+                        <span className="od-a4-page-num">
+                          {pageViewMode === "paged"
+                            ? `— ${currentPage} —`
+                            : pageCount > 1
+                              ? `— ${pageCount} —`
+                              : "— 1 —"}
+                        </span>
+                      )}
+                      <span className="od-a4-page-meta">
+                        A4 · {tr(`共 ${pageCount} 页`, `${pageCount}p`)}
+                      </span>
+                    </div>
+                  ) : (
+                    <small>
+                      {kindLabel(activeDraft.kind)}　·　
+                      {t("toolbar.charCount", {
+                        count: countBodyCharacters(activeDraft.text),
+                      })}
+                      {visibleIssues.length > 0 &&
+                        `　·　${t("proofread.issueCount", { count: visibleIssues.length })}`}
+                    </small>
+                  )}
+                </section>
+              </div>
+
+              {/* Desktop Word-Style A4 Multi-Page Navigator & Zoom Bar */}
+              {!isMobile && (
+                <div className="od-pager-bar">
+                  <div className="od-pager-group">
+                    <button
+                      type="button"
+                      className="od-pager-btn"
+                      disabled={currentPage <= 1}
+                      onClick={() => goToPage(currentPage - 1)}
+                      title={tr("上一页", "Previous page")}
+                    >
+                      <ChevronLeft />
+                      <span>{tr("上一页", "Prev")}</span>
+                    </button>
+                    <span className="od-pager-indicator">
+                      {tr(
+                        `第 ${currentPage} / ${pageCount} 页`,
+                        `Page ${currentPage} / ${pageCount}`
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="od-pager-btn"
+                      disabled={currentPage >= pageCount}
+                      onClick={() => goToPage(currentPage + 1)}
+                      title={tr("下一页", "Next page")}
+                    >
+                      <span>{tr("下一页", "Next")}</span>
+                      <ChevronRight />
+                    </button>
+                  </div>
+
+                  <div className="od-pager-group">
+                    <div
+                      className="od-pager-seg"
+                      role="group"
+                      aria-label={tr("页面视图模式", "Page view mode")}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={pageViewMode === "paged"}
+                        onClick={() => {
+                          setPageViewMode("paged");
+                          canvasRef.current?.scrollTo({ top: 0 });
+                        }}
+                      >
+                        {tr("A4 翻页", "Paged A4")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={pageViewMode === "continuous"}
+                        onClick={() => setPageViewMode("continuous")}
+                      >
+                        {tr("连续多页", "Continuous")}
+                      </button>
+                    </div>
+
+                    <div className="od-pager-group" style={{ gap: 3 }}>
+                      <button
+                        type="button"
+                        className="od-pager-btn"
+                        style={{ padding: "2px 6px" }}
+                        disabled={zoomMode !== "fit" && zoomMode <= ZOOM_STEPS[0]}
+                        onClick={() => stepZoom(-1)}
+                        aria-label={tr("缩小", "Zoom out")}
+                        title={tr("缩小", "Zoom out")}
+                      >
+                        <ZoomOut />
+                      </button>
+                      <button
+                        type="button"
+                        className="od-pager-btn"
+                        style={{ minWidth: 64 }}
+                        onClick={() =>
+                          setZoomMode((cur) => (cur === "fit" ? 1 : "fit"))
+                        }
+                        title={tr("点击切换适应宽度 / 100%", "Toggle fit width / 100%")}
+                      >
+                        {zoomMode === "fit"
+                          ? `${tr("适应", "Fit")} ${Math.round(effectiveZoom * 100)}%`
+                          : `${Math.round(zoomMode * 100)}%`}
+                      </button>
+                      <button
+                        type="button"
+                        className="od-pager-btn"
+                        style={{ padding: "2px 6px" }}
+                        disabled={
+                          zoomMode !== "fit" &&
+                          zoomMode >= ZOOM_STEPS[ZOOM_STEPS.length - 1]
+                        }
+                        onClick={() => stepZoom(1)}
+                        aria-label={tr("放大", "Zoom in")}
+                        title={tr("放大", "Zoom in")}
+                      >
+                        <ZoomIn />
+                      </button>
+                    </div>
+
+                    <span className="od-pager-stats">
+                      {kindLabel(activeDraft.kind)} ·{" "}
+                      {t("toolbar.charCount", {
+                        count: countBodyCharacters(activeDraft.text),
+                      })}
+                      {visibleIssues.length > 0 &&
+                        ` · ${t("proofread.issueCount", { count: visibleIssues.length })}`}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <aside
@@ -2686,6 +3683,145 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
             )}
         </React.Fragment>
       )}
+      {/* 本地笔记多选参考资料弹窗（方案 A：不直发 AI，选中后作为参考资料挂载） */}
+      {notePickerOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="od-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr("选择引用本地笔记", "Select local notes as reference")}
+            onClick={() => setNotePickerOpen(false)}
+          >
+            <div
+              className="od-note-picker-modal"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="od-note-picker-head">
+                <div className="od-row" style={{ gap: 8 }}>
+                  <NotebookPen style={{ width: 17, height: 17, color: "var(--uo-accent, #2563eb)" }} />
+                  <strong>{tr("引用本地笔记作为参考资料", "Attach Local Notes as Reference")}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="od-note-picker-close"
+                  onClick={() => setNotePickerOpen(false)}
+                  aria-label={tr("关闭", "Close")}
+                >
+                  <X style={{ width: 16, height: 16 }} />
+                </button>
+              </div>
+
+              <div className="od-note-picker-search">
+                <input
+                  type="text"
+                  autoFocus
+                  value={notePickerQuery}
+                  onChange={(e) => setNotePickerQuery(e.target.value)}
+                  placeholder={tr("搜索笔记标题、目录或正文关键词…", "Search notes by title, folder, or text…")}
+                />
+              </div>
+
+              <div className="od-note-picker-list">
+                {notePickerLoading ? (
+                  <div className="od-note-picker-empty">
+                    <LoaderCircle className="od-spin" style={{ width: 18, height: 18 }} />
+                    <span>{t("home.notePickerLoading")}</span>
+                  </div>
+                ) : (() => {
+                  const q = notePickerQuery.trim().toLowerCase();
+                  const filtered = q
+                    ? notePickerItems.filter(
+                        (item) =>
+                          item.title.toLowerCase().includes(q) ||
+                          item.folderName.toLowerCase().includes(q) ||
+                          item.snippet.toLowerCase().includes(q)
+                      )
+                    : notePickerItems;
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="od-note-picker-empty">
+                        <span>{t("home.notePickerEmpty")}</span>
+                      </div>
+                    );
+                  }
+                  return filtered.map((item) => {
+                    const checked = notePickerSelectedIds.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`od-note-picker-item${checked ? " is-selected" : ""}`}
+                        onClick={() =>
+                          setNotePickerSelectedIds((prev) =>
+                            prev.includes(item.id)
+                              ? prev.filter((x) => x !== item.id)
+                              : [...prev, item.id]
+                          )
+                        }
+                      >
+                        <span className={`od-note-picker-check${checked ? " is-checked" : ""}`}>
+                          {checked && <Check style={{ width: 12, height: 12 }} />}
+                        </span>
+                        <div className="od-note-picker-item-body">
+                          <div className="od-note-picker-item-top">
+                            <span className="od-note-picker-item-title">
+                              {item.title || tr("未命名笔记", "Untitled Note")}
+                            </span>
+                            <span className="od-note-picker-item-meta">
+                              {item.folderName} · {item.wordCount}{tr(" 字", "w")}
+                            </span>
+                          </div>
+                          {item.snippet && (
+                            <div className="od-note-picker-item-snippet">{item.snippet}</div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+
+              <div className="od-note-picker-foot">
+                <span className="od-note-picker-hint">
+                  {tr(
+                    "已勾选笔记仅作为参考资料挂载，确认要点后点击「AI 起草」才会生成。",
+                    "Selected notes are attached as references only; AI drafts when you click Draft."
+                  )}
+                </span>
+                <div className="od-row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="od-note-picker-btn"
+                    onClick={() => setNotePickerOpen(false)}
+                  >
+                    {tr("取消", "Cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="od-note-picker-btn is-primary"
+                    disabled={notePickerImporting}
+                    onClick={() => void handleConfirmNotePicker()}
+                  >
+                    {notePickerImporting && (
+                      <LoaderCircle className="od-spin" style={{ width: 14, height: 14 }} />
+                    )}
+                    <span>
+                      {notePickerSelectedIds.length > 0
+                        ? tr(
+                            `确定引用 (${notePickerSelectedIds.length})`,
+                            `Attach (${notePickerSelectedIds.length})`
+                          )
+                        : tr("清空已引用笔记", "Clear attached notes")}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

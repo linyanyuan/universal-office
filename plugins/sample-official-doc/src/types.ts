@@ -23,19 +23,36 @@ export const OFFICIAL_DOC_KINDS: readonly OfficialDocKind[] = [
   "通用材料",
 ] as const;
 
+export type OfficialLayoutPreset =
+  | "formal"
+  | "upward"
+  | "letter"
+  | "minutes"
+  | "plain";
+
 export interface OfficialDocMeta {
   /** 是否开启 GB/T 9704 红头公文版式 */
   redHeaderEnabled: boolean;
+  /** 公文版式预设（正式红头/上行文/信函/纪要/通用材料） */
+  layoutPreset?: OfficialLayoutPreset;
   /** 发文机关标志（红头） */
   header: string;
-  /** 发文字号（如：万办发〔2026〕18号） */
+  /** 发文字号（如：万办发〔2026〕18号，或纪要期号：第12期） */
   docNo: string;
+  /** 签发人（上行文请示/报告专用） */
+  issuer?: string;
   /** 主送机关（如：各有关单位：） */
   recipient: string;
   /** 发文机关署名 */
   signer: string;
   /** 成文日期（如：2026年12月22日） */
   date: string;
+  /** 附注（如请示联系人与电话） */
+  footnote?: string;
+  /** 抄送机关（版记） */
+  cc?: string;
+  /** 印发机关与印发日期（版记） */
+  printInfo?: string;
 }
 
 export type ProofreadIssueSource = "local" | "ai";
@@ -209,11 +226,16 @@ export function createDefaultDocMeta(
 ): OfficialDocMeta {
   return {
     redHeaderEnabled: false,
+    layoutPreset: undefined,
     header: "",
     docNo: "",
+    issuer: "",
     recipient: "",
     signer: "",
     date: "",
+    footnote: "",
+    cc: "",
+    printInfo: "",
     ...overrides,
   };
 }

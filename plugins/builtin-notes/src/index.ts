@@ -483,6 +483,20 @@ export const builtinNotesPlugin = definePlugin({
     );
 
     activeDisposables.push(
+      ctx.crossPlugin.expose("listNotes", async (payload: unknown) => {
+        const query =
+          typeof payload === "string"
+            ? payload
+            : payload &&
+                typeof payload === "object" &&
+                typeof (payload as { query?: unknown }).query === "string"
+              ? (payload as { query: string }).query
+              : "";
+        return searchNonTrashedNotes(query);
+      })
+    );
+
+    activeDisposables.push(
       ctx.crossPlugin.expose("readNoteById", async (noteId: unknown) => {
         const targetId =
           typeof noteId === "string"

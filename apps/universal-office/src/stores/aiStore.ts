@@ -490,23 +490,27 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
         for (const s of current) mergedMap.set(s.id, s);
         const merged = Array.from(mergedMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 
-        if (merged.length === 0) {
-          const existingEmpty = get().sessions.find((s) => s.id === get().activeSessionId);
-          const cleanEmpty = existingEmpty ?? createEmptySession();
+        if (current.length > 0) {
+          const activeId = get().activeSessionId;
+          const activeEmpty = get().sessions.find(
+            (s) => s.id === activeId && s.messages.length === 0
+          );
           set({
-            sessions: [cleanEmpty],
-            activeSessionId: cleanEmpty.id,
+            sessions: activeEmpty ? [activeEmpty, ...merged] : merged,
+            activeSessionId: activeId,
             sessionsHydrated: true,
           });
           return;
         }
 
-        const nextActiveId =
-          current.length > 0 ? get().activeSessionId : merged[0].id;
-
+        // Start every fresh app launch on a clean new conversation while keeping all history accessible
+        const existingEmpty = get().sessions.find(
+          (s) => s.id === get().activeSessionId && s.messages.length === 0
+        );
+        const cleanEmpty = existingEmpty ?? createEmptySession();
         set({
-          sessions: merged,
-          activeSessionId: nextActiveId,
+          sessions: [cleanEmpty, ...merged],
+          activeSessionId: cleanEmpty.id,
           sessionsHydrated: true,
         });
       } catch (err) {

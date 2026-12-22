@@ -192,7 +192,7 @@ export function App() {
         }
         ws.setCopilotOpen(false);
       } else if (copilotBeforeFocus !== null) {
-        ws.setCopilotOpen(copilotBeforeFocus);
+        ws.setCopilotOpen(copilotBeforeFocus, { preserveSession: true });
         copilotBeforeFocus = null;
       }
     });
@@ -528,6 +528,42 @@ export function App() {
         setActionRingAnchor(null);
         setActionRingOpenedByMiddleClick(false);
         setActionRingOpen((prev) => !prev);
+        return;
+      }
+      if (commandId === "host.nextPluginTab" || commandId === "host.prevPluginTab") {
+        const delta = commandId === "host.nextPluginTab" ? 1 : -1;
+        const ws = useWorkspaceStore.getState();
+        if (ws.openTabs.length > 1) {
+          const curIdx = ws.openTabs.findIndex((t) => t.id === ws.activeTabId);
+          const baseIdx = curIdx >= 0 ? curIdx : 0;
+          const nextTab =
+            ws.openTabs[(baseIdx + delta + ws.openTabs.length) % ws.openTabs.length];
+          if (nextTab) {
+            ws.selectTab(nextTab.id);
+          }
+          return;
+        }
+        const enabledIds = pluginRuntime.getEnabledPluginIds();
+        if (enabledIds.length > 1) {
+          const curPluginIdx = ws.activePluginId
+            ? enabledIds.indexOf(ws.activePluginId)
+            : -1;
+          const baseIdx = curPluginIdx >= 0 ? curPluginIdx : 0;
+          const targetId =
+            enabledIds[(baseIdx + delta + enabledIds.length) % enabledIds.length];
+          if (targetId) {
+            const entry = pluginRuntime.getPlugin(targetId);
+            const firstView = entry?.manifest.contributes?.views?.[0];
+            ws.openPluginView(
+              targetId,
+              firstView?.id,
+              undefined,
+              entry
+                ? { title: entry.manifest.name, icon: firstView?.icon }
+                : undefined
+            );
+          }
+        }
         return;
       }
       if (commandId.startsWith("host.switchPlugin.")) {

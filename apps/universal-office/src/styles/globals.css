@@ -375,6 +375,33 @@ html[data-uo-layout="mobile"] * {
   scrollbar-width: none;
 }
 
+@media (hover: hover) {
+  .group:hover .uo-note-title-hover-fade {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 48px),
+      transparent calc(100% - 4px)
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 48px),
+      transparent calc(100% - 4px)
+    );
+  }
+  .group:hover .uo-note-title-hover-fade[data-has-static="true"] {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 20px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 20px),
+      transparent 100%
+    );
+  }
+}
+
 @media print {
   header,
   nav,

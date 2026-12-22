@@ -1733,7 +1733,7 @@ export function AiSidebar() {
       }
       return true;
     }
-    if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+    if ((e.key === "Enter" && !e.shiftKey) || (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey)) {
       if (flatMentionItems.length > 0) {
         e.preventDefault();
         const chosen = flatMentionItems[mentionActiveIndex] ?? flatMentionItems[0];
@@ -3004,7 +3004,7 @@ export function AiSidebar() {
                   }
                   return;
                 }
-                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                if ((e.key === "Enter" && !e.shiftKey) || (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey)) {
                   if (flatSlashItems.length > 0) {
                     e.preventDefault();
                     const chosen = flatSlashItems[slashActiveIndex] ?? flatSlashItems[0];

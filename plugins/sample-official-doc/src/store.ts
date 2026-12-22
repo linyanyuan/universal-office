@@ -138,11 +138,23 @@ function normalizeDraft(raw: unknown): OfficialDraft | null {
     text: typeof obj.text === "string" ? obj.text : "",
     meta: createDefaultDocMeta({
       redHeaderEnabled: Boolean(obj.meta?.redHeaderEnabled),
+      layoutPreset:
+        obj.meta?.layoutPreset === "formal" ||
+        obj.meta?.layoutPreset === "upward" ||
+        obj.meta?.layoutPreset === "letter" ||
+        obj.meta?.layoutPreset === "minutes" ||
+        obj.meta?.layoutPreset === "plain"
+          ? obj.meta.layoutPreset
+          : undefined,
       header: typeof obj.meta?.header === "string" ? obj.meta.header : "",
       docNo: typeof obj.meta?.docNo === "string" ? obj.meta.docNo : "",
+      issuer: typeof obj.meta?.issuer === "string" ? obj.meta.issuer : "",
       recipient: typeof obj.meta?.recipient === "string" ? obj.meta.recipient : "",
       signer: typeof obj.meta?.signer === "string" ? obj.meta.signer : "",
       date: typeof obj.meta?.date === "string" ? obj.meta.date : "",
+      footnote: typeof obj.meta?.footnote === "string" ? obj.meta.footnote : "",
+      cc: typeof obj.meta?.cc === "string" ? obj.meta.cc : "",
+      printInfo: typeof obj.meta?.printInfo === "string" ? obj.meta.printInfo : "",
     }),
     createdAt,
     updatedAt,
@@ -322,11 +334,16 @@ function snapshotsEqual(a: HistorySnapshot, b: HistorySnapshot): boolean {
     a.title === b.title &&
     a.text === b.text &&
     a.meta.redHeaderEnabled === b.meta.redHeaderEnabled &&
+    a.meta.layoutPreset === b.meta.layoutPreset &&
     a.meta.header === b.meta.header &&
     a.meta.docNo === b.meta.docNo &&
+    (a.meta.issuer ?? "") === (b.meta.issuer ?? "") &&
     a.meta.recipient === b.meta.recipient &&
     a.meta.signer === b.meta.signer &&
     a.meta.date === b.meta.date &&
+    (a.meta.footnote ?? "") === (b.meta.footnote ?? "") &&
+    (a.meta.cc ?? "") === (b.meta.cc ?? "") &&
+    (a.meta.printInfo ?? "") === (b.meta.printInfo ?? "") &&
     a.aiIssues.length === b.aiIssues.length &&
     a.aiIssues.every((item, idx) => {
       const other = b.aiIssues[idx];

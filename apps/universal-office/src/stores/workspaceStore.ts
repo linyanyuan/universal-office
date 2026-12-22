@@ -2,10 +2,22 @@ import { create } from "zustand";
 import { getCurrentLocale, translate } from "@/i18n";
 import { detectIsMobileLayout } from "@/runtime/layoutDetect";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
+import { useAiStore } from "@/stores/aiStore";
 import type {
   CopilotStartupMode,
   StartupBehavior,
 } from "@/stores/settingsStore";
+
+function maybeStartFreshAiSession(): void {
+  const ai = useAiStore.getState();
+  if (ai.isStreaming) return;
+  const active = ai.getActiveSession();
+  const hasPendingConfirmation = Boolean(
+    active?.messages.some((m) => m.confirmationCard?.status === "pending")
+  );
+  if (hasPendingConfirmation) return;
+  ai.createNewSession();
+}
 
 export type SystemViewKind = "marketplace" | "settings";
 
@@ -204,7 +216,7 @@ export interface WorkspaceState {
   closeTab: (tabId: string) => void;
   addNewNoteTab: () => void;
   updatePluginTabTitle: (pluginId: string, title: string) => void;
-  setCopilotOpen: (open: boolean) => void;
+  setCopilotOpen: (open: boolean, options?: { preserveSession?: boolean }) => void;
   toggleCopilot: () => void;
   setCopilotWidth: (width: number) => void;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -513,12 +525,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     persistTabsSnapshot(nextTabs, activeTabId);
   },
 
-  setCopilotOpen(open) {
+  setCopilotOpen(open, options) {
+    const wasOpen = get().copilotOpen;
+    if (open && !wasOpen && !options?.preserveSession) {
+      maybeStartFreshAiSession();
+    }
     set({ copilotOpen: open });
   },
 
   toggleCopilot() {
-    set((s) => ({ copilotOpen: !s.copilotOpen }));
+    const nextOpen = !get().copilotOpen;
+    if (nextOpen) {
+      maybeStartFreshAiSession();
+    }
+    set({ copilotOpen: nextOpen });
   },
 
   setCopilotWidth(width) {

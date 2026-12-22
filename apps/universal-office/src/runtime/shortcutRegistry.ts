@@ -259,6 +259,26 @@ export const HOST_SHORTCUT_DESCRIPTORS: ShortcutDescriptor[] = [
     defaultShortcut: DEFAULT_ACTION_RING_SHORTCUT,
     icon: "compass",
   },
+  {
+    id: "host.nextPluginTab",
+    category: "tabs",
+    titleZh: "切换插件标签页",
+    titleEn: "Switch Plugin Tab",
+    descZh: "按顺序切换到下一个已打开的插件标签页（单标签时切换至下一已启用插件）",
+    descEn: "Cycle to the next open plugin tab (or next enabled plugin when only one tab is open)",
+    defaultShortcut: "Ctrl+Tab",
+    icon: "arrow-left-right",
+  },
+  {
+    id: "host.prevPluginTab",
+    category: "tabs",
+    titleZh: "切换上一插件标签页",
+    titleEn: "Previous Plugin Tab",
+    descZh: "反向切换到上一个已打开的插件标签页",
+    descEn: "Cycle backward to the previous open plugin tab",
+    defaultShortcut: "Ctrl+Shift+Tab",
+    icon: "arrow-left-right",
+  },
   ...Array.from({ length: 9 }, (_, i): ShortcutDescriptor => {
     const slot = i + 1;
     return {
