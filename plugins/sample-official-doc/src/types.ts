@@ -30,6 +30,42 @@ export type OfficialLayoutPreset =
   | "minutes"
   | "plain";
 
+export type OfficialFontProfile = "gb2312" | "standard";
+export type OfficialH2Style =
+  | "kaiti"
+  | "kaiti-bold"
+  | "fangsong-bold"
+  | "fangsong";
+export type OfficialH3Style = "fangsong-bold" | "fangsong";
+
+export interface OfficialFormatStyle {
+  /** 导出 Word 字体档位：gb2312（国标党政机）或 standard（Windows/WPS 通用） */
+  fontProfile?: OfficialFontProfile;
+  /** 二级标题（（一））样式：默认 kaiti（国标 3 号楷体_GB2312），可选楷体加粗或仿宋 */
+  h2Style?: OfficialH2Style;
+  /** 三级标题（1.）样式：默认 fangsong-bold（仿宋加粗），可选常规仿宋 */
+  h3Style?: OfficialH3Style;
+  /** 正式下行公文红线居中五角星（★，默认开启） */
+  redStar?: boolean;
+}
+
+export function resolveOfficialFormatStyle(
+  meta?: Partial<OfficialDocMeta>
+): Required<OfficialFormatStyle> {
+  const s = meta?.formatStyle;
+  return {
+    fontProfile: s?.fontProfile === "standard" ? "standard" : "gb2312",
+    h2Style:
+      s?.h2Style === "kaiti-bold" ||
+      s?.h2Style === "fangsong-bold" ||
+      s?.h2Style === "fangsong"
+        ? s.h2Style
+        : "kaiti",
+    h3Style: s?.h3Style === "fangsong" ? "fangsong" : "fangsong-bold",
+    redStar: s?.redStar !== false,
+  };
+}
+
 export interface OfficialDocMeta {
   /** 是否开启 GB/T 9704 红头公文版式 */
   redHeaderEnabled: boolean;
@@ -53,6 +89,8 @@ export interface OfficialDocMeta {
   cc?: string;
   /** 印发机关与印发日期（版记） */
   printInfo?: string;
+  /** 可选公文排版字体与层级偏好（缺省严格遵循 GB/T 9704-2012） */
+  formatStyle?: OfficialFormatStyle;
 }
 
 export type ProofreadIssueSource = "local" | "ai";
@@ -236,6 +274,7 @@ export function createDefaultDocMeta(
     footnote: "",
     cc: "",
     printInfo: "",
+    formatStyle: undefined,
     ...overrides,
   };
 }

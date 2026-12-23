@@ -59,6 +59,9 @@ window-state.json
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+wrangler.local.toml
 *.pem
 *.key
 *.p12

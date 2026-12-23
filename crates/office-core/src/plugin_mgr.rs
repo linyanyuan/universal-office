@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +18,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 const MAX_REMOTE_UOP_BYTES: usize = 50 * 1024 * 1024;
 const MAX_REGISTRY_BYTES: usize = 5 * 1024 * 1024;
 const MAX_SKILL_MD_BYTES: usize = 512 * 1024;
+const MAX_THEME_JSON_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_THEME_ASSET_BYTES: usize = 4 * 1024 * 1024;
 
 use crate::error::{AppError, AppResult};
 use crate::files::FileRegistry;
@@ -66,6 +68,14 @@ pub struct PluginManifest {
 impl PluginManifest {
     pub fn is_skill_only(&self) -> bool {
         self.kind.as_deref() == Some("skill")
+    }
+
+    pub fn is_theme_only(&self) -> bool {
+        self.kind.as_deref() == Some("theme")
+    }
+
+    pub fn is_declarative_only(&self) -> bool {
+        self.is_skill_only() || self.is_theme_only()
     }
 }
 
@@ -261,22 +271,49 @@ impl PluginManager {
         let mut entry_paths = HashSet::new();
         let mut manifest_raw: Option<String> = None;
         let mut skill_blobs: Vec<(String, String)> = Vec::new();
+        let mut theme_blobs: HashMap<String, String> = HashMap::new();
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
             let rel_path = sanitize_zip_entry_path(file.name())?;
             let normalized = path_to_slash_string(&rel_path);
             if !file.is_dir() {
-                entry_paths.insert(normalized.clone());
+                if !entry_paths.insert(normalized.clone()) {
+                    return Err(AppError::Plugin(format!(
+                        "Plugin archive contains duplicate entry: '{normalized}'"
+                    )));
+                }
                 if normalized == "manifest.json" {
                     let mut buf = String::new();
-                    file.read_to_string(&mut buf)?;
+                    (&mut file)
+                        .take((2 * 1024 * 1024 + 1) as u64)
+                        .read_to_string(&mut buf)?;
+                    if buf.len() > 2 * 1024 * 1024 {
+                        return Err(AppError::Plugin("manifest.json exceeds 2 MB limit".into()));
+                    }
                     manifest_raw = Some(buf);
                 } else if is_skill_markdown_path(&normalized) {
                     let mut buf = String::new();
-                    if file.read_to_string(&mut buf).is_ok() {
+                    if (&mut file)
+                        .take((MAX_SKILL_MD_BYTES + 1) as u64)
+                        .read_to_string(&mut buf)
+                        .is_ok()
+                        && buf.len() <= MAX_SKILL_MD_BYTES
+                    {
                         skill_blobs.push((normalized, buf));
                     }
+                } else if is_theme_json_path(&normalized) {
+                    let mut buf = String::new();
+                    (&mut file)
+                        .take((MAX_THEME_JSON_BYTES + 1) as u64)
+                        .read_to_string(&mut buf)?;
+                    if buf.len() > MAX_THEME_JSON_BYTES {
+                        return Err(AppError::Plugin(format!(
+                            "Theme palette '{normalized}' exceeds {} KB limit",
+                            MAX_THEME_JSON_BYTES / 1024
+                        )));
+                    }
+                    theme_blobs.insert(normalized, buf);
                 }
             }
         }
@@ -287,6 +324,10 @@ impl PluginManager {
         let manifest_value: JsonValue = serde_json::from_str(&manifest_raw)?;
         let manifest: PluginManifest = serde_json::from_value(manifest_value.clone())?;
         validate_manifest(&manifest, &entry_paths)?;
+        if manifest.is_theme_only() {
+            validate_theme_palettes_in_map(&manifest, &theme_blobs, &entry_paths)?;
+            validate_theme_archive_assets(&mut archive)?;
+        }
 
         if source_label.as_deref() == Some("local-uop")
             || source_label.as_deref() == Some("local-dir")
@@ -386,6 +427,26 @@ impl PluginManager {
                     )));
                 }
             }
+        } else if manifest.is_theme_only() {
+            if dir_path.join("ui").exists() {
+                return Err(AppError::Plugin(
+                    "纯主题包 (kind: \"theme\") 不允许包含 ui/ 目录".into(),
+                ));
+            }
+            for subdir in ["theme", "assets", "skills"] {
+                let sub = dir_path.join(subdir);
+                if sub.is_dir() {
+                    collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
+                }
+            }
+            for rel_name in files_to_pack.keys() {
+                if is_executable_script_or_wasm(rel_name) {
+                    return Err(AppError::Plugin(format!(
+                        "纯主题包禁止包含可执行脚本或 WASM 文件: '{rel_name}'"
+                    )));
+                }
+            }
+            validate_theme_manifest_files(&manifest, &canonical_dir, &files_to_pack)?;
         } else {
             for subdir in ["ui", "skills", "assets"] {
                 let sub = dir_path.join(subdir);
@@ -1214,6 +1275,94 @@ impl PluginManager {
         Ok(content)
     }
 
+    pub fn read_theme_palette(&self, plugin_id: &str, palette_path: &str) -> AppResult<String> {
+        validate_plugin_id(plugin_id)?;
+        let (install_root, manifest_val) = if let Some(dev_root) = self.get_dev_mount_root(plugin_id)? {
+            let manifest_raw = fs::read_to_string(dev_root.join("manifest.json"))?;
+            let val: JsonValue = serde_json::from_str(&manifest_raw)?;
+            (dev_root, val)
+        } else {
+            let plugin = self
+                .get_plugin(plugin_id)?
+                .ok_or_else(|| AppError::NotFound(format!("Plugin not found: {plugin_id}")))?;
+            if !plugin.enabled {
+                return Err(AppError::PermissionDenied(format!(
+                    "Theme plugin '{plugin_id}' is disabled"
+                )));
+            }
+            (PathBuf::from(&plugin.install_path), plugin.manifest)
+        };
+        let manifest: PluginManifest = serde_json::from_value(manifest_val)?;
+        if !manifest.is_theme_only() {
+            return Err(AppError::PermissionDenied(format!(
+                "Plugin '{plugin_id}' is not a theme package"
+            )));
+        }
+
+        let sanitized = sanitize_relative_asset_path(palette_path)?;
+        let normalized = path_to_slash_string(&sanitized);
+        if !is_theme_json_path(&normalized) {
+            return Err(AppError::PathTraversal(format!(
+                "Theme palette path must match theme/<name>.json: {palette_path}"
+            )));
+        }
+
+        let declared_mode = manifest
+            .contributes
+            .as_ref()
+            .and_then(|c| c.get("themes"))
+            .and_then(|t| t.as_array())
+            .and_then(|arr| {
+                arr.iter().find_map(|item| {
+                    let modes = item.get("modes")?.as_object()?;
+                    for m in ["light", "dark"] {
+                        if modes.get(m).and_then(|v| v.as_str()) == Some(normalized.as_str()) {
+                            return Some(m);
+                        }
+                    }
+                    None
+                })
+            })
+            .ok_or_else(|| {
+                AppError::PermissionDenied(format!(
+                    "Theme palette '{normalized}' is not declared in manifest.contributes.themes"
+                ))
+            })?;
+
+        let theme_root = install_root.join("theme");
+        if !theme_root.is_dir() {
+            return Err(AppError::NotFound(format!(
+                "Theme plugin '{plugin_id}' has no theme directory"
+            )));
+        }
+        let canonical_theme = fs::canonicalize(&theme_root)?;
+        let candidate = install_root.join(&sanitized);
+        if !candidate.exists() {
+            return Err(AppError::NotFound(format!(
+                "Theme palette file not found: {palette_path}"
+            )));
+        }
+        let canonical_target = fs::canonicalize(&candidate)?;
+        if !canonical_target.starts_with(&canonical_theme) || !canonical_target.is_file() {
+            return Err(AppError::PathTraversal(format!(
+                "Theme palette path escapes theme directory: {palette_path}"
+            )));
+        }
+
+        let mut content = String::new();
+        fs::File::open(&canonical_target)?
+            .take((MAX_THEME_JSON_BYTES + 1) as u64)
+            .read_to_string(&mut content)?;
+        if content.len() > MAX_THEME_JSON_BYTES {
+            return Err(AppError::Plugin(format!(
+                "Theme palette file exceeds {} KB limit",
+                MAX_THEME_JSON_BYTES / 1024
+            )));
+        }
+        validate_theme_palette_json(&content, declared_mode, &normalized)?;
+        Ok(content)
+    }
+
     pub fn resolve_plugin_asset(&self, plugin_id: &str, rel_path: &str) -> AppResult<ResolvedAsset> {
         // Step 1: Validate plugin_id and check dev mount or enabled = 1 in DB
         validate_plugin_id(plugin_id)?;
@@ -1456,8 +1605,8 @@ impl PluginManager {
             }
         }
 
-        // Watch built output + skills + assets (skip src/ and node_modules/ so reload fires after build writes ui/)
-        for subdir in ["ui", "skills", "assets"] {
+        // Watch built output + theme palettes + skills + assets (skip src/ and node_modules/ so reload fires after build writes ui/)
+        for subdir in ["ui", "theme", "skills", "assets"] {
             let sub = canonical_root.join(subdir);
             if sub.is_dir() {
                 collect_fingerprint_dir(&canonical_root, &sub, &mut seen, &mut records);
@@ -1553,7 +1702,30 @@ fn load_and_validate_dev_dir(dir_path: &Path) -> AppResult<(PathBuf, PluginManif
         )));
     }
 
-    if !manifest.is_skill_only() {
+    if manifest.is_theme_only() {
+        if !manifest.permissions.is_empty() {
+            return Err(AppError::Plugin(
+                "Theme package (kind: \"theme\") must declare empty permissions: []".into(),
+            ));
+        }
+        let mut files = HashMap::new();
+        for subdir in ["theme", "assets", "skills"] {
+            let sub = canonical_root.join(subdir);
+            if sub.is_dir() {
+                collect_dir_files_safe(&canonical_root, &sub, &mut files)?;
+            }
+        }
+        if canonical_root.join("ui").exists()
+            || files
+                .keys()
+                .any(|p| p.to_ascii_lowercase().starts_with("ui/") || is_executable_script_or_wasm(p))
+        {
+            return Err(AppError::Plugin(
+                "Theme package must not contain ui/ or executable/HTML files".into(),
+            ));
+        }
+        validate_theme_manifest_files(&manifest, &canonical_root, &files)?;
+    } else if !manifest.is_declarative_only() {
         let entry_module = manifest
             .entry
             .as_ref()
@@ -1718,6 +1890,65 @@ fn validate_manifest(manifest: &PluginManifest, entry_paths: &HashSet<String>) -
         return Ok(());
     }
 
+    if manifest.is_theme_only() {
+        if !manifest.permissions.is_empty() {
+            return Err(AppError::Plugin(
+                "Theme package (kind: \"theme\") must declare empty permissions: []".into(),
+            ));
+        }
+        for path in entry_paths {
+            if is_executable_script_or_wasm(path) {
+                return Err(AppError::Plugin(format!(
+                    "Theme package must not contain executable script, HTML, or WASM file: '{path}'"
+                )));
+            }
+            if path.to_ascii_lowercase().starts_with("ui/") {
+                return Err(AppError::Plugin(
+                    "Theme package (kind: \"theme\") must not include a ui/ directory".into(),
+                ));
+            }
+        }
+        let themes = manifest
+            .contributes
+            .as_ref()
+            .and_then(|c| c.get("themes"))
+            .and_then(|t| t.as_array())
+            .filter(|arr| !arr.is_empty())
+            .ok_or_else(|| {
+                AppError::Plugin(
+                    "Theme package must declare at least one entry in contributes.themes".into(),
+                )
+            })?;
+        for item in themes {
+            validate_theme_entry_swatches(item)?;
+            let modes = item
+                .get("modes")
+                .and_then(|m| m.as_object())
+                .ok_or_else(|| AppError::Plugin("Theme entry is missing modes object".into()))?;
+            let mut has_mode = false;
+            for mode_key in ["light", "dark"] {
+                let Some(val) = modes.get(mode_key) else {
+                    continue;
+                };
+                let p = val.as_str().ok_or_else(|| {
+                    AppError::Plugin(format!("Theme modes.{mode_key} must be a string path"))
+                })?;
+                has_mode = true;
+                if !is_theme_json_path(p) || !entry_paths.contains(p) {
+                    return Err(AppError::Plugin(format!(
+                        "Theme palette file '{p}' missing or invalid (expected theme/<name>.json)"
+                    )));
+                }
+            }
+            if !has_mode {
+                return Err(AppError::Plugin(
+                    "Theme entry must declare at least modes.light or modes.dark".into(),
+                ));
+            }
+        }
+        return Ok(());
+    }
+
     let entry_module = manifest
         .entry
         .as_ref()
@@ -1850,14 +2081,669 @@ pub(crate) fn is_executable_script_or_wasm(path: &str) -> bool {
     lower.ends_with(".js")
         || lower.ends_with(".mjs")
         || lower.ends_with(".cjs")
+        || lower.ends_with(".mts")
+        || lower.ends_with(".cts")
+        || lower.ends_with(".jsx")
         || lower.ends_with(".wasm")
         || lower.ends_with(".ts")
         || lower.ends_with(".tsx")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".xhtml")
 }
 
 pub(crate) fn is_skill_markdown_path(normalized: &str) -> bool {
     let parts: Vec<&str> = normalized.split('/').collect();
     parts.len() == 3 && parts[0] == "skills" && !parts[1].is_empty() && parts[2] == "SKILL.md"
+}
+
+pub(crate) fn is_theme_json_path(normalized: &str) -> bool {
+    let parts: Vec<&str> = normalized.split('/').collect();
+    parts.len() == 2
+        && parts[0] == "theme"
+        && !parts[1].is_empty()
+        && !parts[1].contains("..")
+        && parts[1].ends_with(".json")
+}
+
+pub(crate) fn is_safe_theme_asset_path(p: &str) -> bool {
+    if p.is_empty() || p.len() > 160 {
+        return false;
+    }
+    if p.trim() != p || p.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if !p.starts_with("assets/")
+        || p.contains("..")
+        || p.contains('\\')
+        || p.contains(':')
+        || p.contains('?')
+        || p.contains('#')
+        || p.contains("//")
+    {
+        return false;
+    }
+    let parts: Vec<&str> = p.split('/').collect();
+    if parts.len() < 2 || parts[0] != "assets" {
+        return false;
+    }
+    for seg in &parts[1..] {
+        if seg.is_empty()
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return false;
+        }
+        if *seg == "." {
+            return false;
+        }
+    }
+    let Some(filename) = parts.last() else {
+        return false;
+    };
+    if filename.starts_with('.') {
+        return false;
+    }
+    let Some((stem, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "svg" | "png" | "webp" | "jpg" | "jpeg"
+    )
+}
+
+pub(crate) fn validate_safe_svg(svg: &str) -> AppResult<()> {
+    let lower = svg.to_ascii_lowercase();
+    if lower.contains("<script") {
+        return Err(AppError::Validation(
+            "SVG 资源不允许包含 <script> 标签".into(),
+        ));
+    }
+    if lower.contains("javascript:") {
+        return Err(AppError::Validation(
+            "SVG 资源不允许包含 javascript: 协议".into(),
+        ));
+    }
+    if lower.contains("<foreignobject") {
+        return Err(AppError::Validation(
+            "SVG 资源不允许包含 <foreignObject> 标签".into(),
+        ));
+    }
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        let prev_is_boundary = i == 0
+            || matches!(
+                bytes[i - 1],
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'/'
+            );
+        if prev_is_boundary && bytes[i] == b'o' && bytes[i + 1] == b'n' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > i + 2 {
+                let mut k = j;
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'=' {
+                    return Err(AppError::Validation(
+                        "SVG 资源不允许包含内联事件处理器 (on*=)".into(),
+                    ));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_theme_archive_assets<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+) -> AppResult<()> {
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        if file.is_dir() {
+            continue;
+        }
+        let rel_path = sanitize_zip_entry_path(file.name())?;
+        let normalized = path_to_slash_string(&rel_path);
+        let lower = normalized.to_ascii_lowercase();
+        if lower.ends_with(".svg") {
+            let mut buf = Vec::new();
+            (&mut file)
+                .take((MAX_THEME_ASSET_BYTES + 1) as u64)
+                .read_to_end(&mut buf)?;
+            if buf.len() > MAX_THEME_ASSET_BYTES {
+                return Err(AppError::Plugin(format!(
+                    "主题 SVG 资源 '{normalized}' 超出 {} MB 上限",
+                    MAX_THEME_ASSET_BYTES / (1024 * 1024)
+                )));
+            }
+            let svg_text = String::from_utf8(buf).map_err(|_| {
+                AppError::Plugin(format!("主题 SVG 资源 '{normalized}' 不是有效的 UTF-8 文本"))
+            })?;
+            validate_safe_svg(&svg_text)?;
+        } else if lower.starts_with("assets/") {
+            let copied = io::copy(
+                &mut (&mut file).take((MAX_THEME_ASSET_BYTES + 1) as u64),
+                &mut io::sink(),
+            )?;
+            if copied > MAX_THEME_ASSET_BYTES as u64 {
+                return Err(AppError::Plugin(format!(
+                    "主题资源文件 '{normalized}' 超出 {} MB 上限",
+                    MAX_THEME_ASSET_BYTES / (1024 * 1024)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_safe_color_literal(raw: &str) -> bool {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    let lower = s.to_ascii_lowercase();
+    for (prefix, allow_angle) in [
+        ("rgb(", false),
+        ("rgba(", false),
+        ("hsl(", true),
+        ("hsla(", true),
+        ("oklch(", true),
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if let Some(inner) = rest.strip_suffix(')') {
+                let inner_trim = inner.trim();
+                if inner_trim.is_empty()
+                    || inner_trim.contains("//")
+                    || inner_trim.contains(",,")
+                    || inner_trim.contains("..")
+                    || !inner_trim.bytes().any(|b| b.is_ascii_digit())
+                {
+                    return false;
+                }
+                let cleaned = if allow_angle {
+                    inner_trim
+                        .replace("grad", "")
+                        .replace("turn", "")
+                        .replace("deg", "")
+                        .replace("rad", "")
+                        .replace("none", "0")
+                } else {
+                    inner_trim.replace("none", "0")
+                };
+                if !cleaned.bytes().any(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                return cleaned.bytes().all(|b| {
+                    b.is_ascii_digit() || matches!(b, b'.' | b'%' | b',' | b'/' | b' ' | b'\t')
+                });
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn validate_theme_entry_swatches(item: &JsonValue) -> AppResult<()> {
+    let Some(swatches) = item.get("previewSwatches") else {
+        return Ok(());
+    };
+    let arr = swatches
+        .as_array()
+        .ok_or_else(|| AppError::Plugin("previewSwatches 必须为颜色字符串数组".into()))?;
+    if arr.len() < 2 || arr.len() > 5 {
+        return Err(AppError::Plugin("previewSwatches 需包含 2 到 5 个色值".into()));
+    }
+    for s in arr {
+        let color = s
+            .as_str()
+            .ok_or_else(|| AppError::Plugin("previewSwatches 元素必须为字符串".into()))?;
+        if !is_safe_color_literal(color) {
+            return Err(AppError::Plugin(format!(
+                "previewSwatches 包含非法色值: '{color}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_theme_palettes_in_map(
+    manifest: &PluginManifest,
+    theme_blobs: &HashMap<String, String>,
+    entry_paths: &HashSet<String>,
+) -> AppResult<()> {
+    if !manifest.permissions.is_empty() {
+        return Err(AppError::Plugin(
+            "Theme package (kind: \"theme\") must declare empty permissions: []".into(),
+        ));
+    }
+    let themes = manifest
+        .contributes
+        .as_ref()
+        .and_then(|c| c.get("themes"))
+        .and_then(|t| t.as_array())
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| AppError::Plugin("主题包必须在 contributes.themes 中至少声明一套主题".into()))?;
+
+    for item in themes {
+        validate_theme_entry_swatches(item)?;
+        let modes = item
+            .get("modes")
+            .and_then(|m| m.as_object())
+            .ok_or_else(|| AppError::Plugin("主题条目缺少 modes 对象".into()))?;
+        let mut has_mode = false;
+        for mode_key in ["light", "dark"] {
+            let Some(val) = modes.get(mode_key) else {
+                continue;
+            };
+            let rel_path = val.as_str().ok_or_else(|| {
+                AppError::Plugin(format!("主题 modes.{mode_key} 必须为字符串路径"))
+            })?;
+            has_mode = true;
+            if !is_theme_json_path(rel_path) {
+                return Err(AppError::Plugin(format!(
+                    "主题色板路径 '{rel_path}' 必须匹配 theme/<name>.json"
+                )));
+            }
+            let raw = theme_blobs
+                .get(rel_path)
+                .ok_or_else(|| AppError::Plugin(format!("缺少主题色板文件 '{rel_path}'")))?;
+            let artwork_paths = validate_theme_palette_json(raw, mode_key, rel_path)?;
+            for asset_path in artwork_paths {
+                if !entry_paths.contains(&asset_path) {
+                    return Err(AppError::Plugin(format!(
+                        "主题色板 '{rel_path}' 引用的资源文件 '{asset_path}' 不存在"
+                    )));
+                }
+            }
+        }
+        if !has_mode {
+            return Err(AppError::Plugin("主题条目至少需提供 modes.light 或 modes.dark".into()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_artwork_number(
+    val: &JsonValue,
+    field: &str,
+    min: f64,
+    max: f64,
+    label: &str,
+) -> AppResult<()> {
+    let Some(num) = val.as_f64() else {
+        return Err(AppError::Plugin(format!(
+            "主题色板 '{label}' artwork.{field} 必须为有限数字"
+        )));
+    };
+    if !num.is_finite() || !(min..=max).contains(&num) {
+        return Err(AppError::Plugin(format!(
+            "主题色板 '{label}' artwork.{field} 超出合法范围 ({min}..={max})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_theme_artwork_value(
+    artwork_val: Option<&JsonValue>,
+    label: &str,
+) -> AppResult<Vec<String>> {
+    const ALLOWED_ARTWORK_KEYS: &[&str] = &[
+        "backgroundImage",
+        "backgroundFit",
+        "backgroundOpacity",
+        "surfaceGlassOpacity",
+        "surfaceBlurPx",
+        "decorations",
+    ];
+    const ALLOWED_DECORATION_KEYS: &[&str] = &[
+        "slot",
+        "image",
+        "widthPx",
+        "opacity",
+        "offsetX",
+        "offsetY",
+    ];
+    const ALLOWED_SLOTS: &[&str] = &[
+        "top-left",
+        "top-center",
+        "top-right",
+        "bottom-left",
+        "bottom-center",
+        "bottom-right",
+        "brand-badge",
+    ];
+
+    let Some(val) = artwork_val else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let obj = val.as_object().ok_or_else(|| {
+        AppError::Plugin(format!("主题色板 '{label}' 的 artwork 必须为 JSON 对象"))
+    })?;
+
+    for k in obj.keys() {
+        if !ALLOWED_ARTWORK_KEYS.contains(&k.as_str()) {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' artwork 包含不支持的字段 '{k}'"
+            )));
+        }
+    }
+
+    let mut referenced_paths = Vec::new();
+    let mut seen_paths = HashSet::new();
+
+    if let Some(bg_img) = obj.get("backgroundImage").filter(|v| !v.is_null()) {
+        let p = bg_img.as_str().ok_or_else(|| {
+            AppError::Plugin(format!(
+                "主题色板 '{label}' artwork.backgroundImage 必须为字符串路径"
+            ))
+        })?;
+        if !is_safe_theme_asset_path(p) {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' artwork.backgroundImage 路径不安全或格式不受支持: '{p}'"
+            )));
+        }
+        if seen_paths.insert(p.to_string()) {
+            referenced_paths.push(p.to_string());
+        }
+    }
+
+    if let Some(fit) = obj.get("backgroundFit").filter(|v| !v.is_null()) {
+        let fit_str = fit.as_str().ok_or_else(|| {
+            AppError::Plugin(format!(
+                "主题色板 '{label}' artwork.backgroundFit 必须为字符串"
+            ))
+        })?;
+        if !matches!(fit_str, "cover" | "contain" | "tile") {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' artwork.backgroundFit 仅支持 cover / contain / tile"
+            )));
+        }
+    }
+
+    if let Some(v) = obj.get("backgroundOpacity").filter(|v| !v.is_null()) {
+        validate_artwork_number(v, "backgroundOpacity", 0.0, 1.0, label)?;
+    }
+    if let Some(v) = obj.get("surfaceGlassOpacity").filter(|v| !v.is_null()) {
+        validate_artwork_number(v, "surfaceGlassOpacity", 0.5, 1.0, label)?;
+    }
+    if let Some(v) = obj.get("surfaceBlurPx").filter(|v| !v.is_null()) {
+        validate_artwork_number(v, "surfaceBlurPx", 0.0, 24.0, label)?;
+    }
+
+    if let Some(decorations_val) = obj.get("decorations").filter(|v| !v.is_null()) {
+        let arr = decorations_val.as_array().ok_or_else(|| {
+            AppError::Plugin(format!(
+                "主题色板 '{label}' artwork.decorations 必须为数组"
+            ))
+        })?;
+        if arr.len() > 6 {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' artwork.decorations 最多允许 6 个装饰元素"
+            )));
+        }
+        for (idx, item) in arr.iter().enumerate() {
+            let dec = item.as_object().ok_or_else(|| {
+                AppError::Plugin(format!(
+                    "主题色板 '{label}' artwork.decorations[{idx}] 必须为对象"
+                ))
+            })?;
+            for k in dec.keys() {
+                if !ALLOWED_DECORATION_KEYS.contains(&k.as_str()) {
+                    return Err(AppError::Plugin(format!(
+                        "主题色板 '{label}' artwork.decorations[{idx}] 包含不支持的字段 '{k}'"
+                    )));
+                }
+            }
+            let slot = dec.get("slot").and_then(|v| v.as_str()).ok_or_else(|| {
+                AppError::Plugin(format!(
+                    "主题色板 '{label}' artwork.decorations[{idx}] 缺少有效的 slot 字段"
+                ))
+            })?;
+            if !ALLOWED_SLOTS.contains(&slot) {
+                return Err(AppError::Plugin(format!(
+                    "主题色板 '{label}' artwork.decorations[{idx}] 包含非法 slot 值 '{slot}'"
+                )));
+            }
+            let img = dec.get("image").and_then(|v| v.as_str()).ok_or_else(|| {
+                AppError::Plugin(format!(
+                    "主题色板 '{label}' artwork.decorations[{idx}] 缺少有效的 image 字段"
+                ))
+            })?;
+            if !is_safe_theme_asset_path(img) {
+                return Err(AppError::Plugin(format!(
+                    "主题色板 '{label}' artwork.decorations[{idx}].image 路径不安全或格式不受支持: '{img}'"
+                )));
+            }
+            if seen_paths.insert(img.to_string()) {
+                referenced_paths.push(img.to_string());
+            }
+            if let Some(v) = dec.get("widthPx").filter(|v| !v.is_null()) {
+                validate_artwork_number(v, &format!("decorations[{idx}].widthPx"), 16.0, 420.0, label)?;
+            }
+            if let Some(v) = dec.get("opacity").filter(|v| !v.is_null()) {
+                validate_artwork_number(v, &format!("decorations[{idx}].opacity"), 0.05, 1.0, label)?;
+            }
+            if let Some(v) = dec.get("offsetX").filter(|v| !v.is_null()) {
+                validate_artwork_number(v, &format!("decorations[{idx}].offsetX"), -64.0, 64.0, label)?;
+            }
+            if let Some(v) = dec.get("offsetY").filter(|v| !v.is_null()) {
+                validate_artwork_number(v, &format!("decorations[{idx}].offsetY"), -64.0, 64.0, label)?;
+            }
+        }
+    }
+
+    Ok(referenced_paths)
+}
+
+pub(crate) fn validate_theme_palette_json(
+    raw: &str,
+    expected_mode: &str,
+    label: &str,
+) -> AppResult<Vec<String>> {
+    const REQUIRED: &[&str] = &[
+        "bgApp",
+        "bgSurface",
+        "bgSubtle",
+        "bgMuted",
+        "border",
+        "textPrimary",
+        "textSecondary",
+        "textMuted",
+        "accent",
+    ];
+    const ALLOWED: &[&str] = &[
+        "bgApp",
+        "bgSurface",
+        "bgSubtle",
+        "bgMuted",
+        "bgHigh",
+        "bgHighest",
+        "border",
+        "textPrimary",
+        "textSecondary",
+        "textMuted",
+        "accent",
+        "accentSoft",
+        "accentContainer",
+        "onAccentContainer",
+        "success",
+        "warning",
+        "error",
+    ];
+
+    if raw.len() > MAX_THEME_JSON_BYTES {
+        return Err(AppError::Plugin(format!(
+            "主题色板 '{label}' 超出 {} KB 上限",
+            MAX_THEME_JSON_BYTES / 1024
+        )));
+    }
+    let val: JsonValue = serde_json::from_str(raw)
+        .map_err(|e| AppError::Plugin(format!("主题色板 '{label}' JSON 解析失败: {e}")))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| AppError::Plugin(format!("主题色板 '{label}' 根节点必须为对象")))?;
+    let mode = obj.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+    if mode != expected_mode {
+        return Err(AppError::Plugin(format!(
+            "主题色板 '{label}' mode ('{mode}') 与声明模式 ('{expected_mode}') 不一致"
+        )));
+    }
+    let colors = obj
+        .get("colors")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| AppError::Plugin(format!("主题色板 '{label}' 缺少 colors 对象")))?;
+
+    for req in REQUIRED {
+        let ok = colors
+            .get(*req)
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !ok {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' 缺少必填颜色字段 '{req}'"
+            )));
+        }
+    }
+    for (k, v) in colors {
+        if !ALLOWED.contains(&k.as_str()) {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' 包含不支持的颜色字段 '{k}'"
+            )));
+        }
+        let color_str = v.as_str().unwrap_or("");
+        if !is_safe_color_literal(color_str) {
+            return Err(AppError::Plugin(format!(
+                "主题色板 '{label}' 字段 '{k}' 的色值 '{color_str}' 不合法（仅支持 #hex/rgb/hsl/oklch）"
+            )));
+        }
+    }
+    let referenced_paths = validate_theme_artwork_value(obj.get("artwork"), label)?;
+    Ok(referenced_paths)
+}
+
+fn validate_theme_disk_asset(
+    canonical_dir: &Path,
+    rel_path: &str,
+    abs: &Path,
+) -> AppResult<()> {
+    let canon = fs::canonicalize(abs)?;
+    if !canon.starts_with(canonical_dir) || !canon.is_file() {
+        return Err(AppError::PathTraversal(format!(
+            "Theme asset escapes plugin directory: {rel_path}"
+        )));
+    }
+    let meta = fs::metadata(&canon)?;
+    if meta.len() > MAX_THEME_ASSET_BYTES as u64 {
+        return Err(AppError::Plugin(format!(
+            "主题资源文件 '{rel_path}' 超出 {} MB 上限",
+            MAX_THEME_ASSET_BYTES / (1024 * 1024)
+        )));
+    }
+    if rel_path.to_ascii_lowercase().ends_with(".svg") {
+        let mut buf = Vec::new();
+        fs::File::open(&canon)?
+            .take((MAX_THEME_ASSET_BYTES + 1) as u64)
+            .read_to_end(&mut buf)?;
+        if buf.len() > MAX_THEME_ASSET_BYTES {
+            return Err(AppError::Plugin(format!(
+                "主题 SVG 资源 '{rel_path}' 超出 {} MB 上限",
+                MAX_THEME_ASSET_BYTES / (1024 * 1024)
+            )));
+        }
+        let svg_text = String::from_utf8(buf).map_err(|_| {
+            AppError::Plugin(format!("主题 SVG 资源 '{rel_path}' 不是有效的 UTF-8 文本"))
+        })?;
+        validate_safe_svg(&svg_text)?;
+    }
+    Ok(())
+}
+
+fn validate_theme_manifest_files(
+    manifest: &PluginManifest,
+    canonical_dir: &Path,
+    files_to_pack: &HashMap<String, PathBuf>,
+) -> AppResult<()> {
+    if !manifest.permissions.is_empty() {
+        return Err(AppError::Plugin(
+            "纯主题包 (kind: \"theme\") 的 permissions 必须为空数组 []".into(),
+        ));
+    }
+    let themes = manifest
+        .contributes
+        .as_ref()
+        .and_then(|c| c.get("themes"))
+        .and_then(|t| t.as_array())
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| AppError::Plugin("主题包必须在 contributes.themes 中至少声明一套主题".into()))?;
+
+    for (rel_path, abs) in files_to_pack {
+        let lower = rel_path.to_ascii_lowercase();
+        if lower.ends_with(".svg") || lower.starts_with("assets/") {
+            validate_theme_disk_asset(canonical_dir, rel_path, abs)?;
+        }
+    }
+
+    for item in themes {
+        validate_theme_entry_swatches(item)?;
+        let modes = item
+            .get("modes")
+            .and_then(|m| m.as_object())
+            .ok_or_else(|| AppError::Plugin("主题条目缺少 modes 对象".into()))?;
+        let mut has_mode = false;
+        for mode_key in ["light", "dark"] {
+            let Some(val) = modes.get(mode_key) else {
+                continue;
+            };
+            let rel_path = val.as_str().ok_or_else(|| {
+                AppError::Plugin(format!("主题 modes.{mode_key} 必须为字符串路径"))
+            })?;
+            has_mode = true;
+            if !is_theme_json_path(rel_path) {
+                return Err(AppError::Plugin(format!(
+                    "主题色板路径 '{rel_path}' 必须匹配 theme/<name>.json"
+                )));
+            }
+            let abs = files_to_pack
+                .get(rel_path)
+                .ok_or_else(|| AppError::Plugin(format!("缺少主题色板文件 '{rel_path}'")))?;
+            let canon = fs::canonicalize(abs)?;
+            if !canon.starts_with(canonical_dir) {
+                return Err(AppError::PathTraversal(format!(
+                    "Theme palette escapes plugin directory: {rel_path}"
+                )));
+            }
+            let mut raw = String::new();
+            fs::File::open(&canon)?
+                .take((MAX_THEME_JSON_BYTES + 1) as u64)
+                .read_to_string(&mut raw)?;
+            let artwork_paths = validate_theme_palette_json(&raw, mode_key, rel_path)?;
+            for asset_path in artwork_paths {
+                let asset_abs = files_to_pack.get(&asset_path).ok_or_else(|| {
+                    AppError::Plugin(format!(
+                        "主题色板 '{rel_path}' 引用的资源文件 '{asset_path}' 不存在"
+                    ))
+                })?;
+                validate_theme_disk_asset(canonical_dir, &asset_path, asset_abs)?;
+            }
+        }
+        if !has_mode {
+            return Err(AppError::Plugin("主题条目至少需提供 modes.light 或 modes.dark".into()));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn slugify_skill_id(raw: &str) -> String {
@@ -2572,5 +3458,265 @@ mod tests {
         assert!(mgr
             .resolve_plugin_asset("com.test.dev.live", "ui/index.js")
             .is_err());
+    }
+
+    #[test]
+    fn theme_validation_allows_safe_palettes_and_blocks_injection() {
+        assert!(is_safe_color_literal("#fff"));
+        assert!(is_safe_color_literal("#2B6B58"));
+        assert!(is_safe_color_literal("#2B6B58cc"));
+        assert!(is_safe_color_literal("rgb(15, 23, 42)"));
+        assert!(is_safe_color_literal("rgba(15, 23, 42, 0.5)"));
+        assert!(is_safe_color_literal("hsl(160deg 40% 30% / 0.8)"));
+        assert!(is_safe_color_literal("oklch(0.62 0.14 165 / 0.9)"));
+
+        assert!(!is_safe_color_literal("url(https://evil.example/x.png)"));
+        assert!(!is_safe_color_literal("var(--uo-accent)"));
+        assert!(!is_safe_color_literal("#fff; background: red"));
+        assert!(!is_safe_color_literal("#fff } body { display: none"));
+        assert!(!is_safe_color_literal("rgb()"));
+        assert!(!is_safe_color_literal("hsl(deg)"));
+        assert!(!is_safe_color_literal("rgb(///)"));
+        assert!(!is_safe_color_literal("rgb(....)"));
+        assert!(is_safe_color_literal("RGB(10, 20, 30)"));
+        assert!(is_safe_color_literal("oklch(0.6 0.1 160deg / 0.9)"));
+        assert!(is_safe_color_literal("hsl(0.5turn 40% 30% / none)"));
+
+        assert!(is_theme_json_path("theme/light.json"));
+        assert!(!is_theme_json_path("theme/../secret.json"));
+        assert!(!is_theme_json_path("theme/nested/light.json"));
+        assert!(!is_theme_json_path("ui/light.json"));
+
+        let valid_palette = r##"{
+            "mode": "light",
+            "colors": {
+                "bgApp": "#F3F5F0",
+                "bgSurface": "#FAFBF8",
+                "bgSubtle": "#EFF3EC",
+                "bgMuted": "#E5EBE1",
+                "border": "#D1DACB",
+                "textPrimary": "#1F2925",
+                "textSecondary": "#4D5C55",
+                "textMuted": "#697971",
+                "accent": "#2B6B58"
+            }
+        }"##;
+        assert!(validate_theme_palette_json(valid_palette, "light", "theme/light.json").is_ok());
+        assert!(validate_theme_palette_json(valid_palette, "dark", "theme/dark.json").is_err());
+
+        let bad_token = valid_palette.replace("\"accent\": \"#2B6B58\"", "\"font\": \"Evil\"");
+        assert!(validate_theme_palette_json(&bad_token, "light", "theme/light.json").is_err());
+
+        let bad_color = valid_palette.replace("#2B6B58", "red; } * { display: none }");
+        assert!(validate_theme_palette_json(&bad_color, "light", "theme/light.json").is_err());
+
+        let mut manifest_files = HashSet::new();
+        manifest_files.insert("manifest.json".to_string());
+        manifest_files.insert("theme/light.json".to_string());
+        let theme_manifest: PluginManifest = serde_json::from_str(
+            r#"{
+                "schemaVersion": 1,
+                "kind": "theme",
+                "id": "com.test.theme.ok",
+                "name": "Test Theme",
+                "version": "1.0.0",
+                "platforms": ["windows"],
+                "contributes": { "themes": [{ "id": "t1", "label": "T1", "modes": { "light": "theme/light.json" } }] },
+                "permissions": []
+            }"#,
+        )
+        .unwrap();
+        assert!(validate_manifest(&theme_manifest, &manifest_files).is_ok());
+
+        let mut perm_theme = theme_manifest.clone();
+        perm_theme.permissions = vec!["storage:self".to_string()];
+        assert!(validate_manifest(&perm_theme, &manifest_files).is_err());
+
+        let mut with_js = manifest_files.clone();
+        with_js.insert("theme/hack.js".to_string());
+        assert!(validate_manifest(&theme_manifest, &with_js).is_err());
+
+        let mut with_ui = manifest_files;
+        with_ui.insert("ui/index.html".to_string());
+        assert!(validate_manifest(&theme_manifest, &with_ui).is_err());
+    }
+
+    #[test]
+    fn theme_artwork_validation_and_uop_preview_checks() {
+        assert!(is_safe_theme_asset_path("assets/christmas-bg.svg"));
+        assert!(is_safe_theme_asset_path("assets/holiday/pine_bell-2.PNG"));
+        assert!(is_safe_theme_asset_path("assets/snow.webp"));
+        assert!(is_safe_theme_asset_path("assets/bg.jpg"));
+        assert!(is_safe_theme_asset_path("assets/bg.jpeg"));
+        assert!(!is_safe_theme_asset_path("assets/../secret.svg"));
+        assert!(!is_safe_theme_asset_path("https://evil.example/bg.svg"));
+        assert!(!is_safe_theme_asset_path("assets//bg.svg"));
+        assert!(!is_safe_theme_asset_path("assets/.hidden.svg"));
+        assert!(!is_safe_theme_asset_path("assets/bg.svg?v=1"));
+        assert!(!is_safe_theme_asset_path("assets/bg.svg#frag"));
+        assert!(!is_safe_theme_asset_path("assets/bg.js"));
+        assert!(!is_safe_theme_asset_path(" assets/bg.svg"));
+        assert!(!is_safe_theme_asset_path("assets/bg.svg "));
+        assert!(!is_safe_theme_asset_path("theme/bg.svg"));
+
+        let base_colors = r##"{
+            "bgApp": "#F3F5F0",
+            "bgSurface": "#FAFBF8",
+            "bgSubtle": "#EFF3EC",
+            "bgMuted": "#E5EBE1",
+            "border": "#D1DACB",
+            "textPrimary": "#1F2925",
+            "textSecondary": "#4D5C55",
+            "textMuted": "#697971",
+            "accent": "#2B6B58"
+        }"##;
+
+        // Valid palette with artwork
+        let artwork_palette = format!(
+            r##"{{
+                "mode": "light",
+                "colors": {base_colors},
+                "artwork": {{
+                    "backgroundImage": "assets/christmas-bg.svg",
+                    "backgroundFit": "cover",
+                    "backgroundOpacity": 0.9,
+                    "surfaceGlassOpacity": 0.82,
+                    "surfaceBlurPx": 8,
+                    "decorations": [
+                        {{ "slot": "top-right", "image": "assets/pine-bell.svg", "widthPx": 260, "opacity": 0.95, "offsetX": 0, "offsetY": -8 }}
+                    ]
+                }}
+            }}"##
+        );
+        let paths = validate_theme_palette_json(&artwork_palette, "light", "theme/light.json")
+            .expect("valid artwork palette");
+        assert_eq!(
+            paths,
+            vec![
+                "assets/christmas-bg.svg".to_string(),
+                "assets/pine-bell.svg".to_string()
+            ]
+        );
+
+        // Reject traversal / external URL in artwork.backgroundImage
+        let bad_traversal = artwork_palette.replace("assets/christmas-bg.svg", "assets/../evil.svg");
+        assert!(validate_theme_palette_json(&bad_traversal, "light", "theme/light.json").is_err());
+        let bad_url = artwork_palette.replace("assets/christmas-bg.svg", "https://evil.example/bg.svg");
+        assert!(validate_theme_palette_json(&bad_url, "light", "theme/light.json").is_err());
+
+        // Reject invalid slot
+        let bad_slot = artwork_palette.replace("top-right", "center-stage");
+        assert!(validate_theme_palette_json(&bad_slot, "light", "theme/light.json").is_err());
+
+        // Reject out-of-range surfaceGlassOpacity (< 0.5)
+        let bad_glass = artwork_palette.replace("0.82", "0.35");
+        assert!(validate_theme_palette_json(&bad_glass, "light", "theme/light.json").is_err());
+
+        // Reject decorations.len() > 6
+        let seven_decs = format!(
+            r##"{{
+                "mode": "light",
+                "colors": {base_colors},
+                "artwork": {{
+                    "decorations": [
+                        {{ "slot": "top-left", "image": "assets/d1.svg" }},
+                        {{ "slot": "top-center", "image": "assets/d2.svg" }},
+                        {{ "slot": "top-right", "image": "assets/d3.svg" }},
+                        {{ "slot": "bottom-left", "image": "assets/d4.svg" }},
+                        {{ "slot": "bottom-center", "image": "assets/d5.svg" }},
+                        {{ "slot": "bottom-right", "image": "assets/d6.svg" }},
+                        {{ "slot": "brand-badge", "image": "assets/d7.svg" }}
+                    ]
+                }}
+            }}"##
+        );
+        assert!(validate_theme_palette_json(&seven_decs, "light", "theme/light.json").is_err());
+
+        // Reject unknown artwork key
+        let unknown_key = format!(
+            r##"{{ "mode": "light", "colors": {base_colors}, "artwork": {{ "customCss": "body{{}}" }} }}"##
+        );
+        assert!(validate_theme_palette_json(&unknown_key, "light", "theme/light.json").is_err());
+
+        // Build real .uop archives and test install_local_preview
+        let tmp = std::env::temp_dir().join(format!("uo-theme-artwork-test-{}", Uuid::new_v4()));
+        let storage = Arc::new(Storage::new(&tmp.join("data")).unwrap());
+        let files = Arc::new(FileRegistry::new());
+        let mgr = PluginManager::new(storage, files);
+
+        let manifest_json = r#"{
+            "schemaVersion": 1,
+            "kind": "theme",
+            "id": "com.test.theme.xmas",
+            "name": "Christmas Theme",
+            "version": "1.0.0",
+            "platforms": ["windows"],
+            "contributes": { "themes": [{ "id": "xmas", "label": "Xmas", "modes": { "light": "theme/light.json" } }] },
+            "permissions": []
+        }"#;
+
+        let build_uop = |name: &str, entries: &[(&str, &[u8])]| -> PathBuf {
+            let p = tmp.join(name);
+            let f = fs::File::create(&p).unwrap();
+            let mut z = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for (k, v) in entries {
+                z.start_file(*k, opts).unwrap();
+                z.write_all(v).unwrap();
+            }
+            z.finish().unwrap();
+            p
+        };
+
+        let safe_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#2B6B58"/></svg>"##;
+        let evil_svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#;
+
+        // 1. Valid theme .uop with artwork & assets
+        let ok_uop = build_uop(
+            "ok.uop",
+            &[
+                ("manifest.json", manifest_json.as_bytes()),
+                ("theme/light.json", artwork_palette.as_bytes()),
+                ("assets/christmas-bg.svg", safe_svg),
+                ("assets/pine-bell.svg", safe_svg),
+            ],
+        );
+        assert!(mgr.install_local_preview(&ok_uop).is_ok());
+
+        // 2. Missing referenced artwork file in .uop
+        let missing_uop = build_uop(
+            "missing.uop",
+            &[
+                ("manifest.json", manifest_json.as_bytes()),
+                ("theme/light.json", artwork_palette.as_bytes()),
+                ("assets/christmas-bg.svg", safe_svg),
+            ],
+        );
+        assert!(mgr.install_local_preview(&missing_uop).is_err());
+
+        // 3. Unsafe <script> SVG inside assets/
+        let evil_uop = build_uop(
+            "evil.uop",
+            &[
+                ("manifest.json", manifest_json.as_bytes()),
+                ("theme/light.json", artwork_palette.as_bytes()),
+                ("assets/christmas-bg.svg", safe_svg),
+                ("assets/pine-bell.svg", evil_svg),
+            ],
+        );
+        assert!(mgr.install_local_preview(&evil_uop).is_err());
+
+        // 4. Backward compatibility: solid theme without artwork
+        let solid_palette = format!(r##"{{ "mode": "light", "colors": {base_colors} }}"##);
+        let solid_uop = build_uop(
+            "solid.uop",
+            &[
+                ("manifest.json", manifest_json.as_bytes()),
+                ("theme/light.json", solid_palette.as_bytes()),
+            ],
+        );
+        assert!(mgr.install_local_preview(&solid_uop).is_ok());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -8,9 +8,15 @@ import type {
 } from "./types";
 
 const DOC_NO_LINE_RE =
-  /^[\u4e00-\u9fffA-Za-z0-9]{1,18}\s*[〔\[\(（【]\s*\d{4}\s*[〕\]\)）】]\s*第?\s*\d+\s*号(?:\s+签发人[：:].+)?$/;
+  /^([\u4e00-\u9fffA-Za-z0-9]{1,18}\s*[〔\[\(（【]\s*\d{4}\s*[〕\]\)）】]\s*第?\s*\d+\s*号)(?:\s+签发人[：:]\s*(.+))?$/;
 const DATE_LINE_RE =
-  /^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|[二〇零一二三四五六七八九十]{4}\s*年\s*[一二三四五六七八九十]{1,2}\s*月\s*[一二三四五六七八九十]{1,3}\s*日)$/;
+  /^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|[二〇○零一二三四五六七八九十]{4}\s*年\s*[一二三四五六七八九十]{1,2}\s*月\s*[一二三四五六七八九十廿]{1,3}\s*日)$/;
+const PRINT_INFO_LINE_RE =
+  /^.{2,36}\s+(?:\d{4}年\d{1,2}月\d{1,2}日|[二〇○零一二三四五六七八九]{4}年[一二三四五六七八九十]{1,2}月[一二三四五六七八九十廿]{1,3}日)\s*印发$/;
+const CC_LINE_RE = /^抄送[：:]\s*(.+)$/;
+const FOOTNOTE_LINE_RE =
+  /^[（(](?:联系人|此件|主动公开|依申请公开|不予公开)[^）)]*[）)]$/;
+const DECORATIVE_RED_DIVIDER_RE = /^[★☆─━—\-]+$/;
 const RECIPIENT_LINE_RE = /^[^。！？；]{1,48}[：:]$/;
 const HEADER_SUFFIX_RE = /(?:文件|会议纪要)$/;
 const LETTER_HEADER_RE = /^[^\s，。；：、]{2,26}函$/;
@@ -658,18 +664,41 @@ function extractStructuredParagraphs(
     }
   }
 
-  // 2. Optional Document Number (发文字号)
+  // 2. Optional Document Number (发文字号) & Upward Issuer (签发人)
+  const skipDecorativeRedDivider = () => {
+    const idx = nextNonEmpty(cursor);
+    if (idx === -1) return;
+    const p = paragraphs[idx];
+    const t = p.text.trim();
+    if (
+      DECORATIVE_RED_DIVIDER_RE.test(t) &&
+      (p.hasRedColor || p.hasRedBottomBorder || p.fromTable)
+    ) {
+      meta.redHeaderEnabled = true;
+      cursor = idx + 1;
+    }
+  };
+
+  skipDecorativeRedDivider();
+
   const maybeDocNoIdx = nextNonEmpty(cursor);
   if (maybeDocNoIdx !== -1) {
     const candidate = paragraphs[maybeDocNoIdx].text.trim();
-    if (DOC_NO_LINE_RE.test(candidate)) {
-      meta.docNo = candidate;
+    const docNoMatch = DOC_NO_LINE_RE.exec(candidate);
+    if (docNoMatch) {
+      meta.docNo = docNoMatch[1].trim();
+      const parsedIssuer = docNoMatch[2]?.trim();
+      if (parsedIssuer) {
+        meta.issuer = parsedIssuer;
+      }
       if (meta.header || paragraphs[maybeDocNoIdx].hasRedBottomBorder) {
         meta.redHeaderEnabled = true;
       }
       cursor = maybeDocNoIdx + 1;
     }
   }
+
+  skipDecorativeRedDivider();
 
   // 3. Title (公文标题) — supports multi-line centered titles cleanly!
   let title = fallbackTitle;
@@ -754,7 +783,40 @@ function extractStructuredParagraphs(
     bodyParas.pop();
   }
 
-  // 5. Optional Footer (成文日期 & 发文机关署名)
+  // 5. Optional Colophon (版记: 印发信息 / 抄送), Footnote (附注), and Footer (成文日期 & 发文机关署名)
+  let peeledTrailingMeta = true;
+  while (peeledTrailingMeta && bodyParas.length >= 2) {
+    peeledTrailingMeta = false;
+    while (bodyParas.length > 0 && !bodyParas[bodyParas.length - 1].text.trim()) {
+      bodyParas.pop();
+    }
+    if (bodyParas.length < 2) break;
+
+    const lastTrim = bodyParas[bodyParas.length - 1].text.trim();
+    if (!meta.printInfo && PRINT_INFO_LINE_RE.test(lastTrim)) {
+      meta.printInfo = lastTrim;
+      bodyParas.pop();
+      peeledTrailingMeta = true;
+      continue;
+    }
+    const ccMatch = CC_LINE_RE.exec(lastTrim);
+    if (!meta.cc && ccMatch) {
+      meta.cc = ccMatch[1].trim().replace(/[。．]+$/, "");
+      bodyParas.pop();
+      peeledTrailingMeta = true;
+      continue;
+    }
+    if (!meta.footnote && FOOTNOTE_LINE_RE.test(lastTrim)) {
+      meta.footnote = lastTrim.replace(/^\(/, "（").replace(/\)$/, "）");
+      bodyParas.pop();
+      peeledTrailingMeta = true;
+      continue;
+    }
+  }
+  while (bodyParas.length > 0 && !bodyParas[bodyParas.length - 1].text.trim()) {
+    bodyParas.pop();
+  }
+
   if (bodyParas.length >= 2) {
     const lastPara = bodyParas[bodyParas.length - 1];
     const lastTrim = lastPara.text.trim();

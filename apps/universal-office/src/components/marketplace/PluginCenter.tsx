@@ -1,37 +1,42 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpCircle,
-  Blocks,
   Check,
   ChevronDown,
   ChevronRight,
   Code2,
+  Compass,
   Download,
   FileCode2,
-  FolderOpen,
+  FolderInput,
   Globe,
   LayoutGrid,
   Link2,
-  List,
   Loader2,
   PackageCheck,
   PackagePlus,
+  Palette,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   X,
-  Zap,
 } from "lucide-react";
-import { DeveloperHubPanel } from "@/components/marketplace/DeveloperHubPanel";
 import {
+  DeveloperHubPanel,
+  type DevMode,
+} from "@/components/marketplace/DeveloperHubPanel";
+import {
+  MarketplaceIcon,
   PluginCard,
   PluginListRow,
+  getCategoryDotClass,
   getCategoryLabel,
 } from "@/components/marketplace/PluginCard";
 import { PluginDetailDrawer } from "@/components/marketplace/PluginDetailDrawer";
@@ -40,15 +45,20 @@ import { RegistrySourcesModal } from "@/components/marketplace/RegistrySourcesMo
 import {
   PLUGIN_CATEGORIES,
   SKILL_CATEGORIES,
+  THEME_CATEGORIES,
 } from "@/components/marketplace/marketplaceConstants";
-import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT } from "@/i18n";
-import { pluginRuntime } from "@/runtime/pluginRuntime";
+import {
+  BUNDLED_PLUGIN_CATALOG,
+  pluginRuntime,
+} from "@/runtime/pluginRuntime";
+import { isSafeColorLiteral } from "@/runtime/themeLoader";
 import {
   tauriBridge,
   type PluginInstallPreview,
   type PreparedPublishPackage,
+  type PublishPreflightCheck,
 } from "@/services/tauriBridge";
 import {
   extractErrorMessage,
@@ -56,30 +66,112 @@ import {
   usePluginStore,
   type CatalogPluginItem,
 } from "@/stores/pluginStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import {
+  DEFAULT_SYNC_SCOPE,
+  isPluginDataSyncEnabled,
+  useSyncStore,
+} from "@/stores/syncStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
   describePermission,
   getPermissionBadgeClasses,
 } from "@/utils/permissionLabels";
 
-type NavView = "all" | "plugins" | "skills" | "installed" | "import" | "dev";
-type InstalledKind = "all" | "plugin" | "skill";
+type NavView = "all" | "plugins" | "skills" | "themes" | "installed" | "import" | "dev";
+type InstalledKind = "all" | "plugin" | "skill" | "theme";
 type SortMode = "recommended" | "downloads" | "rating" | "newest";
-type ViewMode = "grid" | "list";
 
-const VIEW_MODE_LS_KEY = "uoffice:marketplace:view_mode_v1";
-
-function loadInitialViewMode(): ViewMode {
-  if (typeof window === "undefined") return "grid";
-  try {
-    const raw = window.localStorage.getItem(VIEW_MODE_LS_KEY);
-    return raw === "list" ? "list" : "grid";
-  } catch {
-    return "grid";
-  }
+interface MarketplaceDeepLinkTarget {
+  nav: "themes" | "dev" | "installed";
+  devMode?: DevMode;
+  detailPluginId?: string;
 }
 
-export function PluginCenter() {
+const VALID_DEEPLINK_NAVS = new Set<MarketplaceDeepLinkTarget["nav"]>([
+  "themes",
+  "dev",
+  "installed",
+]);
+const VALID_DEEPLINK_DEV_MODES = new Set<DevMode>(["plugin", "skill", "theme"]);
+
+function normalizeMarketplaceTarget(raw: unknown): MarketplaceDeepLinkTarget | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as {
+    nav?: unknown;
+    devMode?: unknown;
+    detailPluginId?: unknown;
+  };
+  if (
+    typeof obj.nav !== "string" ||
+    !VALID_DEEPLINK_NAVS.has(obj.nav as MarketplaceDeepLinkTarget["nav"])
+  ) {
+    return null;
+  }
+  const target: MarketplaceDeepLinkTarget = {
+    nav: obj.nav as MarketplaceDeepLinkTarget["nav"],
+  };
+  if (
+    typeof obj.devMode === "string" &&
+    VALID_DEEPLINK_DEV_MODES.has(obj.devMode as DevMode)
+  ) {
+    target.devMode = obj.devMode as DevMode;
+  }
+  if (typeof obj.detailPluginId === "string" && obj.detailPluginId.trim()) {
+    target.detailPluginId = obj.detailPluginId.trim();
+  }
+  return target;
+}
+
+function peekPendingMarketplaceTarget(): MarketplaceDeepLinkTarget | null {
+  if (typeof window === "undefined") return null;
+  const win = window as Window & {
+    __uofficePendingMarketplaceTarget?: unknown;
+  };
+  return normalizeMarketplaceTarget(win.__uofficePendingMarketplaceTarget);
+}
+
+function compareByTrending(a: CatalogPluginItem, b: CatalogPluginItem): number {
+  const aYanked = a.status === "yanked" || a.healthStatus === "yanked" ? 1 : 0;
+  const bYanked = b.status === "yanked" || b.healthStatus === "yanked" ? 1 : 0;
+  if (aYanked !== bYanked) return aYanked - bYanked;
+  const dlDiff = (b.downloads || 0) - (a.downloads || 0);
+  if (dlDiff !== 0) return dlDiff;
+  const ratingDiff = (b.ratingAvg ?? -1) - (a.ratingAvg ?? -1);
+  if (ratingDiff !== 0) return ratingDiff;
+  const officialDiff =
+    (b.trustTier === "official" ? 1 : 0) - (a.trustTier === "official" ? 1 : 0);
+  if (officialDiff !== 0) return officialDiff;
+  return (b.ratingCount || 0) - (a.ratingCount || 0);
+}
+
+function compareByQuality(a: CatalogPluginItem, b: CatalogPluginItem): number {
+  const aYanked = a.status === "yanked" || a.healthStatus === "yanked" ? 1 : 0;
+  const bYanked = b.status === "yanked" || b.healthStatus === "yanked" ? 1 : 0;
+  if (aYanked !== bYanked) return aYanked - bYanked;
+  const ratingDiff = (b.ratingAvg ?? -1) - (a.ratingAvg ?? -1);
+  if (ratingDiff !== 0) return ratingDiff;
+  const dlDiff = (b.downloads || 0) - (a.downloads || 0);
+  if (dlDiff !== 0) return dlDiff;
+  const officialDiff =
+    (b.trustTier === "official" ? 1 : 0) - (a.trustTier === "official" ? 1 : 0);
+  if (officialDiff !== 0) return officialDiff;
+  return (b.ratingCount || 0) - (a.ratingCount || 0);
+}
+
+function pickCategoryShowcase(
+  items: CatalogPluginItem[],
+  trendingIds: Set<string>,
+  totalCatalogSize: number
+): CatalogPluginItem[] {
+  if (items.length === 0 || totalCatalogSize <= 6) return [];
+  const sorted = [...items].sort(compareByQuality);
+  const fresh = sorted.filter((item) => !trendingIds.has(item.id));
+  if (fresh.length === 0) return [];
+  return fresh.slice(0, 4);
+}
+
+export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   const { t, locale } = useT();
   const layoutMode = useLayoutMode();
   const isMobile = layoutMode === "mobile";
@@ -97,8 +189,14 @@ export function PluginCenter() {
   const togglePluginEnabled = usePluginStore((s) => s.togglePluginEnabled);
   const installCatalogPlugin = usePluginStore((s) => s.installCatalogPlugin);
   const registerImportedPlugin = usePluginStore((s) => s.registerImportedPlugin);
+  const recordDevTestedPackage = usePluginStore((s) => s.recordDevTestedPackage);
   const recordInstallMetric = usePluginStore((s) => s.recordInstallMetric);
   const trySkillInCopilot = usePluginStore((s) => s.trySkillInCopilot);
+  const applyThemeExtension = usePluginStore((s) => s.applyThemeExtension);
+  const activeThemePluginId = useSettingsStore(
+    (s) => s.preferences.activeThemeRef?.pluginId ?? null
+  );
+  const clearCustomTheme = useSettingsStore((s) => s.clearCustomTheme);
   const reloadPlugin = usePluginStore((s) => s.reloadPlugin);
   const uninstallPlugin = usePluginStore((s) => s.uninstallPlugin);
 
@@ -108,20 +206,39 @@ export function PluginCenter() {
   const addToast = useWorkspaceStore((s) => s.addToast);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
-  const [activeNav, setActiveNav] = useState<NavView>("all");
-  const [expandedTree, setExpandedTree] = useState<{
-    plugins: boolean;
-    skills: boolean;
-  }>({ plugins: true, skills: false });
+  const [initialMarketplaceTarget] = useState<MarketplaceDeepLinkTarget | null>(
+    peekPendingMarketplaceTarget
+  );
+  const devModeNonceRef = useRef(
+    initialMarketplaceTarget?.nav === "dev" && initialMarketplaceTarget.devMode
+      ? 1
+      : 0
+  );
+
+  const [activeNav, setActiveNav] = useState<NavView>(
+    initialMarketplaceTarget?.nav ?? "all"
+  );
   const [installedKind, setInstalledKind] = useState<InstalledKind>("all");
   const [category, setCategory] = useState<string>("all");
-  const [aiOnly, setAiOnly] = useState(false);
   const [officialOnly, setOfficialOnly] = useState(false);
   const [query, setQuery] = useState("");
-  const [sortMode, setSortMode] = useState<SortMode>("recommended");
+  const [sortMode, setSortMode] = useState<SortMode>("downloads");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>(loadInitialViewMode);
-  const [drawerPluginId, setDrawerPluginId] = useState<string | null>(null);
+  const [drawerPluginId, setDrawerPluginId] = useState<string | null>(
+    initialMarketplaceTarget?.detailPluginId ?? null
+  );
+  const [devModeRequest, setDevModeRequest] = useState<{
+    mode: DevMode;
+    nonce: number;
+  } | null>(() =>
+    initialMarketplaceTarget?.nav === "dev" && initialMarketplaceTarget.devMode
+      ? { mode: initialMarketplaceTarget.devMode, nonce: 1 }
+      : null
+  );
+  const [recentThemeFeedback, setRecentThemeFeedback] = useState<{
+    pluginId: string;
+    name: string;
+  } | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishInitialPrepared, setPublishInitialPrepared] =
@@ -135,36 +252,212 @@ export function PluginCenter() {
   const [showTechCodes, setShowTechCodes] = useState(false);
   const [urlInstallInput, setUrlInstallInput] = useState("");
   const [dragOverlayKind, setDragOverlayKind] = useState<"uop" | "md" | null>(null);
+  const [devTestTab, setDevTestTab] = useState<"dir" | "uop">("dir");
+  const [importContext, setImportContext] = useState<"import" | "dev-test">("import");
+  const [pendingDevTestMeta, setPendingDevTestMeta] = useState<{
+    filePath: string;
+    fileName: string;
+    ready: boolean;
+    checks: PublishPreflightCheck[];
+  } | null>(null);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const mobileSearchRef = useRef<HTMLInputElement | null>(null);
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const mainScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeNavRef = useRef<NavView>(activeNav);
+
+  useEffect(() => {
+    activeNavRef.current = activeNav;
+  }, [activeNav]);
 
   useEffect(() => {
     void initMarketplace();
     void refreshAdminStatus();
   }, [initMarketplace, refreshAdminStatus]);
 
+  // Clear transient overlays/menus when switching away from the Marketplace tab
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(VIEW_MODE_LS_KEY, viewMode);
-    } catch {
-      // Ignore storage error
+    if (!isActive) {
+      setSortMenuOpen(false);
+      setDragOverlayKind(null);
+      setRecentThemeFeedback(null);
     }
-  }, [viewMode]);
+  }, [isActive]);
+
+  // Scroll canvas to top when switching nav or opening/changing detail plugin
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+  }, [activeNav, drawerPluginId]);
+
+  const applyMarketplaceTarget = useCallback((target: MarketplaceDeepLinkTarget) => {
+    setActiveNav(target.nav);
+    setCategory("all");
+    setQuery("");
+    setSortMenuOpen(false);
+    if (target.nav === "themes") {
+      setOfficialOnly(false);
+      setDevModeRequest(null);
+    } else if (target.nav === "dev") {
+      if (target.devMode) {
+        devModeNonceRef.current += 1;
+        setDevModeRequest({
+          mode: target.devMode,
+          nonce: devModeNonceRef.current,
+        });
+      }
+    } else {
+      setDevModeRequest(null);
+    }
+    setDrawerPluginId(target.detailPluginId ?? null);
+  }, []);
+
+  // Consume initial pending marketplace deep-link & listen for live cross-page deep-links
+  useEffect(() => {
+    const win = window as Window & {
+      __uofficePendingMarketplaceTarget?: unknown;
+    };
+    const pending = normalizeMarketplaceTarget(
+      win.__uofficePendingMarketplaceTarget
+    );
+    if (pending) {
+      delete win.__uofficePendingMarketplaceTarget;
+      const sameAsInitial =
+        initialMarketplaceTarget &&
+        pending.nav === initialMarketplaceTarget.nav &&
+        pending.devMode === initialMarketplaceTarget.devMode &&
+        pending.detailPluginId === initialMarketplaceTarget.detailPluginId;
+      if (!sameAsInitial) {
+        applyMarketplaceTarget(pending);
+      }
+    }
+
+    const onOpenTarget = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      const normalized = normalizeMarketplaceTarget(detail);
+      if (normalized) {
+        delete win.__uofficePendingMarketplaceTarget;
+        applyMarketplaceTarget(normalized);
+      }
+    };
+
+    window.addEventListener("uoffice:open-marketplace-target", onOpenTarget);
+    return () => {
+      window.removeEventListener(
+        "uoffice:open-marketplace-target",
+        onOpenTarget
+      );
+    };
+  }, [applyMarketplaceTarget, initialMarketplaceTarget]);
+
+  const closeInstallPreview = useCallback(() => {
+    setImportPreview((prev) => {
+      if (prev?.stagingId) {
+        void tauriBridge.pluginCancelStaging(prev.stagingId);
+      }
+      return null;
+    });
+    setSelectedPerms([]);
+    setImportContext("import");
+    setPendingDevTestMeta(null);
+  }, []);
+
+  // Mobile hardware back button: dismiss top marketplace overlay/detail before exiting marketplace
+  useEffect(() => {
+    if (!isActive) return;
+    const onMobileMarketplaceBack = (event: Event) => {
+      if (sourcesOpen) {
+        event.preventDefault();
+        setSourcesOpen(false);
+        return;
+      }
+      if (publishOpen) {
+        event.preventDefault();
+        setPublishOpen(false);
+        setPublishInitialPrepared(null);
+        return;
+      }
+      if (importPreview) {
+        event.preventDefault();
+        closeInstallPreview();
+        return;
+      }
+      if (sortMenuOpen) {
+        event.preventDefault();
+        setSortMenuOpen(false);
+        return;
+      }
+      if (drawerPluginId !== null) {
+        event.preventDefault();
+        setDrawerPluginId(null);
+      }
+    };
+    window.addEventListener("uoffice:mobile-marketplace-back", onMobileMarketplaceBack);
+    return () => {
+      window.removeEventListener(
+        "uoffice:mobile-marketplace-back",
+        onMobileMarketplaceBack
+      );
+    };
+  }, [
+    isActive,
+    sourcesOpen,
+    publishOpen,
+    importPreview,
+    sortMenuOpen,
+    drawerPluginId,
+    closeInstallPreview,
+  ]);
+
+  useEffect(() => {
+    if (!recentThemeFeedback) return;
+    const timer = window.setTimeout(() => {
+      setRecentThemeFeedback(null);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [recentThemeFeedback]);
+
+  const handleConsumeRequestedDevMode = useCallback(() => {
+    setDevModeRequest(null);
+  }, []);
+
+  const handleOpenAppearanceSettings = useCallback(() => {
+    if (typeof window !== "undefined") {
+      (
+        window as Window & { __uofficePendingSettingsSection?: string }
+      ).__uofficePendingSettingsSection = "appearance";
+    }
+    setMobileSettingsSection("appearance");
+    openSystemView("settings");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("uoffice:open-settings-section", {
+          detail: "appearance",
+        })
+      );
+    }
+  }, [openSystemView, setMobileSettingsSection]);
+
+  const handleOpenThemeStudio = useCallback(() => {
+    applyMarketplaceTarget({ nav: "dev", devMode: "theme" });
+  }, [applyMarketplaceTarget]);
 
   // Close sort dropdown on click-outside or Escape
   useEffect(() => {
-    if (!sortMenuOpen) return;
+    if (!sortMenuOpen || !isActive) return;
     const onPointerDown = (e: MouseEvent) => {
       if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
         setSortMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSortMenuOpen(false);
-      }
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSortMenuOpen(false);
     };
     document.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -172,11 +465,52 @@ export function PluginCenter() {
       document.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [sortMenuOpen]);
+  }, [sortMenuOpen, isActive]);
 
-  // `/` shortcut focuses search input
+  // Close install preview modal on Escape
   useEffect(() => {
+    if (!importPreview || !isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeInstallPreview();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [importPreview, isActive, closeInstallPreview]);
+
+  // Ctrl+F (without Shift/Alt) and `/` focus the visible marketplace search input when active
+  useEffect(() => {
+    if (!isActive) return;
+    const getVisibleSearchInput = (): HTMLInputElement | null => {
+      if (sidebarSearchRef.current && sidebarSearchRef.current.offsetParent !== null) {
+        return sidebarSearchRef.current;
+      }
+      if (mobileSearchRef.current && mobileSearchRef.current.offsetParent !== null) {
+        return mobileSearchRef.current;
+      }
+      return null;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (importPreview || sourcesOpen || publishOpen) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
+
+      // Ctrl+F / Cmd+F (strictly !e.shiftKey && !e.altKey)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        const targetInput = getVisibleSearchInput();
+        if (!targetInput) return;
+        e.preventDefault();
+        targetInput.focus();
+        targetInput.select();
+        return;
+      }
+
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -188,28 +522,19 @@ export function PluginCenter() {
       ) {
         return;
       }
-      if (drawerPluginId || importPreview || sourcesOpen || publishOpen) return;
-      if (activeNav === "import" || activeNav === "dev") return;
+      if (drawerPluginId || activeNav === "import" || activeNav === "dev") return;
+      const targetInput = getVisibleSearchInput();
+      if (!targetInput) return;
       e.preventDefault();
-      searchInputRef.current?.focus();
+      targetInput.focus();
+      targetInput.select();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeNav, drawerPluginId, importPreview, sourcesOpen, publishOpen]);
+  }, [isActive, activeNav, drawerPluginId, importPreview, sourcesOpen, publishOpen]);
 
-  // Close plugin detail drawer on Escape key when no top modal is open
-  useEffect(() => {
-    if (!drawerPluginId || importPreview || sourcesOpen || publishOpen || sortMenuOpen) {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setDrawerPluginId(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerPluginId, importPreview, sourcesOpen, publishOpen, sortMenuOpen]);
+  const extractBaseName = (filePath: string) =>
+    filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
 
   const showInstallPreview = (preview: PluginInstallPreview) => {
     const perms = preview.permissions ?? preview.manifest.permissions ?? [];
@@ -217,17 +542,11 @@ export function PluginCenter() {
     setImportPreview(preview);
   };
 
-  const closeInstallPreview = () => {
-    if (importPreview?.stagingId) {
-      void tauriBridge.pluginCancelStaging(importPreview.stagingId);
-    }
-    setImportPreview(null);
-    setSelectedPerms([]);
-  };
-
   const openPreviewFromLocalFile = async (filePath: string) => {
     try {
       setImporting(true);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
       const preview = await tauriBridge.pluginInstallLocal(filePath);
       showInstallPreview(preview);
     } catch (err) {
@@ -242,9 +561,55 @@ export function PluginCenter() {
     }
   };
 
+  const openDevTestFromLocalUop = async (explicitFilePath?: string) => {
+    try {
+      setImporting(true);
+      setImportContext("dev-test");
+      setPendingDevTestMeta(null);
+      const targetPath =
+        explicitFilePath ?? (await tauriBridge.pluginPickUopFile());
+      if (!targetPath) {
+        setImportContext("import");
+        return;
+      }
+      const preview = await tauriBridge.pluginInstallLocal(targetPath);
+      let fileName = extractBaseName(targetPath);
+      let ready = true;
+      let checks: PublishPreflightCheck[] = [];
+      try {
+        const pkg = await tauriBridge.pluginPublishPrepare(targetPath, false);
+        fileName = pkg.fileName || fileName;
+        ready = Boolean(pkg.ready);
+        checks = pkg.checks ?? [];
+      } catch {
+        // Fallback gracefully if preflight inspection is unavailable
+      }
+      setPendingDevTestMeta({
+        filePath: targetPath,
+        fileName,
+        ready,
+        checks,
+      });
+      showInstallPreview(preview);
+    } catch (err) {
+      setImportContext("import");
+      setPendingDevTestMeta(null);
+      addToast(
+        t("marketplace.toastParseFailed", {
+          reason: extractErrorMessage(err),
+        }),
+        "error"
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const openPreviewFromSkillMdFile = async (filePath: string) => {
     try {
       setImporting(true);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
       const preview = await tauriBridge.pluginInstallSkillMd(filePath);
       showInstallPreview(preview);
     } catch (err) {
@@ -261,6 +626,7 @@ export function PluginCenter() {
 
   // Listen for native Tauri drag-drop of both .uop packages and .md skill specs
   useEffect(() => {
+    if (!isActive) return;
     const sub = pluginRuntime.onEvent("host:native-file-drag", (raw) => {
       const payload = raw as {
         kind?: "enter" | "over" | "drop" | "leave";
@@ -280,14 +646,19 @@ export function PluginCenter() {
       } else if (payload.kind === "drop") {
         setDragOverlayKind(null);
         if (uopPaths.length > 0) {
-          void openPreviewFromLocalFile(uopPaths[0]);
+          if (activeNavRef.current === "dev") {
+            setDevTestTab("uop");
+            void openDevTestFromLocalUop(uopPaths[0]);
+          } else {
+            void openPreviewFromLocalFile(uopPaths[0]);
+          }
         } else if (mdPaths.length > 0) {
           void openPreviewFromSkillMdFile(mdPaths[0]);
         }
       }
     });
     return () => sub.dispose();
-  }, []);
+  }, [isActive]);
 
   const pluginCount = useMemo(
     () => plugins.filter((p) => p.kind === "plugin").length,
@@ -299,17 +670,29 @@ export function PluginCenter() {
     [plugins]
   );
 
-  const { pluginCategoryCounts, skillCategoryCounts } = useMemo(() => {
+  const themeCount = useMemo(
+    () => plugins.filter((p) => p.kind === "theme").length,
+    [plugins]
+  );
+
+  const { pluginCategoryCounts, skillCategoryCounts, themeCategoryCounts } = useMemo(() => {
     const pCounts: Record<string, number> = {};
     const sCounts: Record<string, number> = {};
+    const tCounts: Record<string, number> = {};
     for (const p of plugins) {
       if (p.kind === "skill") {
         sCounts[p.category] = (sCounts[p.category] ?? 0) + 1;
+      } else if (p.kind === "theme") {
+        tCounts[p.category] = (tCounts[p.category] ?? 0) + 1;
       } else if (p.kind === "plugin") {
         pCounts[p.category] = (pCounts[p.category] ?? 0) + 1;
       }
     }
-    return { pluginCategoryCounts: pCounts, skillCategoryCounts: sCounts };
+    return {
+      pluginCategoryCounts: pCounts,
+      skillCategoryCounts: sCounts,
+      themeCategoryCounts: tCounts,
+    };
   }, [plugins]);
 
   const installedCount = useMemo(
@@ -343,61 +726,50 @@ export function PluginCenter() {
   );
 
   const activeCategoryList =
-    activeNav === "skills" ? SKILL_CATEGORIES : PLUGIN_CATEGORIES;
+    activeNav === "skills"
+      ? SKILL_CATEGORIES
+      : activeNav === "themes"
+      ? THEME_CATEGORIES
+      : PLUGIN_CATEGORIES;
 
-  const isBrowseView =
-    activeNav === "all" ||
-    activeNav === "plugins" ||
-    activeNav === "skills" ||
-    activeNav === "installed";
+  const activeCategoryCounts =
+    activeNav === "skills"
+      ? skillCategoryCounts
+      : activeNav === "themes"
+      ? themeCategoryCounts
+      : pluginCategoryCounts;
+
+  const activeKindTotalCount =
+    activeNav === "skills"
+      ? skillCount
+      : activeNav === "themes"
+      ? themeCount
+      : pluginCount;
 
   const handleSelectNav = (nav: NavView) => {
+    setDrawerPluginId(null);
     setActiveNav(nav);
     setCategory("all");
-    if (nav === "skills") {
-      setAiOnly(false);
+    setSortMenuOpen(false);
+    if (nav !== "dev") {
+      setDevModeRequest(null);
     }
-    if (nav === "plugins") {
-      setExpandedTree((prev) => ({ ...prev, plugins: true }));
-    } else if (nav === "skills") {
-      setExpandedTree((prev) => ({ ...prev, skills: true }));
+    // Reset officialOnly on Discover and Themes so community extensions/themes are never silently hidden
+    if (nav === "all" || nav === "themes") {
+      setOfficialOnly(false);
     }
   };
 
-  const handleSelectTreeRoot = (target: "plugins" | "skills") => {
-    if (activeNav === target && category === "all") {
-      setExpandedTree((prev) => ({ ...prev, [target]: !prev[target] }));
-      return;
-    }
-    setActiveNav(target);
-    setCategory("all");
-    if (target === "skills") {
-      setAiOnly(false);
-    }
-    setExpandedTree((prev) => ({ ...prev, [target]: true }));
-  };
-
-  const handleSelectCategory = (
-    cat: string,
-    targetNav?: "plugins" | "skills"
-  ) => {
-    setCategory(cat);
-    if (targetNav) {
-      setActiveNav(targetNav);
-      if (targetNav === "skills") {
-        setAiOnly(false);
+  const handleSearchChange = (value: string) => {
+    setQuery(value);
+    if (value.trim()) {
+      if (drawerPluginId !== null) {
+        setDrawerPluginId(null);
       }
-      setExpandedTree((prev) => ({ ...prev, [targetNav]: true }));
-      return;
-    }
-    if (
-      activeNav === "all" ||
-      activeNav === "installed" ||
-      activeNav === "import" ||
-      activeNav === "dev"
-    ) {
-      setActiveNav("plugins");
-      setExpandedTree((prev) => ({ ...prev, plugins: true }));
+      if (activeNav === "import" || activeNav === "dev") {
+        setActiveNav("all");
+        setCategory("all");
+      }
     }
   };
 
@@ -407,6 +779,7 @@ export function PluginCenter() {
       .filter((p) => {
         if (activeNav === "plugins") return p.kind === "plugin";
         if (activeNav === "skills") return p.kind === "skill";
+        if (activeNav === "themes") return p.kind === "theme";
         if (activeNav === "installed") return p.installed;
         return true;
       })
@@ -416,12 +789,7 @@ export function PluginCenter() {
           : p.category === category
       )
       .filter((p) =>
-        activeNav === "skills" || activeNav === "installed" || !aiOnly
-          ? true
-          : p.hasAiSkill || p.hasAiTools
-      )
-      .filter((p) =>
-        activeNav === "installed" || activeNav === "skills" || !officialOnly
+        (activeNav !== "plugins" && activeNav !== "skills") || !officialOnly
           ? true
           : p.trustTier === "official"
       )
@@ -443,7 +811,9 @@ export function PluginCenter() {
       if (aYanked !== bYanked) return aYanked - bYanked;
 
       if (sortMode === "downloads") {
-        return (b.downloads || 0) - (a.downloads || 0);
+        const diff = (b.downloads || 0) - (a.downloads || 0);
+        if (diff !== 0) return diff;
+        return compareByTrending(a, b);
       }
       if (sortMode === "rating") {
         const ra = a.ratingAvg ?? -1;
@@ -454,10 +824,11 @@ export function PluginCenter() {
       if (sortMode === "newest") {
         const ta = a.releasedAt ? Date.parse(a.releasedAt) || 0 : 0;
         const tb = b.releasedAt ? Date.parse(b.releasedAt) || 0 : 0;
-        return tb - ta;
+        if (tb !== ta) return tb - ta;
+        return compareByTrending(a, b);
       }
 
-      // Recommended: official boost + rating + log downloads + updatable
+      // Recommended
       const score = (p: CatalogPluginItem) =>
         (p.trustTier === "official" ? 28 : 0) +
         (p.hasUpdate ? 12 : 0) +
@@ -465,7 +836,7 @@ export function PluginCenter() {
         Math.log10((p.downloads || 0) + 1) * 8;
       return score(b) - score(a);
     });
-  }, [plugins, activeNav, category, aiOnly, officialOnly, query, sortMode]);
+  }, [plugins, activeNav, category, officialOnly, query, sortMode]);
 
   const sectionPlugins = useMemo(
     () => filteredPlugins.filter((p) => p.kind === "plugin"),
@@ -477,17 +848,105 @@ export function PluginCenter() {
     [filteredPlugins]
   );
 
-  const visibleInstalledCount =
-    installedKind === "plugin"
-      ? sectionPlugins.length
-      : installedKind === "skill"
-      ? sectionSkills.length
-      : filteredPlugins.length;
+  const sectionThemes = useMemo(
+    () => filteredPlugins.filter((p) => p.kind === "theme"),
+    [filteredPlugins]
+  );
+
+  // Discover dynamic showcases (all-category popular + per-kind showcases with zero duplication)
+  const discoverShowcases = useMemo(() => {
+    const activeCatalog = plugins.filter(
+      (p) => p.status !== "yanked" && p.healthStatus !== "yanked"
+    );
+    const trendingLimit =
+      activeCatalog.length <= 6
+        ? activeCatalog.length
+        : activeCatalog.length >= 12
+        ? 6
+        : 4;
+    const trending = [...activeCatalog]
+      .sort(compareByTrending)
+      .slice(0, trendingLimit);
+    const trendingIds = new Set(trending.map((p) => p.id));
+
+    const allApps = activeCatalog.filter((p) => p.kind === "plugin");
+    const allSkills = activeCatalog.filter((p) => p.kind === "skill");
+    const allThemes = activeCatalog.filter((p) => p.kind === "theme");
+
+    return {
+      trending,
+      featuredApps: pickCategoryShowcase(allApps, trendingIds, activeCatalog.length),
+      featuredSkills: pickCategoryShowcase(allSkills, trendingIds, activeCatalog.length),
+      featuredThemes: pickCategoryShowcase(allThemes, trendingIds, activeCatalog.length),
+      appsTotal: allApps.length,
+      skillsTotal: allSkills.length,
+      themesTotal: allThemes.length,
+    };
+  }, [plugins]);
 
   const drawerPlugin: CatalogPluginItem | null = useMemo(
     () => plugins.find((p) => p.id === drawerPluginId) ?? null,
     [plugins, drawerPluginId]
   );
+
+  const relatedPlugins: CatalogPluginItem[] = useMemo(() => {
+    if (!drawerPlugin) return [];
+    return plugins
+      .filter(
+        (p) =>
+          p.id !== drawerPlugin.id &&
+          p.kind === drawerPlugin.kind &&
+          p.status !== "yanked" &&
+          p.healthStatus !== "yanked"
+      )
+      .sort((a, b) => {
+        const sameCatDiff =
+          (b.category === drawerPlugin.category ? 1 : 0) -
+          (a.category === drawerPlugin.category ? 1 : 0);
+        if (sameCatDiff !== 0) return sameCatDiff;
+        return compareByTrending(a, b);
+      })
+      .slice(0, 4);
+  }, [plugins, drawerPlugin]);
+
+  const detailSourceLabel = useMemo(() => {
+    switch (activeNav) {
+      case "plugins":
+        return t("marketplace.navPlugins");
+      case "skills":
+        return t("marketplace.navAiSkills");
+      case "themes":
+        return t("marketplace.navThemes");
+      case "installed":
+        return t("marketplace.navInstalled");
+      case "dev":
+        return t("marketplace.navDev");
+      default:
+        return t("marketplace.navDiscover");
+    }
+  }, [activeNav, t]);
+
+  const activeThemePlugin: CatalogPluginItem | null = useMemo(
+    () =>
+      activeThemePluginId
+        ? plugins.find((p) => p.id === activeThemePluginId) ?? null
+        : null,
+    [plugins, activeThemePluginId]
+  );
+
+  const activeThemeSwatches = useMemo(() => {
+    if (!activeThemePlugin) return [];
+    const raw =
+      activeThemePlugin.manifest?.contributes?.themes?.[0]?.previewSwatches ??
+      activeThemePlugin.previewSwatches;
+    return Array.isArray(raw) ? raw.filter((hex) => isSafeColorLiteral(hex)) : [];
+  }, [activeThemePlugin]);
+
+  const activeThemeDisplayName = activeThemePlugin
+    ? locale === "en-US" && activeThemePlugin.nameEn
+      ? activeThemePlugin.nameEn
+      : activeThemePlugin.name
+    : "";
 
   const handlePrimaryAction = async (
     e: React.MouseEvent,
@@ -495,10 +954,11 @@ export function PluginCenter() {
   ) => {
     e.stopPropagation();
     try {
-      // Remote update or remote fresh install -> download & verify SHA-256 -> preview modal
       if ((plugin.hasUpdate || !plugin.installed) && plugin.downloadUrl) {
         setDownloadingPluginId(plugin.id);
         try {
+          setImportContext("import");
+          setPendingDevTestMeta(null);
           const preview = await prepareRemoteInstall(plugin);
           showInstallPreview(preview);
         } finally {
@@ -507,27 +967,40 @@ export function PluginCenter() {
         return;
       }
 
+      const displayName = locale === "en-US" && plugin.nameEn ? plugin.nameEn : plugin.name;
       if (!plugin.installed) {
         await installCatalogPlugin(plugin.id);
-        addToast(t("marketplace.toastInstalled", { name: plugin.name }), "success");
+        addToast(t("marketplace.toastInstalled", { name: displayName }), "success");
         return;
       }
 
       if (!plugin.enabled) {
         await togglePluginEnabled(plugin.id);
-        addToast(t("marketplace.toastEnabled", { name: plugin.name }), "success");
+        addToast(t("marketplace.toastEnabled", { name: displayName }), "success");
         return;
       }
 
-      // Installed & enabled -> open in workspace (plugin) or try in Copilot (skill)
       if (plugin.kind === "skill") {
         trySkillInCopilot(plugin);
+      } else if (plugin.kind === "theme") {
+        if (activeThemePluginId === plugin.id) {
+          clearCustomTheme();
+          setRecentThemeFeedback(null);
+          addToast(t("settings.appearance.customThemeDefault"), "info");
+        } else {
+          await applyThemeExtension(plugin.id);
+          setRecentThemeFeedback({ pluginId: plugin.id, name: displayName });
+          addToast(
+            t("settings.appearance.customThemeActiveHint", { name: displayName }),
+            "success"
+          );
+        }
       } else {
         openPluginView(
           plugin.id,
           plugin.manifest?.contributes?.views?.[0]?.id,
           undefined,
-          { title: plugin.name, icon: plugin.icon }
+          { title: displayName, icon: plugin.icon }
         );
       }
     } catch (err) {
@@ -545,12 +1018,13 @@ export function PluginCenter() {
     plugin: CatalogPluginItem
   ) => {
     e.stopPropagation();
+    const displayName = locale === "en-US" && plugin.nameEn ? plugin.nameEn : plugin.name;
     try {
       const nextEnabled = await togglePluginEnabled(plugin.id);
       addToast(
         nextEnabled
-          ? t("marketplace.toastEnabled", { name: plugin.name })
-          : t("marketplace.toastDisabled", { name: plugin.name }),
+          ? t("marketplace.toastEnabled", { name: displayName })
+          : t("marketplace.toastDisabled", { name: displayName }),
         nextEnabled ? "success" : "info"
       );
     } catch (err) {
@@ -566,6 +1040,8 @@ export function PluginCenter() {
   const handlePickLocalUop = async () => {
     try {
       setImporting(true);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
       const filePath = await tauriBridge.pluginPickUopFile();
       if (!filePath) return;
       const preview = await tauriBridge.pluginInstallLocal(filePath);
@@ -585,28 +1061,11 @@ export function PluginCenter() {
   const handlePickLocalSkillMd = async () => {
     try {
       setImporting(true);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
       const filePath = await tauriBridge.pluginPickSkillMdFile();
       if (!filePath) return;
       const preview = await tauriBridge.pluginInstallSkillMd(filePath);
-      showInstallPreview(preview);
-    } catch (err) {
-      addToast(
-        t("marketplace.toastParseFailed", {
-          reason: extractErrorMessage(err),
-        }),
-        "error"
-      );
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const handlePickLocalDir = async () => {
-    try {
-      setImporting(true);
-      const dirPath = await tauriBridge.systemPickDirectory();
-      if (!dirPath) return;
-      const preview = await tauriBridge.pluginInstallDirPreview(dirPath);
       showInstallPreview(preview);
     } catch (err) {
       addToast(
@@ -626,6 +1085,8 @@ export function PluginCenter() {
     if (!target) return;
     try {
       setImporting(true);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
       const preview = await tauriBridge.pluginDownloadAndPreview(
         target,
         null,
@@ -647,20 +1108,75 @@ export function PluginCenter() {
   const handleConfirmImport = async () => {
     if (!importPreview) return;
     const { manifest, stagingId, alreadyInstalledVersion } = importPreview;
+    const wasDevMounted = Boolean(pluginRuntime.getPlugin(manifest.id)?.devDir);
+    const currentContext = importContext;
+    const currentMeta = pendingDevTestMeta;
     try {
       setImporting(true);
       await tauriBridge.pluginConfirmInstall(stagingId, selectedPerms);
       await registerImportedPlugin(manifest);
-      void recordInstallMetric(
-        manifest.id,
-        manifest.version,
-        Boolean(alreadyInstalledVersion)
-      );
-      addToast(t("marketplace.toastImported", { name: manifest.name }), "success");
+      if (currentContext === "dev-test" && currentMeta) {
+        recordDevTestedPackage({
+          pluginId: manifest.id,
+          name: manifest.name,
+          version: manifest.version,
+          filePath: currentMeta.filePath,
+          fileName: currentMeta.fileName,
+          sizeBytes: importPreview.sizeBytes ?? importPreview.fileSizeBytes ?? 0,
+          sha256: importPreview.sha256,
+          ready: currentMeta.ready,
+          checks: currentMeta.checks,
+          testedAt: Date.now(),
+        });
+        addToast(
+          wasDevMounted
+            ? t("marketplace.devConflictUopToast", { name: manifest.name })
+            : t("marketplace.devUopInstalledToast", { name: manifest.name }),
+          "success"
+        );
+        setActiveNav("dev");
+        setDevTestTab("uop");
+      } else {
+        void recordInstallMetric(
+          manifest.id,
+          manifest.version,
+          Boolean(alreadyInstalledVersion)
+        );
+        addToast(
+          wasDevMounted
+            ? t("marketplace.devConflictUopToast", { name: manifest.name })
+            : t("marketplace.toastImported", { name: manifest.name }),
+          "success"
+        );
+        const manifestKind = manifest.kind ?? "plugin";
+        const syncConfig = useSyncStore.getState().config;
+        const isDefaultBuiltin =
+          Boolean(BUNDLED_PLUGIN_CATALOG[manifest.id]) ||
+          Boolean(pluginRuntime.getPlugin(manifest.id)?.builtin);
+        if (
+          !alreadyInstalledVersion &&
+          manifestKind === "plugin" &&
+          !isDefaultBuiltin &&
+          syncConfig?.enabled &&
+          syncConfig.provider !== "none"
+        ) {
+          const scope = syncConfig.scope ?? DEFAULT_SYNC_SCOPE;
+          if (!isPluginDataSyncEnabled(scope, manifest.id)) {
+            addToast(
+              locale === "en-US"
+                ? `Cloud sync is enabled. To sync "${manifest.name}" data across devices, enable it in Settings → Sync.`
+                : `已开启多端同步：如需同步「${manifest.name}」的应用数据，可在「设置 → 数据同步」中按需勾选。`,
+              "info"
+            );
+          }
+        }
+        setActiveNav("installed");
+      }
       setImportPreview(null);
       setSelectedPerms([]);
       setUrlInstallInput("");
-      setActiveNav("installed");
+      setImportContext("import");
+      setPendingDevTestMeta(null);
     } catch (err) {
       addToast(
         t("marketplace.toastInstallFailed", {
@@ -674,10 +1190,11 @@ export function PluginCenter() {
   };
 
   const handleReloadPlugin = async (plugin: CatalogPluginItem) => {
+    const displayName = locale === "en-US" && plugin.nameEn ? plugin.nameEn : plugin.name;
     try {
       setReloadingId(plugin.id);
       await reloadPlugin(plugin.id);
-      addToast(t("marketplace.toastReloaded", { name: plugin.name }), "success");
+      addToast(t("marketplace.toastReloaded", { name: displayName }), "success");
     } catch (err) {
       addToast(
         t("marketplace.toastReloadFailed", {
@@ -691,68 +1208,224 @@ export function PluginCenter() {
   };
 
   const handleUninstall = async (plugin: CatalogPluginItem, purgeData = false) => {
+    const displayName = locale === "en-US" && plugin.nameEn ? plugin.nameEn : plugin.name;
     const confirmed = await requestConfirm({
-      title: t("marketplace.uninstallConfirmTitle", { name: plugin.name }),
+      title: t("marketplace.uninstallConfirmTitle", { name: displayName }),
       description: purgeData
-        ? t("marketplace.uninstallConfirmPurge", { name: plugin.name })
+        ? t("marketplace.uninstallConfirmPurge", { name: displayName })
         : t("marketplace.uninstallConfirmKeep"),
       destructive: true,
     });
     if (!confirmed) return;
     await uninstallPlugin(plugin.id, purgeData);
     setDrawerPluginId(null);
-    addToast(t("marketplace.toastUninstalled", { name: plugin.name }), "info");
+    addToast(t("marketplace.toastUninstalled", { name: displayName }), "info");
   };
 
+  const handleResetTheme = useCallback(() => {
+    clearCustomTheme();
+    setRecentThemeFeedback(null);
+    addToast(t("settings.appearance.customThemeDefault"), "info");
+  }, [clearCustomTheme, addToast, t]);
+
   const sortOptions: { id: SortMode; label: string }[] = [
-    { id: "recommended", label: t("marketplace.sortRecommended") },
     { id: "downloads", label: t("marketplace.sortDownloads") },
     { id: "rating", label: t("marketplace.sortRating") },
     { id: "newest", label: t("marketplace.sortNewest") },
+    { id: "recommended", label: t("marketplace.sortRecommended") },
   ];
   const currentSortLabel =
     sortOptions.find((o) => o.id === sortMode)?.label ?? sortOptions[0].label;
 
   const isImportSkillPreview = importPreview?.manifest.kind === "skill";
+  const hasConflictingDevMount = Boolean(
+    importPreview && pluginRuntime.getPlugin(importPreview.manifest.id)?.devDir
+  );
   const hasQuery = query.trim().length > 0;
   const showInstalledPluginsSection = !hasQuery || sectionPlugins.length > 0;
   const showInstalledSkillsSection = !hasQuery || sectionSkills.length > 0;
+  const showInstalledThemesSection = !hasQuery || sectionThemes.length > 0;
 
-  const renderCatalogItems = (
-    items: CatalogPluginItem[],
-    showInstalledControls = false
-  ) =>
-    viewMode === "grid" ? (
-      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(256px,1fr))]">
-        {items.map((p) => (
-          <PluginCard
-            key={p.id}
-            plugin={p}
-            isDownloading={downloadingPluginId === p.id}
-            onSelect={setDrawerPluginId}
-            onPrimaryAction={(e, item) => void handlePrimaryAction(e, item)}
-          />
-        ))}
+  const renderFramelessGrid = (items: CatalogPluginItem[]) => (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1.5">
+      {items.map((p) => (
+        <PluginCard
+          key={p.id}
+          plugin={p}
+          isDownloading={downloadingPluginId === p.id}
+          onSelect={setDrawerPluginId}
+          onPrimaryAction={(e, item) => void handlePrimaryAction(e, item)}
+        />
+      ))}
+    </div>
+  );
+
+  const renderInstalledList = (items: CatalogPluginItem[]) => (
+    <div className="flex flex-col">
+      {items.map((p) => (
+        <PluginListRow
+          key={p.id}
+          plugin={p}
+          isDownloading={downloadingPluginId === p.id}
+          showInstalledControls
+          onSelect={setDrawerPluginId}
+          onPrimaryAction={(e, item) => void handlePrimaryAction(e, item)}
+          onToggleEnabled={(e, item) => void handleToggleEnabled(e, item)}
+          onCustomizeAppearance={handleOpenAppearanceSettings}
+          onUninstall={(e, item) => {
+            e.stopPropagation();
+            void handleUninstall(item, false);
+          }}
+        />
+      ))}
+    </div>
+  );
+
+  const renderActiveThemeBanner = () =>
+    activeThemePlugin ? (
+      <div className="px-4 py-2.5 rounded-2xl border border-office-blue/25 dark:border-dark-primary/30 bg-office-blue/[0.05] dark:bg-dark-primary/10 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className="inline-flex items-center -space-x-1 shrink-0"
+            aria-hidden="true"
+          >
+            {(activeThemeSwatches.length > 0
+              ? activeThemeSwatches.slice(0, 3)
+              : ["#F3F4F6", "#FFFFFF", "#2563EB"]
+            ).map((hex, idx) => (
+              <span
+                key={`active-theme-sw-${idx}`}
+                className="w-3.5 h-3.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface min-w-0">
+            <Check className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
+            <span className="truncate">
+              {t("marketplace.activeThemeBanner", {
+                name: activeThemeDisplayName,
+              })}
+            </span>
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleOpenAppearanceSettings}
+            className="h-7 px-3 rounded-full border border-office-blue/35 dark:border-dark-primary/40 bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary text-[12px] font-medium inline-flex items-center gap-1.5 hover:bg-office-blue/[0.08] dark:hover:bg-dark-primary/15 transition-colors whitespace-nowrap shrink-0"
+          >
+            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+            <span>{t("marketplace.customizeAppearanceBtn")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleResetTheme}
+            className="h-7 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
+          >
+            {t("settings.appearance.customThemeResetBtn")}
+          </button>
+        </div>
       </div>
-    ) : (
-      <div className="flex flex-col gap-2">
-        {items.map((p) => (
-          <PluginListRow
-            key={p.id}
-            plugin={p}
-            isDownloading={downloadingPluginId === p.id}
-            showInstalledControls={showInstalledControls}
-            onSelect={setDrawerPluginId}
-            onPrimaryAction={(e, item) => void handlePrimaryAction(e, item)}
-            onToggleEnabled={(e, item) => void handleToggleEnabled(e, item)}
-            onUninstall={(e, item) => {
-              e.stopPropagation();
-              void handleUninstall(item, false);
-            }}
-          />
-        ))}
+    ) : null;
+
+  const renderRegistryIssueBanner = () =>
+    hasRegistryIssues ? (
+      <div className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-3 text-[12px] text-amber-800 dark:text-amber-200">
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {registryFromCache
+              ? t("marketplace.cacheNotice")
+              : t("marketplace.fetchErrorNotice", {
+                  reason: firstRegistryError ?? t("common.unknownError"),
+                })}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setSourcesOpen(true)}
+          className="underline font-medium whitespace-nowrap shrink-0"
+        >
+          {t("marketplace.manageSourcesLink")}
+        </button>
       </div>
-    );
+    ) : null;
+
+  const renderEmptyState = (message: string, canReset = false) => (
+    <div className="py-16 flex flex-col items-center justify-center text-center gap-2.5">
+      <div className="w-11 h-11 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-center text-light-on-surface-variant/70 dark:text-dark-on-surface-variant/70">
+        <Search className="w-5 h-5 stroke-[1.6]" />
+      </div>
+      <p className="text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        {message}
+      </p>
+      {canReset && (
+        <button
+          type="button"
+          onClick={() => {
+            setQuery("");
+            setCategory("all");
+            setOfficialOnly(false);
+          }}
+          className="mt-1 h-8 px-3.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-office-blue hover:text-white transition-colors"
+        >
+          {t("marketplace.resetFiltersBtn")}
+        </button>
+      )}
+    </div>
+  );
+
+  const primarySidebarItems = [
+    {
+      id: "all" as const,
+      label: t("marketplace.navDiscover"),
+      icon: Compass,
+      count: null as number | null,
+    },
+    {
+      id: "plugins" as const,
+      label: t("marketplace.navPlugins"),
+      icon: LayoutGrid,
+      count: pluginCount,
+    },
+    {
+      id: "skills" as const,
+      label: t("marketplace.navAiSkills"),
+      icon: Sparkles,
+      count: skillCount,
+    },
+    {
+      id: "themes" as const,
+      label: t("marketplace.navThemes"),
+      icon: Palette,
+      count: themeCount,
+    },
+  ];
+
+  const manageSidebarItems = [
+    {
+      id: "installed" as const,
+      label: t("marketplace.navInstalled"),
+      icon: PackageCheck,
+      count: installedCount,
+      hasDot: updatableCount > 0,
+    },
+    {
+      id: "import" as const,
+      label: t("marketplace.navImport"),
+      icon: FolderInput,
+      count: null as number | null,
+      hasDot: false,
+    },
+    {
+      id: "dev" as const,
+      label: t("marketplace.navDev"),
+      icon: Code2,
+      count: null as number | null,
+      hasDot: false,
+    },
+  ];
 
   return (
     <div
@@ -766,7 +1439,12 @@ export function PluginCenter() {
         const uop = files.find((f) => f.name.toLowerCase().endsWith(".uop"));
         if (uop) {
           e.preventDefault();
-          void openPreviewFromLocalFile(uop.name);
+          if (activeNav === "dev") {
+            setDevTestTab("uop");
+            void openDevTestFromLocalUop(uop.name);
+          } else {
+            void openPreviewFromLocalFile(uop.name);
+          }
           return;
         }
         const md = files.find((f) => f.name.toLowerCase().endsWith(".md"));
@@ -777,13 +1455,13 @@ export function PluginCenter() {
       }}
       className={`flex-1 min-w-0 flex overflow-hidden relative ${
         isMobile
-          ? "flex-col bg-white dark:bg-[#0D0E10]"
-          : "flex-col lg:flex-row bg-light-background dark:bg-dark-background"
+          ? "flex-col bg-light-surface dark:bg-dark-surface"
+          : "flex-col lg:flex-row bg-light-surface dark:bg-dark-surface"
       }`}
     >
       {/* Native Drag-Drop Overlay */}
       {dragOverlayKind && (
-        <div className="pointer-events-none absolute inset-3 z-40 rounded-xl border-2 border-dashed border-office-blue bg-light-secondary-container/90 dark:bg-dark-secondary-container/90 flex flex-col items-center justify-center gap-2">
+        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-office-blue bg-light-secondary-container/90 dark:bg-dark-secondary-container/90 flex flex-col items-center justify-center gap-2">
           {dragOverlayKind === "md" ? (
             <FileCode2 className="w-8 h-8 text-office-blue dark:text-dark-primary" />
           ) : (
@@ -794,270 +1472,149 @@ export function PluginCenter() {
               ? locale === "en-US"
                 ? "Drop SKILL.md to preview and add skill"
                 : "松开鼠标即可校验并导入 SKILL.md 技能"
+              : activeNav === "dev"
+              ? t("marketplace.devDragOverlayUop")
               : t("marketplace.dropUopHint")}
           </span>
         </div>
       )}
 
-      {/* Mobile Back Bar (Android / small mobile shell) */}
+      {/* Mobile Header Bar (Android / narrow mobile shell) */}
       {isMobile && (
-        <header className="shrink-0 bg-white dark:bg-[#0D0E10] border-b border-black/[0.08] dark:border-white/[0.08] pt-[env(safe-area-inset-top,0px)] select-none">
+        <header className="shrink-0 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
           <div className="h-12 px-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
             <button
               type="button"
               onClick={() => {
+                if (drawerPluginId) {
+                  setDrawerPluginId(null);
+                  return;
+                }
                 setMobileSettingsSection(null);
                 openSystemView("settings");
               }}
-              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 text-[14px] font-medium text-[#1A56DB] dark:text-[#60A5FA] active:bg-[#F3F5F8] dark:active:bg-[#1D2026] transition-colors whitespace-nowrap"
+              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 text-[14px] font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
-              <span>{t("mobile.backToMy")}</span>
+              <span>
+                {drawerPluginId
+                  ? t("marketplace.detailBack")
+                  : t("mobile.backToMy")}
+              </span>
             </button>
-            <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#111315] dark:text-[#F5F6F8] truncate">
-              {locale === "en-US" ? "Plugins & Skills" : "插件与技能市场"}
+            <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+              {t("marketplace.title")}
             </h1>
             <button
               type="button"
               onClick={() => setSourcesOpen(true)}
-              className="justify-self-end w-8 h-8 rounded-full flex items-center justify-center text-[#525866] dark:text-[#A1A7B3]"
+              className="justify-self-end w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant"
               aria-label={t("marketplace.sourcesBtn")}
             >
-              <Globe className="w-4 h-4" />
+              <Globe className="w-4 h-4 stroke-[1.65]" />
             </button>
           </div>
         </header>
       )}
 
-      {/* Desktop Left Navigation Sidebar (hidden below lg:) */}
+      {/* Desktop Left Quiet Minimal Sidebar (208px, strictly monochrome linear Lucide icons) */}
       {!isMobile && (
-        <aside className="hidden lg:flex flex-col w-[222px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low select-none">
-          <h1 className="text-[15px] font-semibold px-4 pt-4 pb-2.5 text-light-on-surface dark:text-dark-on-surface tracking-[-0.01em] truncate">
-            {locale === "en-US" ? "Plugins & Skills" : "插件与技能市场"}
-          </h1>
-
-          <div className="flex-1 overflow-y-auto px-2.5 pb-3 flex flex-col gap-3.5">
-            {/* Group: Explore */}
-            <div className="flex flex-col gap-0.5">
-              <div className="px-2.5 pb-1 text-[12px] font-medium tracking-[0.02em] text-light-outline dark:text-dark-outline">
-                {t("marketplace.navExplore")}
-              </div>
-
-              {/* Level-1: All */}
-              <button
-                type="button"
-                onClick={() => handleSelectNav("all")}
-                className={`w-full h-[34px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-label-lg transition-colors ${
-                  activeNav === "all"
-                    ? "bg-office-blue/[0.10] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-semibold"
-                    : "text-light-on-surface/85 dark:text-dark-on-surface/85 font-medium hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                }`}
-              >
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <LayoutGrid className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{t("marketplace.navAll")}</span>
-                </span>
-                <span
-                  className={`text-[12px] tabular-nums whitespace-nowrap shrink-0 ${
-                    activeNav === "all"
-                      ? "text-office-blue dark:text-dark-primary"
-                      : "text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80"
-                  }`}
-                >
-                  {plugins.length}
-                </span>
-              </button>
-
-              {/* Level-1: Plugins (Collapsible Level-2 tree) */}
-              <div>
+        <aside className="hidden lg:flex flex-col w-[208px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/55 select-none">
+          {/* Compact Search Box */}
+          <div className="px-3 pt-3.5 pb-2.5">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 stroke-[1.7] text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={sidebarSearchRef}
+                type="text"
+                value={query}
+                onChange={(e) => handleSearchChange(e.target.value)}
+                placeholder={t("marketplace.searchSidebarPlaceholder")}
+                className="w-full h-8 pl-8 pr-11 rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant/85 dark:border-dark-outline-variant/85 text-[12.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/60 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors"
+              />
+              {query ? (
                 <button
                   type="button"
-                  aria-expanded={expandedTree.plugins}
-                  onClick={() => handleSelectTreeRoot("plugins")}
-                  className={`w-full h-[34px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-label-lg transition-colors ${
-                    activeNav === "plugins" && category === "all"
-                      ? "bg-office-blue/[0.10] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-semibold"
-                      : activeNav === "plugins" && category !== "all"
-                      ? "text-light-on-surface dark:text-dark-on-surface font-semibold hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                      : "text-light-on-surface/85 dark:text-dark-on-surface/85 font-medium hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                  }`}
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-light-on-surface-variant hover:text-light-on-surface"
                 >
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <Blocks className="w-4 h-4 shrink-0" />
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <span className="truncate">{t("marketplace.navPlugins")}</span>
-                      <ChevronRight
-                        className={`w-3.5 h-3.5 shrink-0 opacity-60 transition-transform ${
-                          expandedTree.plugins ? "rotate-90" : ""
-                        }`}
-                      />
-                    </span>
-                  </span>
-                  <span
-                    className={`text-[12px] tabular-nums whitespace-nowrap shrink-0 ${
-                      activeNav === "plugins" && category === "all"
-                        ? "text-office-blue dark:text-dark-primary"
-                        : "text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80"
-                    }`}
-                  >
-                    {pluginCount}
-                  </span>
+                  <X className="w-3.5 h-3.5" />
                 </button>
-                {expandedTree.plugins && (
-                  <div className="ml-[18px] pl-3 mt-1 mb-1.5 border-l border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-0.5">
-                    {PLUGIN_CATEGORIES.map((cat) => {
-                      const active = activeNav === "plugins" && category === cat;
-                      return (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => handleSelectCategory(cat, "plugins")}
-                          className={`relative w-full h-[30px] px-2.5 rounded-md flex items-center justify-between gap-2 text-label-sm transition-colors ${
-                            active
-                              ? "bg-office-blue/[0.09] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-medium"
-                              : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-normal hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                          }`}
-                        >
-                          {active && (
-                            <span className="absolute -left-[13px] top-1.5 bottom-1.5 w-[2px] rounded-full bg-office-blue dark:bg-dark-primary pointer-events-none" />
-                          )}
-                          <span className="truncate">
-                            {getCategoryLabel(cat, locale)}
-                          </span>
-                          <span className="text-[12px] tabular-nums opacity-75 whitespace-nowrap shrink-0">
-                            {pluginCategoryCounts[cat] ?? 0}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Level-1: AI Skills (Collapsible Level-2 tree) */}
-              <div>
-                <button
-                  type="button"
-                  aria-expanded={expandedTree.skills}
-                  onClick={() => handleSelectTreeRoot("skills")}
-                  className={`w-full h-[34px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-label-lg transition-colors ${
-                    activeNav === "skills" && category === "all"
-                      ? "bg-office-blue/[0.10] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-semibold"
-                      : activeNav === "skills" && category !== "all"
-                      ? "text-light-on-surface dark:text-dark-on-surface font-semibold hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                      : "text-light-on-surface/85 dark:text-dark-on-surface/85 font-medium hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <Sparkles className="w-4 h-4 shrink-0" />
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <span className="truncate">{t("marketplace.navAiSkills")}</span>
-                      <ChevronRight
-                        className={`w-3.5 h-3.5 shrink-0 opacity-60 transition-transform ${
-                          expandedTree.skills ? "rotate-90" : ""
-                        }`}
-                      />
-                    </span>
-                  </span>
-                  <span
-                    className={`text-[12px] tabular-nums whitespace-nowrap shrink-0 ${
-                      activeNav === "skills" && category === "all"
-                        ? "text-office-blue dark:text-dark-primary"
-                        : "text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80"
-                    }`}
-                  >
-                    {skillCount}
-                  </span>
-                </button>
-                {expandedTree.skills && (
-                  <div className="ml-[18px] pl-3 mt-1 mb-1.5 border-l border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-0.5">
-                    {SKILL_CATEGORIES.map((cat) => {
-                      const active = activeNav === "skills" && category === cat;
-                      return (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => handleSelectCategory(cat, "skills")}
-                          className={`relative w-full h-[30px] px-2.5 rounded-md flex items-center justify-between gap-2 text-label-sm transition-colors ${
-                            active
-                              ? "bg-office-blue/[0.09] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-medium"
-                              : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-normal hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                          }`}
-                        >
-                          {active && (
-                            <span className="absolute -left-[13px] top-1.5 bottom-1.5 w-[2px] rounded-full bg-office-blue dark:bg-dark-primary pointer-events-none" />
-                          )}
-                          <span className="truncate">
-                            {getCategoryLabel(cat, locale)}
-                          </span>
-                          <span className="text-[12px] tabular-nums opacity-75 whitespace-nowrap shrink-0">
-                            {skillCategoryCounts[cat] ?? 0}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              ) : (
+                <kbd className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[10px] font-mono text-light-on-surface-variant/55 dark:text-dark-on-surface-variant/55 px-1 py-0.5 rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                  Ctrl+F
+                </kbd>
+              )}
             </div>
+          </div>
 
-            <div className="mx-2 h-px bg-light-outline-variant/80 dark:bg-dark-outline-variant/80 shrink-0" />
-
-            {/* Group: Manage */}
+          {/* Flat Navigation Lists */}
+          <nav className="flex-1 overflow-y-auto px-2.5 pb-3 flex flex-col gap-3">
+            {/* Primary Browse (4 flat items) */}
             <div className="flex flex-col gap-0.5">
-              <div className="px-2.5 pb-1 text-[12px] font-medium tracking-[0.02em] text-light-outline dark:text-dark-outline">
-                {t("marketplace.navManage")}
-              </div>
-              {(
-                [
-                  {
-                    id: "installed",
-                    label: t("marketplace.navInstalled"),
-                    icon: PackageCheck,
-                    count: installedCount,
-                    dot: updatableCount > 0,
-                  },
-                  {
-                    id: "import",
-                    label: t("marketplace.navImport"),
-                    icon: PackagePlus,
-                  },
-                  {
-                    id: "dev",
-                    label: t("marketplace.navDev"),
-                    icon: Code2,
-                  },
-                ] as const
-              ).map((item) => {
+              {primarySidebarItems.map((item) => {
                 const Icon = item.icon;
-                const active = activeNav === item.id;
+                const active = activeNav === item.id && drawerPluginId === null;
+                const isAncestor = activeNav === item.id && drawerPluginId !== null;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectNav(item.id)}
-                    className={`w-full h-[34px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-label-lg transition-colors ${
+                    className={`w-full h-[33px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-[13px] transition-colors ${
                       active
-                        ? "bg-office-blue/[0.10] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-semibold"
-                        : "text-light-on-surface/85 dark:text-dark-on-surface/85 font-medium hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                        ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-semibold"
+                        : isAncestor
+                        ? "text-light-on-surface dark:text-dark-on-surface font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70 hover:text-light-on-surface dark:hover:text-dark-on-surface"
                     }`}
                   >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 stroke-[1.65] shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.count !== null && (
+                      <span className="text-[11.5px] tabular-nums opacity-65 whitespace-nowrap shrink-0">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mx-2 h-px bg-light-outline-variant/75 dark:bg-dark-outline-variant/75 shrink-0" />
+
+            {/* Manage & Build (3 flat items) */}
+            <div className="flex flex-col gap-0.5">
+              {manageSidebarItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeNav === item.id && drawerPluginId === null;
+                const isAncestor = activeNav === item.id && drawerPluginId !== null;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectNav(item.id)}
+                    className={`w-full h-[33px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-[13px] transition-colors ${
+                      active
+                        ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-semibold"
+                        : isAncestor
+                        ? "text-light-on-surface dark:text-dark-on-surface font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70 hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 stroke-[1.65] shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 shrink-0">
-                      {"dot" in item && item.dot && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-office-blue shrink-0" />
+                      {item.hasDot && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-office-blue dark:bg-dark-primary shrink-0" />
                       )}
-                      {"count" in item && (
-                        <span
-                          className={`text-[12px] tabular-nums whitespace-nowrap shrink-0 ${
-                            active
-                              ? "text-office-blue dark:text-dark-primary"
-                              : "text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80"
-                          }`}
-                        >
+                      {item.count !== null && (
+                        <span className="text-[11.5px] tabular-nums opacity-65 whitespace-nowrap shrink-0">
                           {item.count}
                         </span>
                       )}
@@ -1066,390 +1623,223 @@ export function PluginCenter() {
                 );
               })}
             </div>
-          </div>
+          </nav>
 
-          {/* Bottom Pinned Area */}
-          <div className="p-2.5 border-t border-light-outline-variant/80 dark:border-dark-outline-variant/80 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => setSourcesOpen(true)}
-              className="h-8 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface hover:border-office-blue/60 flex items-center justify-between gap-2 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant transition-colors"
-            >
-              <span className="inline-flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    enabledSourcesCount === 0 || hasRegistryIssues
-                      ? "bg-amber-500"
-                      : "bg-emerald-500"
-                  }`}
-                />
-                <span className="truncate">
-                  {hasRegistryIssues
-                    ? t("marketplace.sourceOffline")
-                    : locale === "en-US"
-                    ? "Official · Online"
-                    : "官方市场源 · 在线"}
+          {/* Bottom Minimal Utilities: Sources, Refresh & Publish */}
+          <div className="p-2.5 border-t border-light-outline-variant/75 dark:border-dark-outline-variant/75 flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSourcesOpen(true)}
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container/80 dark:hover:bg-dark-surface-container/80 flex items-center justify-between gap-1.5 transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      enabledSourcesCount === 0 || hasRegistryIssues
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                    }`}
+                  />
+                  <span className="truncate">{t("marketplace.sourcesBtn")}</span>
                 </span>
-              </span>
-              <Globe className="w-3.5 h-3.5 shrink-0 opacity-70" />
-            </button>
+                <Globe className="w-3.5 h-3.5 stroke-[1.65] shrink-0 opacity-70" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setPublishInitialPrepared(null);
-                setPublishOpen(true);
-              }}
-              className="w-full h-8 px-3 rounded-lg bg-office-blue text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t("marketplace.publishCta")}</span>
-            </button>
-          </div>
-        </aside>
-      )}
-
-      {/* Right Main Area */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* Compact Horizontal Nav Bar (below lg: or mobile) */}
-        <div
-          className={`lg:hidden shrink-0 border-b flex items-center justify-between gap-2 px-3 py-2 ${
-            isMobile
-              ? "bg-white dark:bg-[#0D0E10] border-black/[0.08] dark:border-white/[0.08]"
-              : "bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant"
-          }`}
-        >
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
-            {(
-              [
-                { id: "all", label: t("marketplace.navAll") },
-                { id: "plugins", label: t("marketplace.navPlugins") },
-                { id: "skills", label: t("marketplace.navAiSkills") },
-                {
-                  id: "installed",
-                  label: `${t("marketplace.navInstalled")} (${installedCount})`,
-                },
-                { id: "import", label: t("marketplace.navImport") },
-                { id: "dev", label: t("marketplace.navDev") },
-              ] as const
-            ).map((tab) => {
-              const active = activeNav === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => handleSelectNav(tab.id)}
-                  className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-colors ${
-                    active
-                      ? "bg-office-blue text-white font-medium"
-                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {!isMobile && (
-            <button
-              type="button"
-              onClick={() => {
-                setPublishInitialPrepared(null);
-                setPublishOpen(true);
-              }}
-              className="h-7 px-2.5 rounded-full bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" />
-              <span>{t("marketplace.publishOneClickBtn")}</span>
-            </button>
-          )}
-        </div>
-
-        {/* Single-Row Sticky Toolbar */}
-        {isBrowseView && (
-          <div className="min-h-[52px] shrink-0 px-4 py-2 lg:px-5 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-wrap items-center justify-between gap-2.5">
-            {/* Search Input + Installed Segmented Switcher */}
-            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[200px]">
-              <div className="relative flex-1 max-w-[360px] min-w-[140px]">
-                <Search className="w-3.5 h-3.5 text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={t("marketplace.searchPlaceholderV2")}
-                  className="w-full h-8 pl-8 pr-7 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/65 focus:outline-none focus:border-office-blue"
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    onClick={() => setQuery("")}
-                    aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-light-on-surface-variant hover:text-light-on-surface"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                ) : (
-                  <kbd className="hidden sm:inline-flex items-center justify-center w-4 h-4 rounded border border-light-outline-variant dark:border-dark-outline-variant text-[10px] font-mono text-light-on-surface-variant/70 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">
-                    /
-                  </kbd>
-                )}
-              </div>
-
-              {activeNav === "installed" && (
-                <div
-                  role="tablist"
-                  aria-label={t("marketplace.headingInstalled")}
-                  className="inline-flex items-center p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0"
-                >
-                  {(
-                    [
-                      {
-                        id: "all",
-                        label: t("marketplace.installedTabAll"),
-                        count: filteredPlugins.length,
-                      },
-                      {
-                        id: "plugin",
-                        label: t("marketplace.installedTabPlugins"),
-                        count: sectionPlugins.length,
-                      },
-                      {
-                        id: "skill",
-                        label: t("marketplace.installedTabSkills"),
-                        count: sectionSkills.length,
-                      },
-                    ] as const
-                  ).map((seg) => {
-                    const active = installedKind === seg.id;
-                    return (
-                      <button
-                        key={seg.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setInstalledKind(seg.id)}
-                        className={`h-7 px-2.5 rounded-md text-[12px] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                          active
-                            ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
-                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                        }`}
-                      >
-                        <span>{seg.label}</span>
-                        <span className="text-[12px] tabular-nums opacity-75">
-                          ({seg.count})
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Right Toolbar Controls */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              {activeNav === "skills" ? (
-                <button
-                  type="button"
-                  disabled={importing}
-                  onClick={() => void handlePickLocalSkillMd()}
-                  className="h-8 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-                >
-                  {importing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <FileCode2 className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {t("marketplace.importSkillMdBtn")}
-                  </span>
-                </button>
-              ) : activeNav === "all" || activeNav === "plugins" ? (
-                <>
-                  <button
-                    type="button"
-                    aria-pressed={aiOnly}
-                    onClick={() => setAiOnly((v) => !v)}
-                    className={`hidden md:inline-flex h-8 px-2.5 rounded-lg border text-[12px] items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                      aiOnly
-                        ? "bg-office-blue/10 dark:bg-dark-primary/15 border-office-blue/50 text-office-blue dark:text-dark-primary font-medium"
-                        : "border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue/60"
-                    }`}
-                  >
-                    <Zap className="w-3 h-3 shrink-0" />
-                    <span>{locale === "en-US" ? "AI Capable" : "含 AI 能力"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={officialOnly}
-                    onClick={() => setOfficialOnly((v) => !v)}
-                    className={`hidden md:inline-flex h-8 px-2.5 rounded-lg border text-[12px] items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                      officialOnly
-                        ? "bg-office-blue/10 dark:bg-dark-primary/15 border-office-blue/50 text-office-blue dark:text-dark-primary font-medium"
-                        : "border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue/60"
-                    }`}
-                  >
-                    <span>
-                      {locale === "en-US" ? "Official" : "官方认证"}
-                    </span>
-                  </button>
-                </>
-              ) : null}
-
-              {/* Custom Sort Dropdown (no native <select>) */}
-              <div ref={sortMenuRef} className="relative shrink-0">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={sortMenuOpen}
-                  onClick={() => setSortMenuOpen((v) => !v)}
-                  className="h-8 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] text-light-on-surface dark:text-dark-on-surface hover:border-office-blue/70 inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <span>{currentSortLabel}</span>
-                  <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />
-                </button>
-                {sortMenuOpen && (
-                  <div
-                    role="menu"
-                    style={{ backgroundColor: "var(--uo-bg-surface)" }}
-                    className="absolute right-0 mt-1 w-36 py-1 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-lg z-30"
-                  >
-                    {sortOptions.map((opt) => {
-                      const active = sortMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          onClick={() => {
-                            setSortMode(opt.id);
-                            setSortMenuOpen(false);
-                          }}
-                          className={`w-full px-3 py-1.5 text-left text-[12px] flex items-center justify-between gap-2 transition-colors ${
-                            active
-                              ? "bg-office-blue/[0.08] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-medium"
-                              : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Segmented View Mode Toggle */}
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setViewMode("grid")}
-                  title={t("marketplace.viewGrid")}
-                  aria-label={t("marketplace.viewGrid")}
-                  className={`w-7 h-6.5 rounded-md flex items-center justify-center transition-colors ${
-                    viewMode === "grid"
-                      ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-xs"
-                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("list")}
-                  title={t("marketplace.viewList")}
-                  aria-label={t("marketplace.viewList")}
-                  className={`w-7 h-6.5 rounded-md flex items-center justify-center transition-colors ${
-                    viewMode === "list"
-                      ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-xs"
-                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Refresh Icon Button */}
               <button
                 type="button"
                 disabled={registryLoading}
                 onClick={() => void refreshMarketplace(true)}
                 title={t("marketplace.refreshMarketBtn")}
                 aria-label={t("marketplace.refreshMarketBtn")}
-                className="w-8 h-8 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-light-on-surface dark:hover:text-dark-on-surface inline-flex items-center justify-center shrink-0 disabled:opacity-50"
+                className="w-8 h-8 rounded-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container/80 dark:hover:bg-dark-surface-container/80 inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 stroke-[1.65] ${
+                    registryLoading ? "animate-spin" : ""
+                  }`}
+                />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPublishInitialPrepared(null);
+                setPublishOpen(true);
+              }}
+              className="w-full h-8 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue/60 hover:text-office-blue dark:hover:text-dark-primary inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 stroke-[1.8] shrink-0" />
+              <span className="truncate">{t("marketplace.publishCta")}</span>
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* Right Main Canvas Column */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-light-surface dark:bg-dark-surface">
+        {/* Compact Horizontal Nav & Search Bar (below lg: or mobile) */}
+        <div className="lg:hidden shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-col gap-2 px-3 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+              {(
+                [
+                  { id: "all", label: t("marketplace.navDiscover") },
+                  { id: "plugins", label: t("marketplace.navPlugins") },
+                  { id: "skills", label: t("marketplace.navAiSkills") },
+                  { id: "themes", label: t("marketplace.navThemes") },
+                  {
+                    id: "installed",
+                    label: `${t("marketplace.navInstalled")} (${installedCount})`,
+                  },
+                  { id: "import", label: t("marketplace.navImport") },
+                  { id: "dev", label: t("marketplace.navDev") },
+                ] as const
+              ).map((tab) => {
+                const active = activeNav === tab.id && drawerPluginId === null;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => handleSelectNav(tab.id)}
+                    className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? "bg-office-blue text-white font-medium"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={registryLoading}
+                onClick={() => void refreshMarketplace(true)}
+                aria-label={t("marketplace.refreshMarketBtn")}
+                className="w-7 h-7 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container flex items-center justify-center shrink-0 disabled:opacity-45"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${registryLoading ? "animate-spin" : ""}`}
                 />
               </button>
+              {!isMobile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishInitialPrepared(null);
+                    setPublishOpen(true);
+                  }}
+                  className="h-7 px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{t("marketplace.publishOneClickBtn")}</span>
+                </button>
+              )}
             </div>
           </div>
-        )}
 
-        {/* Compact Category Chips Strip (only below lg: where sidebar is hidden) */}
-        {(activeNav === "plugins" || activeNav === "skills") && (
-          <div className="lg:hidden shrink-0 px-4 py-2 border-b border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-light-surface dark:bg-dark-surface">
-            <button
-              type="button"
-              onClick={() => setCategory("all")}
-              className={`px-2.5 py-0.5 rounded-full text-[12px] border whitespace-nowrap shrink-0 transition-colors ${
-                category === "all"
-                  ? "bg-office-blue/10 dark:bg-dark-primary/15 border-office-blue/50 text-office-blue dark:text-dark-primary font-medium"
-                  : "border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
-              }`}
-            >
-              {t("marketplace.catAll")}
-            </button>
-            {activeCategoryList.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategory(cat)}
-                className={`px-2.5 py-0.5 rounded-full text-[12px] border whitespace-nowrap shrink-0 transition-colors ${
-                  category === cat
-                    ? "bg-office-blue/10 dark:bg-dark-primary/15 border-office-blue/50 text-office-blue dark:text-dark-primary font-medium"
-                    : "border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                }`}
-              >
-                {getCategoryLabel(cat, locale)}
-              </button>
-            ))}
-          </div>
-        )}
+          {!drawerPlugin && activeNav !== "import" && activeNav !== "dev" && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={mobileSearchRef}
+                type="text"
+                value={query}
+                onChange={(e) => handleSearchChange(e.target.value)}
+                placeholder={t("marketplace.searchPlaceholderV2")}
+                className="w-full h-8 pl-8 pr-7 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/65 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-light-on-surface-variant hover:text-light-on-surface"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Main Scrollable Viewport */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 lg:px-5 lg:py-4">
-          {activeNav === "dev" ? (
-            <DeveloperHubPanel
-              devPlugins={devPlugins}
+        <div
+          ref={mainScrollRef}
+          className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-7"
+        >
+          {drawerPlugin ? (
+            /* In-Page Full-Canvas Detail View */
+            <PluginDetailDrawer
+              isActive={isActive && !importPreview && !sourcesOpen && !publishOpen}
+              plugin={drawerPlugin}
+              isDownloading={downloadingPluginId === drawerPlugin.id}
+              downloadingPluginId={downloadingPluginId}
               reloadingId={reloadingId}
-              onSelectPlugin={setDrawerPluginId}
-              onOpenPluginWorkspace={(dp) => {
-                const view = dp.manifest?.contributes?.views?.[0];
-                openPluginView(dp.id, view?.id, undefined, {
-                  title: dp.name,
-                  icon: dp.icon,
-                });
-              }}
-              onReloadPlugin={(dp) => void handleReloadPlugin(dp)}
-              onUninstallPlugin={(dp) => void handleUninstall(dp, false)}
-              onOpenPublishModal={(initialPrepared) => {
-                setPublishInitialPrepared(initialPrepared ?? null);
-                setPublishOpen(true);
-              }}
+              sourceLabel={detailSourceLabel}
+              relatedPlugins={relatedPlugins}
+              onSelectRelated={(nextId) => setDrawerPluginId(nextId)}
+              onCustomizeAppearance={handleOpenAppearanceSettings}
+              onResetTheme={handleResetTheme}
+              onClose={() => setDrawerPluginId(null)}
+              onPrimaryAction={(e, item) => void handlePrimaryAction(e, item)}
+              onToggleEnabled={(e, item) => void handleToggleEnabled(e, item)}
+              onReloadPlugin={(item) => void handleReloadPlugin(item)}
+              onUninstall={(item, purgeData) => void handleUninstall(item, purgeData)}
             />
+          ) : activeNav === "dev" ? (
+            <div className="max-w-[940px] mx-auto w-full">
+              <DeveloperHubPanel
+                isActive={isActive && !importPreview && !sourcesOpen && !publishOpen}
+                devPlugins={devPlugins}
+                reloadingId={reloadingId}
+                onSelectPlugin={setDrawerPluginId}
+                onOpenPluginWorkspace={(dp) => {
+                  const view = dp.manifest?.contributes?.views?.[0];
+                  openPluginView(dp.id, view?.id, undefined, {
+                    title: dp.name,
+                    icon: dp.icon,
+                  });
+                }}
+                onReloadPlugin={(dp) => void handleReloadPlugin(dp)}
+                onUninstallPlugin={(dp) => void handleUninstall(dp, false)}
+                onOpenPublishModal={(initialPrepared) => {
+                  setPublishInitialPrepared(initialPrepared ?? null);
+                  setPublishOpen(true);
+                }}
+                testSubTab={devTestTab}
+                onChangeTestSubTab={setDevTestTab}
+                testingUop={importing && importContext === "dev-test"}
+                onTestLocalUop={(filePath?: string) =>
+                  void openDevTestFromLocalUop(filePath)
+                }
+                requestedMode={devModeRequest}
+                onConsumeRequestedMode={handleConsumeRequestedDevMode}
+              />
+            </div>
           ) : activeNav === "import" ? (
-            <div className="max-w-2xl mx-auto flex flex-col gap-4 pb-6">
+            <div className="max-w-[940px] mx-auto w-full flex flex-col gap-5 pb-10">
+              <header>
+                <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                  {t("marketplace.navImport")}
+                </h1>
+                <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {t("marketplace.importSubtitle")}
+                </p>
+              </header>
+
               {/* 1. Local .uop File / Drag-and-Drop */}
               <div
-                className={`p-6 rounded-xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-col items-center text-center gap-2.5 ${
+                className={`p-6 rounded-2xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/45 dark:bg-dark-surface-container-low/45 flex flex-col items-center text-center gap-2.5 ${
                   isAndroid ? "opacity-75" : ""
                 }`}
               >
-                <div className="w-11 h-11 rounded-xl bg-office-blue/[0.08] dark:bg-dark-primary/15 flex items-center justify-center text-office-blue dark:text-dark-primary">
+                <div className="w-11 h-11 rounded-2xl bg-office-blue/[0.08] dark:bg-dark-primary/15 flex items-center justify-center text-office-blue dark:text-dark-primary">
                   <PackagePlus className="w-5 h-5" />
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-center">
@@ -1462,7 +1852,7 @@ export function PluginCenter() {
                     </span>
                   )}
                 </div>
-                <p className="text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
+                <p className="text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-lg">
                   {isAndroid
                     ? t("marketplace.androidImportUnsupported")
                     : t("marketplace.importDropDesc")}
@@ -1487,9 +1877,9 @@ export function PluginCenter() {
               </div>
 
               {/* 2. Import Single SKILL.md File */}
-              <div className="p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-4 flex-wrap">
+              <div className="p-5 rounded-2xl border border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-4 flex-wrap">
                 <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <div className="w-9 h-9 rounded-lg bg-office-blue/[0.08] dark:bg-dark-primary/15 flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-office-blue/[0.08] dark:bg-dark-primary/15 flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
                     <FileCode2 className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
@@ -1499,7 +1889,7 @@ export function PluginCenter() {
                           ? "Import Single SKILL.md File"
                           : "导入单个 SKILL.md 文件"}
                       </h3>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium whitespace-nowrap shrink-0">
+                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-medium whitespace-nowrap shrink-0">
                         {locale === "en-US" ? "Zero Code" : "零代码"}
                       </span>
                     </div>
@@ -1514,19 +1904,19 @@ export function PluginCenter() {
                   type="button"
                   disabled={importing || isAndroid}
                   onClick={() => void handlePickLocalSkillMd()}
-                  className="h-8 px-3.5 rounded-full border border-office-blue/40 bg-office-blue/[0.07] dark:bg-dark-primary/15 text-[12.5px] font-medium text-office-blue dark:text-dark-primary hover:bg-office-blue hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+                  className="h-8 px-3.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-office-blue hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
                   {t("marketplace.importSkillMdBtn")}
                 </button>
               </div>
 
               {/* 3. Install .uop from Direct URL (Works on Desktop & Android) */}
-              <div className="p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-col gap-3">
+              <div className="p-5 rounded-2xl border border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface dark:bg-dark-surface flex flex-col gap-3">
                 <div className="flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
                     <Link2 className="w-4 h-4" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <h3 className="text-[14.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
                       {t("marketplace.importUrlTitle")}
                     </h3>
@@ -1549,7 +1939,7 @@ export function PluginCenter() {
                   <button
                     type="submit"
                     disabled={importing || !urlInstallInput.trim()}
-                    className="h-9 px-4 rounded-lg bg-office-blue text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:opacity-90 disabled:opacity-45 shrink-0"
+                    className="h-9 px-4 rounded-full bg-office-blue text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:opacity-90 disabled:opacity-45 shrink-0"
                   >
                     {importing ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1561,38 +1951,246 @@ export function PluginCenter() {
                 </form>
               </div>
 
-              {/* 4. Import Local Built Plugin Directory (Desktop Developers) */}
-              {!isAndroid && (
-                <div className="p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <div className="w-9 h-9 rounded-lg bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                      <FolderOpen className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="text-[14.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-                        {t("marketplace.importDirTitle")}
-                      </h3>
-                      <p className="text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
-                        {t("marketplace.importDirDesc")}
+              {/* Footer Cross-Link to Developer Hub */}
+              <div className="px-4 py-3 rounded-2xl border border-light-outline-variant/75 dark:border-dark-outline-variant/75 bg-light-surface-container-low/55 dark:bg-dark-surface-container-low/55 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant min-w-0 flex-1">
+                  <Code2 className="w-4 h-4 shrink-0" />
+                  <span>{t("marketplace.importDevCrossLinkText")}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectNav("dev")}
+                  className="h-8 px-3.5 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-office-blue hover:text-office-blue dark:hover:text-dark-primary text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <span>{t("marketplace.importDevCrossLinkBtn")}</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
+            </div>
+          ) : activeNav === "all" ? (
+            /* DISCOVER VIEW */
+            <div className="max-w-[940px] mx-auto w-full flex flex-col gap-7 pb-10">
+              {hasQuery ? (
+                /* Search Results Mode */
+                <>
+                  <header className="flex items-end justify-between gap-3 flex-wrap">
+                    <div>
+                      <h1 className="text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                        “{query.trim()}”
+                      </h1>
+                      <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {t("marketplace.itemCount", {
+                          count: filteredPlugins.length,
+                        })}
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      className="h-8 px-3 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                    >
+                      {t("marketplace.resetFiltersBtn")}
+                    </button>
+                  </header>
+
+                  {filteredPlugins.length === 0
+                    ? renderEmptyState(t("marketplace.emptyState"), true)
+                    : renderFramelessGrid(filteredPlugins)}
+                </>
+              ) : (
+                /* Curated All-Category Dynamic Showcases */
+                <>
+                  <header>
+                    <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                      {t("marketplace.navDiscover")}
+                    </h1>
+                    <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {t("marketplace.discoverSubtitle")}
+                    </p>
+                  </header>
+
+                  {renderRegistryIssueBanner()}
+
+                  {plugins.length === 0 ? (
+                    renderEmptyState(t("marketplace.emptyState"))
+                  ) : (
+                    <>
+                      {/* 1. Popular Downloads · All-Category Mixed Showcase */}
+                      {discoverShowcases.trending.length > 0 && (
+                        <section className="flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface">
+                              {t("marketplace.sectionTrending")}
+                            </h2>
+                          </div>
+                          {renderFramelessGrid(discoverShowcases.trending)}
+                        </section>
+                      )}
+
+                      {/* 2. Top Rated / Featured Apps */}
+                      {discoverShowcases.featuredApps.length > 0 && (
+                        <section className="pt-5 border-t border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                                {t("marketplace.sectionFeaturedApps")}
+                              </h2>
+                              <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
+                                {discoverShowcases.appsTotal}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectNav("plugins")}
+                              className="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <span>{t("marketplace.viewAllShort")}</span>
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          </div>
+                          {renderFramelessGrid(discoverShowcases.featuredApps)}
+                        </section>
+                      )}
+
+                      {/* 3. Popular AI Skills */}
+                      {discoverShowcases.featuredSkills.length > 0 && (
+                        <section className="pt-5 border-t border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                                {t("marketplace.sectionFeaturedSkills")}
+                              </h2>
+                              <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
+                                {discoverShowcases.skillsTotal}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectNav("skills")}
+                              className="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <span>{t("marketplace.viewAllShort")}</span>
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          </div>
+                          {renderFramelessGrid(discoverShowcases.featuredSkills)}
+                        </section>
+                      )}
+
+                      {/* 4. Featured Themes */}
+                      {discoverShowcases.featuredThemes.length > 0 && (
+                        <section className="pt-5 border-t border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                                {t("marketplace.sectionFeaturedThemes")}
+                              </h2>
+                              <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
+                                {discoverShowcases.themesTotal}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectNav("themes")}
+                              className="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <span>{t("marketplace.viewAllShort")}</span>
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          </div>
+                          {renderFramelessGrid(discoverShowcases.featuredThemes)}
+                        </section>
+                      )}
+                    </>
+                  )}
+
+                  {/* Quiet AI Plugin Builder CTA Strip */}
+                  <div className="mt-1 px-4 py-3.5 rounded-2xl bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/55 border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <Sparkles className="w-4 h-4 text-office-blue dark:text-dark-primary shrink-0" />
+                      <span>{t("marketplace.aiCtaBanner")}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNav("dev")}
+                      className="h-8 px-3.5 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-office-blue hover:text-office-blue dark:hover:text-dark-primary text-[12px] font-medium whitespace-nowrap transition-colors"
+                    >
+                      {t("marketplace.aiCtaBtn")}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={importing}
-                    onClick={() => void handlePickLocalDir()}
-                    className="h-8 px-3.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue whitespace-nowrap shrink-0 disabled:opacity-45"
-                  >
-                    {t("marketplace.browseDirBtn")}
-                  </button>
-                </div>
+                </>
               )}
             </div>
-          ) : (
-            <div className="flex flex-col gap-3.5">
-              {/* Updates Available Banner (Installed View) */}
-              {activeNav === "installed" && updatableCount > 0 && (
-                <div className="px-3.5 py-2 rounded-lg bg-office-blue/10 dark:bg-dark-primary/15 border border-office-blue/25 flex items-center justify-between gap-3 text-[12.5px] text-office-blue dark:text-dark-primary">
+          ) : activeNav === "installed" ? (
+            /* INSTALLED MANAGEMENT VIEW */
+            <div className="max-w-[940px] mx-auto w-full flex flex-col gap-5 pb-10">
+              <header className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                    {t("marketplace.navInstalled")}
+                  </h1>
+                  <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {t("marketplace.installedSubtitle")}
+                  </p>
+                </div>
+
+                {/* Segmented Kind Switcher */}
+                <div
+                  role="tablist"
+                  aria-label={t("marketplace.headingInstalled")}
+                  className="inline-flex items-center p-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80 shrink-0 overflow-x-auto max-w-full"
+                >
+                  {(
+                    [
+                      {
+                        id: "all",
+                        label: t("marketplace.installedTabAll"),
+                        count: filteredPlugins.length,
+                      },
+                      {
+                        id: "plugin",
+                        label: t("marketplace.installedTabPlugins"),
+                        count: sectionPlugins.length,
+                      },
+                      {
+                        id: "skill",
+                        label: t("marketplace.installedTabSkills"),
+                        count: sectionSkills.length,
+                      },
+                      {
+                        id: "theme",
+                        label: t("marketplace.installedTabThemes"),
+                        count: sectionThemes.length,
+                      },
+                    ] as const
+                  ).map((seg) => {
+                    const active = installedKind === seg.id;
+                    return (
+                      <button
+                        key={seg.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setInstalledKind(seg.id)}
+                        className={`h-7 px-3 rounded-full text-[12px] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        }`}
+                      >
+                        <span>{seg.label}</span>
+                        <span className="text-[11px] tabular-nums opacity-70">
+                          {seg.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </header>
+
+              {/* Updates Available Banner */}
+              {updatableCount > 0 && (
+                <div className="px-4 py-2.5 rounded-xl bg-office-blue/10 dark:bg-dark-primary/15 border border-office-blue/25 flex items-center justify-between gap-3 text-[12.5px] text-office-blue dark:text-dark-primary">
                   <span className="inline-flex items-center gap-2 font-medium">
                     <ArrowUpCircle className="w-4 h-4 shrink-0" />
                     <span>
@@ -1602,251 +2200,346 @@ export function PluginCenter() {
                 </div>
               )}
 
-              {/* Registry Cache / Network Error Banner */}
-              {activeNav !== "installed" && hasRegistryIssues && (
-                <div className="px-3.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-3 text-[12px] text-amber-800 dark:text-amber-200">
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {registryFromCache
-                        ? t("marketplace.cacheNotice")
-                        : t("marketplace.fetchErrorNotice", {
-                            reason: firstRegistryError ?? t("common.unknownError"),
-                          })}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSourcesOpen(true)}
-                    className="underline font-medium whitespace-nowrap shrink-0"
-                  >
-                    {t("marketplace.manageSourcesLink")}
-                  </button>
+              {(installedKind === "all" || installedKind === "theme") &&
+                renderActiveThemeBanner()}
+
+              {installedKind === "plugin" ? (
+                sectionPlugins.length === 0 ? (
+                  renderEmptyState(
+                    hasQuery
+                      ? t("marketplace.emptyState")
+                      : t("marketplace.installedEmptyPlugins"),
+                    hasQuery
+                  )
+                ) : (
+                  renderInstalledList(sectionPlugins)
+                )
+              ) : installedKind === "skill" ? (
+                sectionSkills.length === 0 ? (
+                  renderEmptyState(
+                    hasQuery
+                      ? t("marketplace.emptyState")
+                      : t("marketplace.installedEmptySkills"),
+                    hasQuery
+                  )
+                ) : (
+                  renderInstalledList(sectionSkills)
+                )
+              ) : installedKind === "theme" ? (
+                sectionThemes.length === 0 ? (
+                  renderEmptyState(
+                    hasQuery
+                      ? t("marketplace.emptyState")
+                      : t("marketplace.installedEmptyThemes"),
+                    hasQuery
+                  )
+                ) : (
+                  renderInstalledList(sectionThemes)
+                )
+              ) : sectionPlugins.length === 0 &&
+                sectionSkills.length === 0 &&
+                sectionThemes.length === 0 ? (
+                renderEmptyState(t("marketplace.emptyState"), hasQuery)
+              ) : (
+                <div className="flex flex-col gap-6">
+                  {showInstalledPluginsSection && (
+                    <section className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h2 className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                            {t("marketplace.sectionPlugins")}
+                          </h2>
+                          <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
+                            {sectionPlugins.length}
+                          </span>
+                        </div>
+                        <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {t("marketplace.installedPluginsHint")}
+                        </span>
+                      </div>
+                      {sectionPlugins.length > 0 ? (
+                        renderInstalledList(sectionPlugins)
+                      ) : (
+                        <div className="py-5 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {t("marketplace.installedEmptyPlugins")}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {showInstalledSkillsSection && (
+                    <section className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h2 className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                            {t("marketplace.sectionSkills")}
+                          </h2>
+                          <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
+                            {sectionSkills.length}
+                          </span>
+                        </div>
+                        <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {t("marketplace.installedSkillsHint")}
+                        </span>
+                      </div>
+                      {sectionSkills.length > 0 ? (
+                        renderInstalledList(sectionSkills)
+                      ) : (
+                        <div className="py-5 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {t("marketplace.installedEmptySkills")}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {showInstalledThemesSection && (
+                    <section className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h2 className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                            {t("marketplace.sectionThemes")}
+                          </h2>
+                          <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
+                            {sectionThemes.length}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {t("marketplace.installedThemesHint")}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleOpenAppearanceSettings}
+                            className="h-7 px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface hover:text-office-blue dark:hover:text-dark-primary text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                            <span>{t("marketplace.customizeAppearanceBtn")}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {sectionThemes.length > 0 ? (
+                        renderInstalledList(sectionThemes)
+                      ) : (
+                        <div className="py-5 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {t("marketplace.installedEmptyThemes")}
+                        </div>
+                      )}
+                    </section>
+                  )}
                 </div>
               )}
-
-              {/* View Heading Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
-                    {activeNav === "all"
-                      ? t("marketplace.headingAll")
-                      : activeNav === "installed"
-                      ? installedKind === "plugin"
-                        ? `${t("marketplace.headingInstalled")} / ${t("marketplace.installedTabPlugins")}`
-                        : installedKind === "skill"
-                        ? `${t("marketplace.headingInstalled")} / ${t("marketplace.installedTabSkills")}`
-                        : t("marketplace.headingInstalled")
-                      : activeNav === "plugins"
-                      ? category !== "all"
-                        ? `${t("marketplace.navPlugins")} / ${getCategoryLabel(category, locale)}`
-                        : t("marketplace.navPlugins")
-                      : category !== "all"
-                      ? `${t("marketplace.navAiSkills")} / ${getCategoryLabel(category, locale)}`
-                      : t("marketplace.navAiSkills")}
-                  </h2>
-                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                    {t("marketplace.itemCount", {
-                      count:
-                        activeNav === "installed"
-                          ? visibleInstalledCount
-                          : filteredPlugins.length,
-                    })}
-                  </span>
+            </div>
+          ) : (
+            /* CATEGORY FULL-LIST VIEWS: plugins | skills | themes */
+            <div className="max-w-[940px] mx-auto w-full flex flex-col gap-5 pb-10">
+              {/* Top Heading + Lightweight Filters */}
+              <header className="flex flex-wrap items-end justify-between gap-3">
+                <div className="min-w-0">
+                  <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                    {activeNav === "plugins"
+                      ? t("marketplace.navPlugins")
+                      : activeNav === "skills"
+                      ? t("marketplace.navAiSkills")
+                      : t("marketplace.navThemes")}
+                  </h1>
+                  <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {activeNav === "plugins"
+                      ? t("marketplace.pluginsSubtitle")
+                      : activeNav === "skills"
+                      ? t("marketplace.skillsSubtitle")
+                      : t("marketplace.themesSubtitle")}
+                  </p>
                 </div>
-                {activeNav === "installed" && installedKind === "plugin" && (
-                  <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {t("marketplace.installedPluginsHint")}
+
+                {/* Right Controls (NO native <select>) */}
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  {/* Source Filter Capsule (All / Official) for Apps & Skills */}
+                  {(activeNav === "plugins" || activeNav === "skills") && (
+                    <div
+                      role="group"
+                      aria-label={t("marketplace.filterOfficialOnly")}
+                      className="inline-flex items-center p-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={!officialOnly}
+                        onClick={() => setOfficialOnly(false)}
+                        className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap transition-colors ${
+                          !officialOnly
+                            ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        }`}
+                      >
+                        {t("marketplace.sourceFilterAll")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={officialOnly}
+                        onClick={() => setOfficialOnly(true)}
+                        className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap transition-colors ${
+                          officialOnly
+                            ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        }`}
+                      >
+                        {t("marketplace.sourceFilterOfficial")}
+                      </button>
+                    </div>
+                  )}
+
+                  {activeNav === "skills" && (
+                    <button
+                      type="button"
+                      disabled={importing || isAndroid}
+                      onClick={() => void handlePickLocalSkillMd()}
+                      className="h-8 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue/70 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45 transition-colors"
+                    >
+                      {importing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <FileCode2 className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
+                      )}
+                      <span>{t("marketplace.importSkillMdBtn")}</span>
+                    </button>
+                  )}
+
+                  {activeNav === "themes" && (
+                    <>
+                      {!activeThemePlugin && (
+                        <button
+                          type="button"
+                          onClick={handleOpenAppearanceSettings}
+                          className="h-8 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:border-office-blue/50 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t("marketplace.customizeAppearanceBtn")}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleOpenThemeStudio}
+                        className="h-8 px-3 rounded-full border border-office-blue/35 dark:border-dark-primary/40 bg-office-blue/[0.06] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/[0.12] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t("marketplace.openThemeStudioBtn")}</span>
+                      </button>
+                    </>
+                  )}
+
+                  {/* Custom Sort Popover Menu */}
+                  <div ref={sortMenuRef} className="relative shrink-0">
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={sortMenuOpen}
+                      onClick={() => setSortMenuOpen((v) => !v)}
+                      className="h-8 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] text-light-on-surface dark:text-dark-on-surface hover:border-office-blue/60 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <span>{currentSortLabel}</span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                    </button>
+                    {sortMenuOpen && (
+                      <div
+                        role="menu"
+                        style={{ backgroundColor: "var(--uo-bg-surface)" }}
+                        className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-36 py-1 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl z-30"
+                      >
+                        {sortOptions.map((opt) => {
+                          const active = sortMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              onClick={() => {
+                                setSortMode(opt.id);
+                                setSortMenuOpen(false);
+                              }}
+                              className={`w-full px-3 py-1.5 text-left text-[12px] flex items-center justify-between gap-2 transition-colors ${
+                                active
+                                  ? "bg-office-blue/[0.08] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary font-medium"
+                                  : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </header>
+
+              {/* Colored-Dot Category Pill Bar */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1">
+                <button
+                  type="button"
+                  onClick={() => setCategory("all")}
+                  className={`h-7.5 px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                    category === "all"
+                      ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface font-medium"
+                      : "bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  }`}
+                >
+                  <span>{t("marketplace.catAll")}</span>
+                  <span className="text-[11px] tabular-nums opacity-70">
+                    {activeKindTotalCount}
                   </span>
-                )}
-                {activeNav === "installed" && installedKind === "skill" && (
-                  <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {t("marketplace.installedSkillsHint")}
-                  </span>
-                )}
+                </button>
+
+                {activeCategoryList.map((cat) => {
+                  const active = category === cat;
+                  const count = activeCategoryCounts[cat] ?? 0;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategory(cat)}
+                      className={`h-7.5 px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                        active
+                          ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface font-medium"
+                          : "bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${getCategoryDotClass(
+                          cat
+                        )}`}
+                      />
+                      <span>{getCategoryLabel(cat, locale)}</span>
+                      <span className="text-[11px] tabular-nums opacity-65">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Adaptive High-Density Grid or List */}
-              {activeNav === "all" ? (
-                sectionPlugins.length === 0 && sectionSkills.length === 0 ? (
-                  <div className="py-16 text-center text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {t("marketplace.emptyState")}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-5">
-                    {sectionPlugins.length > 0 && (
-                      <section className="flex flex-col gap-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <h3 className="text-[13.5px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                              {t("marketplace.sectionPlugins")}
-                            </h3>
-                            <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                              {sectionPlugins.length}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveNav("plugins");
-                              setCategory("all");
-                              setExpandedTree((prev) => ({
-                                ...prev,
-                                plugins: true,
-                              }));
-                            }}
-                            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-office-blue dark:text-dark-primary hover:underline whitespace-nowrap shrink-0"
-                          >
-                            <span>{t("marketplace.viewAllPlugins")}</span>
-                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                          </button>
-                        </div>
-                        {renderCatalogItems(sectionPlugins, false)}
-                      </section>
-                    )}
+              {renderRegistryIssueBanner()}
 
-                    {sectionSkills.length > 0 && (
-                      <section
-                        className={`flex flex-col gap-2.5 ${
-                          sectionPlugins.length > 0
-                            ? "pt-4 border-t border-light-outline-variant/80 dark:border-dark-outline-variant/80"
-                            : ""
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <h3 className="text-[13.5px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                              {t("marketplace.sectionSkills")}
-                            </h3>
-                            <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                              {sectionSkills.length}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveNav("skills");
-                              setCategory("all");
-                              setAiOnly(false);
-                              setExpandedTree((prev) => ({
-                                ...prev,
-                                skills: true,
-                              }));
-                            }}
-                            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-office-blue dark:text-dark-primary hover:underline whitespace-nowrap shrink-0"
-                          >
-                            <span>{t("marketplace.viewAllSkills")}</span>
-                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                          </button>
-                        </div>
-                        {renderCatalogItems(sectionSkills, false)}
-                      </section>
-                    )}
-                  </div>
-                )
-              ) : activeNav === "installed" ? (
-                installedKind === "plugin" ? (
-                  sectionPlugins.length === 0 ? (
-                    <div className="py-16 text-center text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      {hasQuery
-                        ? t("marketplace.emptyState")
-                        : t("marketplace.installedEmptyPlugins")}
-                    </div>
-                  ) : (
-                    renderCatalogItems(sectionPlugins, true)
+              {activeNav === "themes" && renderActiveThemeBanner()}
+
+              {/* Frameless 2-Column App-Store Grid */}
+              {filteredPlugins.length === 0
+                ? renderEmptyState(
+                    t("marketplace.emptyState"),
+                    hasQuery || category !== "all" || officialOnly
                   )
-                ) : installedKind === "skill" ? (
-                  sectionSkills.length === 0 ? (
-                    <div className="py-16 text-center text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      {hasQuery
-                        ? t("marketplace.emptyState")
-                        : t("marketplace.installedEmptySkills")}
-                    </div>
-                  ) : (
-                    renderCatalogItems(sectionSkills, true)
-                  )
-                ) : sectionPlugins.length === 0 && sectionSkills.length === 0 ? (
-                  <div className="py-16 text-center text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {t("marketplace.emptyState")}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-5">
-                    {showInstalledPluginsSection && (
-                      <section className="flex flex-col gap-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <h3 className="text-[13.5px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                              {t("marketplace.sectionPlugins")}
-                            </h3>
-                            <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                              {sectionPlugins.length}
-                            </span>
-                          </div>
-                          <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            {t("marketplace.installedPluginsHint")}
-                          </span>
-                        </div>
-                        {sectionPlugins.length > 0 ? (
-                          renderCatalogItems(sectionPlugins, true)
-                        ) : (
-                          <div className="py-6 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            {t("marketplace.installedEmptyPlugins")}
-                          </div>
-                        )}
-                      </section>
-                    )}
+                : renderFramelessGrid(filteredPlugins)}
 
-                    {showInstalledSkillsSection && (
-                      <section
-                        className={`flex flex-col gap-2.5 ${
-                          showInstalledPluginsSection
-                            ? "pt-4 border-t border-light-outline-variant/80 dark:border-dark-outline-variant/80"
-                            : ""
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <h3 className="text-[13.5px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                              {t("marketplace.sectionSkills")}
-                            </h3>
-                            <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                              {sectionSkills.length}
-                            </span>
-                          </div>
-                          <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            {t("marketplace.installedSkillsHint")}
-                          </span>
-                        </div>
-                        {sectionSkills.length > 0 ? (
-                          renderCatalogItems(sectionSkills, true)
-                        ) : (
-                          <div className="py-6 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            {t("marketplace.installedEmptySkills")}
-                          </div>
-                        )}
-                      </section>
-                    )}
-                  </div>
-                )
-              ) : filteredPlugins.length === 0 ? (
-                <div className="py-16 text-center text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {t("marketplace.emptyState")}
-                </div>
-              ) : (
-                renderCatalogItems(filteredPlugins, false)
-              )}
-
-              {/* Quiet AI Plugin Builder CTA Banner */}
-              {(activeNav === "all" || activeNav === "plugins") && (
-                <div className="mt-2 px-4 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-[12.5px] text-light-on-surface dark:text-dark-on-surface">
+              {activeNav === "plugins" && (
+                <div className="mt-2 px-4 py-3.5 rounded-2xl bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/55 border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     <Sparkles className="w-4 h-4 text-office-blue dark:text-dark-primary shrink-0" />
                     <span>{t("marketplace.aiCtaBanner")}</span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveNav("dev")}
-                    className="h-7.5 px-3 rounded-full border border-office-blue/35 bg-office-blue/[0.06] dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary text-[12px] font-medium whitespace-nowrap hover:bg-office-blue/[0.12]"
+                    onClick={() => handleSelectNav("dev")}
+                    className="h-8 px-3.5 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-office-blue hover:text-office-blue dark:hover:text-dark-primary text-[12px] font-medium whitespace-nowrap transition-colors"
                   >
                     {t("marketplace.aiCtaBtn")}
                   </button>
@@ -1857,17 +2550,46 @@ export function PluginCenter() {
         </div>
       </div>
 
-      {/* Right Slide-over Plugin & Skill Detail Drawer */}
-      <PluginDetailDrawer
-        plugin={drawerPlugin}
-        isDownloading={Boolean(drawerPlugin && downloadingPluginId === drawerPlugin.id)}
-        reloadingId={reloadingId}
-        onClose={() => setDrawerPluginId(null)}
-        onPrimaryAction={(e, item) => void handlePrimaryAction(e, item)}
-        onToggleEnabled={(e, item) => void handleToggleEnabled(e, item)}
-        onReloadPlugin={(item) => void handleReloadPlugin(item)}
-        onUninstall={(item, purgeData) => void handleUninstall(item, purgeData)}
-      />
+      {/* Friendly Applied-Theme Feedback Bar with Direct Appearance Settings Jump */}
+      {recentThemeFeedback && drawerPluginId === null && (
+        <div
+          role="status"
+          style={{ backgroundColor: "var(--uo-bg-surface)" }}
+          className="absolute bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg z-[19] px-3.5 py-2.5 rounded-2xl border border-office-blue/35 dark:border-dark-primary/40 shadow-lg flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-5 h-5 rounded-full bg-office-blue/12 dark:bg-dark-primary/20 text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0">
+              <Check className="w-3 h-3" strokeWidth={2.5} />
+            </span>
+            <span className="text-[12.5px] text-light-on-surface dark:text-dark-on-surface truncate">
+              {t("marketplace.themeAppliedFeedback", {
+                name: recentThemeFeedback.name,
+              })}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setRecentThemeFeedback(null);
+                handleOpenAppearanceSettings();
+              }}
+              className="h-7 px-2.5 rounded-full bg-office-blue text-white text-[12px] font-medium inline-flex items-center gap-1 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              <span>{t("marketplace.customizeAppearanceBtn")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRecentThemeFeedback(null)}
+              aria-label={t("marketplace.closeDetail")}
+              className="w-6 h-6 rounded-full inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Unified Install / Upgrade Permission Confirmation Modal */}
       {importPreview && (
@@ -1878,24 +2600,32 @@ export function PluginCenter() {
           <div
             onClick={(e) => e.stopPropagation()}
             style={{ backgroundColor: "var(--uo-bg-surface)" }}
-            className="w-full max-w-md p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl flex flex-col gap-3.5 max-h-[85vh] overflow-y-auto"
+            className="w-full max-w-md p-5 rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl flex flex-col gap-3.5 max-h-[85vh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
-                  <PluginIcon
-                    name={
+              <div className="flex items-start gap-3 min-w-0">
+                <MarketplaceIcon
+                  size="sm"
+                  plugin={{
+                    id: importPreview.manifest.id,
+                    icon:
                       importPreview.manifest.icon ??
                       importPreview.manifest.contributes?.views?.[0]?.icon ??
-                      (isImportSkillPreview ? "sparkles" : "puzzle")
-                    }
-                    pluginId={importPreview.manifest.id}
-                    iconUrl={
-                      plugins.find((p) => p.id === importPreview.manifest.id)?.iconUrl
-                    }
-                    className="w-5 h-5"
-                  />
-                </div>
+                      (isImportSkillPreview ? "sparkles" : "puzzle"),
+                    iconUrl: plugins.find((p) => p.id === importPreview.manifest.id)
+                      ?.iconUrl,
+                    kind:
+                      importPreview.manifest.kind === "skill"
+                        ? "skill"
+                        : importPreview.manifest.kind === "theme"
+                        ? "theme"
+                        : "plugin",
+                    previewSwatches:
+                      importPreview.manifest.contributes?.themes?.[0]
+                        ?.previewSwatches,
+                    manifest: importPreview.manifest,
+                  }}
+                />
                 <div className="min-w-0">
                   <h3 className="text-[16px] font-semibold text-light-on-surface dark:text-dark-on-surface">
                     {t("marketplace.confirmInstallTitle", {
@@ -1932,7 +2662,7 @@ export function PluginCenter() {
 
             {/* Zero-code Low-Risk Badge for SKILL.md packages */}
             {isImportSkillPreview && (
-              <div className="px-3 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-2 text-[12px] text-emerald-800 dark:text-emerald-200">
+              <div className="px-3 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-2 text-[12px] text-emerald-800 dark:text-emerald-200">
                 <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
                 <div className="flex flex-col gap-0.5">
                   <span className="font-semibold">
@@ -2056,6 +2786,13 @@ export function PluginCenter() {
               </div>
             )}
 
+            {hasConflictingDevMount && (
+              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[12px] leading-[18px] text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>{t("marketplace.devConflictDirNotice")}</span>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -2084,6 +2821,7 @@ export function PluginCenter() {
 
       {/* One-Click Pack & Publish Plugin Wizard */}
       <PublishPluginModal
+        isActive={isActive}
         open={publishOpen}
         initialPrepared={publishInitialPrepared}
         onClose={() => {

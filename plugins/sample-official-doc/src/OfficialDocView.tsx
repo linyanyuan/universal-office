@@ -86,7 +86,8 @@ import {
 import { exportOfficialDocumentToDocx } from "./exportDocx";
 import {
   applyOfficialDocFormat,
-  classifyOfficialParagraph,
+  classifyOfficialLines,
+  getLayoutPresetDescriptor,
   inferLayoutPresetForKind,
   OFFICIAL_LAYOUT_PRESETS,
   resolveEffectiveLayoutPreset,
@@ -102,15 +103,21 @@ import { officialDocStore } from "./store";
 import {
   OFFICIAL_DOC_KINDS,
   countBodyCharacters,
+  resolveOfficialFormatStyle,
   type AiProofreadProgress,
   type AiRewriteActionId,
   type ComposeLengthKey,
   type OfficialDocKind,
   type OfficialDocMeta,
+  type OfficialFontProfile,
+  type OfficialFormatStyle,
+  type OfficialH2Style,
+  type OfficialH3Style,
   type OfficialLayoutPreset,
   type ParsedImportedDocument,
   type ProofreadIssue,
   type ProofreadPresetId,
+  type TextHighlightSegment,
   type TextRange,
 } from "./types";
 
@@ -119,10 +126,319 @@ type PanelTab = "write" | "proofread";
 type PageViewMode = "paged" | "continuous";
 
 // Standard GB/T 9704 A4 paper dimensions at 96 DPI (210mm × 297mm = 794px × 1123px)
-// Margins: top 132px, bottom 133px -> printable height 858px = 22 lines × 39px
+// Formal margins: top 132px (37mm), bottom 133px (35mm) -> printable height 858px = 22 lines × 39px
+// Letter margins: top 113px (30mm), bottom 133px (35mm) -> printable height 877px
 const A4_WIDTH_PX = 794;
+const A4_HEIGHT_PX = 1123;
+const A4_MARGIN_TOP_PX = 132;
+const A4_LETTER_MARGIN_TOP_PX = 113;
 const A4_PRINTABLE_HEIGHT_PX = 858;
+const A4_LETTER_PRINTABLE_HEIGHT_PX = 877;
+const A4_SHEET_GAP_PX = 24;
+const A4_SHEET_STRIDE_PX = A4_HEIGHT_PX + A4_SHEET_GAP_PX;
+const A4_LINE_HEIGHT_PX = 39;
 const ZOOM_STEPS = [0.75, 0.85, 1, 1.15] as const;
+
+interface OfficialFontStatus {
+  hasXiaobiaosong: boolean;
+  hasFangSongGb: boolean;
+  hasFangSong: boolean;
+  hasKaiTiGb: boolean;
+  hasKaiTi: boolean;
+}
+
+function isLocalFontAvailable(fontName: string): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    const sample = "党政机关公文格式仿宋楷体小标宋2026";
+    const baselines = ["serif", "sans-serif", "monospace"] as const;
+    return baselines.some((base) => {
+      ctx.font = `36px ${base}`;
+      const baseWidth = ctx.measureText(sample).width;
+      ctx.font = `36px "${fontName}", ${base}`;
+      const testWidth = ctx.measureText(sample).width;
+      return Math.abs(testWidth - baseWidth) > 0.5;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function detectOfficialFontStatus(): OfficialFontStatus {
+  return {
+    hasXiaobiaosong:
+      isLocalFontAvailable("方正小标宋简体") ||
+      isLocalFontAvailable("FZXiaoBiaoSong-B05S") ||
+      isLocalFontAvailable("方正小标宋_GBK"),
+    hasFangSongGb:
+      isLocalFontAvailable("仿宋_GB2312") ||
+      isLocalFontAvailable("FangSong_GB2312"),
+    hasFangSong:
+      isLocalFontAvailable("仿宋") ||
+      isLocalFontAvailable("FangSong") ||
+      isLocalFontAvailable("STFangsong"),
+    hasKaiTiGb:
+      isLocalFontAvailable("楷体_GB2312") ||
+      isLocalFontAvailable("KaiTi_GB2312"),
+    hasKaiTi:
+      isLocalFontAvailable("楷体") ||
+      isLocalFontAvailable("KaiTi") ||
+      isLocalFontAvailable("STKaiti"),
+  };
+}
+
+interface PageSlice {
+  startY: number;
+  height: number;
+}
+
+const DEFAULT_PAGE_SLICES: PageSlice[] = [
+  { startY: 0, height: A4_PRINTABLE_HEIGHT_PX },
+];
+
+function computePageSlices(
+  flowEl: HTMLElement,
+  printableHeight = A4_PRINTABLE_HEIGHT_PX
+): PageSlice[] | null {
+  if (flowEl.offsetParent === null || flowEl.clientWidth === 0) return null;
+  const totalH = Math.max(1, flowEl.scrollHeight);
+  const bodyEl = flowEl.querySelector<HTMLElement>(".od-body, .od-fmt-body-sheet");
+  const isFormattedSheet = Boolean(bodyEl?.classList.contains("od-fmt-body-sheet"));
+  const keepBlocks = Array.from(
+    flowEl.querySelectorAll<HTMLElement>(
+      ".od-paper-signoff, .od-paper-footnote, .od-paper-colophon"
+    )
+  );
+
+  // Measure actual computed line height for exact non-clipping snap
+  const measuredLineHeight = (() => {
+    if (!bodyEl || typeof window === "undefined") return A4_LINE_HEIGHT_PX;
+    const probe = bodyEl.querySelector<HTMLElement>("textarea, .od-fmt-p") ?? bodyEl;
+    const lh = Number.parseFloat(window.getComputedStyle(probe).lineHeight);
+    return Number.isFinite(lh) && lh >= 20 && lh <= 64 ? lh : A4_LINE_HEIGHT_PX;
+  })();
+
+  const formattedChildren =
+    isFormattedSheet && bodyEl
+      ? Array.from(bodyEl.children).filter(
+          (node): node is HTMLElement => node instanceof HTMLElement
+        )
+      : [];
+
+  const slices: PageSlice[] = [];
+  let y = 0;
+  const maxPages = 200;
+
+  while (y < totalH - 12 && slices.length < maxPages) {
+    if (totalH - y <= printableHeight + 12) {
+      slices.push({
+        startY: y,
+        height: printableHeight,
+      });
+      break;
+    }
+
+    let endY = y + printableHeight;
+
+    // 1. DOM-measured block & line snapping inside formatted preview (handles tables, attachments, real line heights)
+    if (isFormattedSheet && bodyEl && formattedChildren.length > 0) {
+      const bTop = bodyEl.offsetTop;
+      for (const child of formattedChildren) {
+        const cTop = bTop + child.offsetTop;
+        const cBottom = cTop + child.offsetHeight;
+        if (cBottom <= y + 2) continue;
+        if (cTop >= endY - 2) break;
+        if (cTop < endY && cBottom > endY + 2) {
+          const isAtomic =
+            child.tagName === "TABLE" ||
+            child.offsetHeight <= measuredLineHeight * 1.45;
+          if (isAtomic && cTop > y + measuredLineHeight) {
+            endY = cTop;
+          } else {
+            const childLh =
+              typeof window !== "undefined"
+                ? Number.parseFloat(window.getComputedStyle(child).lineHeight) ||
+                  measuredLineHeight
+                : measuredLineHeight;
+            const fitLines = Math.floor((endY - cTop) / childLh);
+            if (fitLines >= 1) {
+              const snapped = cTop + fitLines * childLh;
+              if (snapped > y + childLh) {
+                endY = snapped;
+              }
+            } else if (cTop > y + measuredLineHeight) {
+              endY = cTop;
+            }
+          }
+          break;
+        }
+      }
+    } else if (bodyEl) {
+      // 2. Live textarea editing mode: snap to exact computed line height grid
+      const bTop = bodyEl.offsetTop;
+      const bBottom = bTop + bodyEl.offsetHeight;
+      if (endY > bTop + measuredLineHeight && endY < bBottom) {
+        const completeLines = Math.floor((endY - bTop) / measuredLineHeight);
+        const snapped = bTop + completeLines * measuredLineHeight;
+        if (snapped > y + measuredLineHeight) {
+          endY = snapped;
+        }
+      }
+    }
+
+    // 3. Keep trailing formal blocks (signoff, footnote, colophon) intact on one page
+    for (const blk of keepBlocks) {
+      const blkTop = blk.offsetTop;
+      const blkBottom = blkTop + blk.offsetHeight;
+      if (
+        blkTop > y + 80 &&
+        blkTop < endY &&
+        blkBottom > endY + 4 &&
+        blk.offsetHeight <= printableHeight - 40
+      ) {
+        endY = blkTop;
+        break;
+      }
+    }
+
+    if (endY <= y + 120) {
+      endY = Math.min(totalH, y + printableHeight);
+    }
+
+    slices.push({ startY: y, height: Math.max(1, endY - y) });
+    y = endY;
+  }
+
+  return slices.length > 0 ? slices : [{ startY: 0, height: printableHeight }];
+}
+
+function arePageSlicesEqual(a: PageSlice[], b: PageSlice[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].startY !== b[i].startY || a[i].height !== b[i].height) return false;
+  }
+  return true;
+}
+
+function findSliceIndexForY(slices: PageSlice[], y: number): number {
+  if (slices.length <= 1) return 0;
+  for (let i = slices.length - 1; i >= 0; i--) {
+    if (y >= slices[i].startY - 2) return i;
+  }
+  return 0;
+}
+
+function resolveClickedBodyOffset(
+  clientX: number,
+  clientY: number,
+  container: HTMLElement
+): number | null {
+  let targetNode: Node | null = null;
+  let targetOffset = 0;
+
+  const doc = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (
+      x: number,
+      y: number
+    ) => { offsetNode: Node; offset: number } | null;
+  };
+
+  if (typeof doc.caretRangeFromPoint === "function") {
+    const range = doc.caretRangeFromPoint(clientX, clientY);
+    if (range) {
+      targetNode = range.startContainer;
+      targetOffset = range.startOffset;
+    }
+  } else if (typeof doc.caretPositionFromPoint === "function") {
+    const pos = doc.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      targetNode = pos.offsetNode;
+      targetOffset = pos.offset;
+    }
+  }
+
+  if (!targetNode || !container.contains(targetNode)) return null;
+
+  if (targetNode.nodeType === Node.ELEMENT_NODE) {
+    const el = targetNode as Element;
+    const childLimit = Math.min(targetOffset, el.childNodes.length);
+    const range = document.createRange();
+    range.setStart(container, 0);
+    if (childLimit > 0) {
+      range.setEndAfter(el.childNodes[childLimit - 1]);
+    } else {
+      range.setEnd(el, 0);
+    }
+    return range.toString().length;
+  }
+
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let total = 0;
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    if (node === targetNode) {
+      return total + targetOffset;
+    }
+    total += node.textContent?.length ?? 0;
+    node = walker.nextNode();
+  }
+  return total;
+}
+
+function measureCaretYInFlow(
+  mirrorEl: HTMLElement,
+  flowEl: HTMLElement,
+  caretOffset: number,
+  textLength: number,
+  zoom: number
+): number | null {
+  if (mirrorEl.offsetParent === null || flowEl.offsetParent === null) return null;
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const clamped = Math.max(0, Math.min(caretOffset, textLength));
+  const flowTop = flowEl.getBoundingClientRect().top;
+
+  const walker = document.createTreeWalker(mirrorEl, NodeFilter.SHOW_TEXT);
+  let consumed = 0;
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    const len = node.textContent?.length ?? 0;
+    if (clamped <= consumed + len) {
+      const local = clamped - consumed;
+      const range = document.createRange();
+      try {
+        range.setStart(node, local);
+        range.setEnd(node, Math.min(len, local + 1));
+        const rects = range.getClientRects();
+        const rect = rects[0] ?? range.getBoundingClientRect();
+        if (rect && (rect.height > 0 || rect.top !== 0)) {
+          return (rect.top - flowTop) / safeZoom + A4_LINE_HEIGHT_PX * 0.45;
+        }
+        if (local > 0) {
+          range.setStart(node, local - 1);
+          range.setEnd(node, local);
+          const prevRect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+          if (prevRect && prevRect.height > 0) {
+            const isNewline = node.textContent?.[local - 1] === "\n";
+            return (
+              (prevRect.top - flowTop) / safeZoom +
+              (isNewline ? A4_LINE_HEIGHT_PX * 1.45 : A4_LINE_HEIGHT_PX * 0.45)
+            );
+          }
+        }
+      } catch {
+        return null;
+      }
+      break;
+    }
+    consumed += len;
+    node = walker.nextNode();
+  }
+  return null;
+}
 
 interface CandidateRevision {
   id: number;
@@ -284,7 +600,11 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   const [formattedPreview, setFormattedPreview] = useState(false);
   const [pageViewMode, setPageViewMode] = useState<PageViewMode>("paged");
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [pageCount, setPageCount] = useState<number>(1);
+  const [activeEditPage, setActiveEditPage] = useState<number>(1);
+  const [pageSlices, setPageSlices] = useState<PageSlice[]>(DEFAULT_PAGE_SLICES);
+  const pageCount = pageSlices.length;
+  const [bodyHeightPx, setBodyHeightPx] = useState<number>(520);
+  const [titleHeightPx, setTitleHeightPx] = useState<number>(39);
   const [zoomMode, setZoomMode] = useState<"fit" | number>("fit");
   const [canvasWidth, setCanvasWidth] = useState<number>(860);
   const [openMenuId, setOpenMenuId] = useState<string>("");
@@ -323,10 +643,12 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   // Refs
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
   const writeAbortRef = useRef<AbortController | null>(null);
   const proofreadAbortRef = useRef<AbortController | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -412,6 +734,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
       if (e.key === "Escape") {
         if (notePickerOpenRef.current) {
           e.preventDefault();
@@ -515,7 +838,8 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     setRedHeaderFormOpen(false);
     setFormattedPreview(false);
     setCurrentPage(1);
-    setPageCount(1);
+    setActiveEditPage(1);
+    setPageSlices(DEFAULT_PAGE_SLICES);
   }, [activeDraft?.id]);
 
   // Measure canvas width for responsive A4 auto-fit zoom
@@ -523,7 +847,8 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     const el = canvasRef.current;
     if (!el || isMobile) return;
     const update = () => {
-      setCanvasWidth(el.clientWidth || 860);
+      if (el.offsetParent === null || el.clientWidth === 0) return;
+      setCanvasWidth(el.clientWidth);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -538,42 +863,84 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     return Math.min(1, Math.max(0.62, Number((available / A4_WIDTH_PX).toFixed(3))));
   }, [isMobile, zoomMode, canvasWidth]);
 
-  // Auto-resize body textarea to full content height so multi-page A4 flow works seamlessly
+  // Auto-resize body textarea to full content height (preserving scrollTop & handling preview <-> edit switches)
   useLayoutEffect(() => {
+    if (formattedPreview) return;
     const el = bodyRef.current;
     if (!el) return;
+    let disposed = false;
     const resize = () => {
+      if (disposed || el.offsetParent === null || el.clientWidth === 0) return;
+      const canvas = canvasRef.current;
+      const prevScrollTop = canvas?.scrollTop ?? 0;
       el.style.height = "auto";
       const minH = isMobile ? 260 : 520;
-      el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
+      const nextH = Math.max(minH, el.scrollHeight);
+      el.style.height = `${nextH}px`;
+      if (canvas && canvas.scrollTop !== prevScrollTop) {
+        canvas.scrollTop = prevScrollTop;
+      }
+      setBodyHeightPx((prev) => (Math.abs(prev - nextH) >= 1 ? nextH : prev));
     };
     resize();
+    const rafId = requestAnimationFrame(resize);
     const observer = new ResizeObserver(resize);
     if (el.parentElement) observer.observe(el.parentElement);
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!disposed) resize();
+      });
+    }
     return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
       observer.disconnect();
       el.style.height = "";
     };
-  }, [activeDraft?.text, activeDraft?.id, isMobile]);
+  }, [
+    activeDraft?.text,
+    activeDraft?.id,
+    activeDraft?.meta.redHeaderEnabled,
+    formattedPreview,
+    pageViewMode,
+    effectiveZoom,
+    isMobile,
+  ]);
 
-  // Compute exact A4 page count from full document flow height
+  // Compute exact line-aligned A4 page slices from full document flow height
   useLayoutEffect(() => {
     const el = flowRef.current;
     if (!el || isMobile) return;
+    const isLetterPreset =
+      activeDraft != null &&
+      resolveEffectiveLayoutPreset(activeDraft.kind, activeDraft.meta) === "letter";
+    const printableH = isLetterPreset
+      ? A4_LETTER_PRINTABLE_HEIGHT_PX
+      : A4_PRINTABLE_HEIGHT_PX;
+    let disposed = false;
     const measure = () => {
-      const h = el.scrollHeight;
-      const nextCount = Math.max(1, Math.ceil(Math.max(0, h - 12) / A4_PRINTABLE_HEIGHT_PX));
-      setPageCount(nextCount);
+      if (disposed) return;
+      const nextSlices = computePageSlices(el, printableH);
+      if (!nextSlices) return;
+      setPageSlices((prev) => (arePageSlicesEqual(prev, nextSlices) ? prev : nextSlices));
+      const nextCount = nextSlices.length;
       setCurrentPage((prev) => Math.min(prev, nextCount));
+      setActiveEditPage((prev) => Math.min(prev, nextCount));
     };
     measure();
+    const rafId = requestAnimationFrame(measure);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [
     activeDraft?.id,
     activeDraft?.title,
     activeDraft?.text,
+    activeDraft?.kind,
     activeDraft?.meta.redHeaderEnabled,
     activeDraft?.meta.header,
     activeDraft?.meta.docNo,
@@ -585,7 +952,14 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     activeDraft?.meta.cc,
     activeDraft?.meta.printInfo,
     activeDraft?.meta.layoutPreset,
+    activeDraft?.meta.formatStyle?.fontProfile,
+    activeDraft?.meta.formatStyle?.h2Style,
+    activeDraft?.meta.formatStyle?.h3Style,
+    activeDraft?.meta.formatStyle?.redStar,
     formattedPreview,
+    pageViewMode,
+    bodyHeightPx,
+    titleHeightPx,
     isMobile,
   ]);
 
@@ -593,16 +967,84 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     (target: number) => {
       const clamped = Math.max(1, Math.min(pageCount, target));
       setCurrentPage(clamped);
+      setActiveEditPage(clamped);
       const canvas = canvasRef.current;
       if (!canvas) return;
       if (pageViewMode === "paged") {
         canvas.scrollTo({ top: 0, behavior: "smooth" });
       } else {
-        const y = (clamped - 1) * A4_PRINTABLE_HEIGHT_PX * effectiveZoom;
-        canvas.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+        const sheetEl = canvas.querySelector<HTMLElement>(
+          `[data-a4-page="${clamped}"]`
+        );
+        if (sheetEl) {
+          const canvasRect = canvas.getBoundingClientRect();
+          const sheetRect = sheetEl.getBoundingClientRect();
+          const targetTop = Math.max(0, canvas.scrollTop + sheetRect.top - canvasRect.top - 20);
+          canvas.scrollTo({ top: targetTop, behavior: "smooth" });
+        } else {
+          const y = (clamped - 1) * A4_SHEET_STRIDE_PX * effectiveZoom;
+          canvas.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+        }
       }
     },
     [pageCount, pageViewMode, effectiveZoom]
+  );
+
+  // Sync active A4 page automatically when typing or moving caret across page boundaries
+  const syncPageToCaret = useCallback(
+    (caretOffset: number, allowAutoScroll = true) => {
+      if (isMobile || formattedPreview || isComposingRef.current) return;
+      const mirrorEl = mirrorRef.current;
+      const flowEl = flowRef.current;
+      if (!mirrorEl || !flowEl || !activeDraft) return;
+      const caretY = measureCaretYInFlow(
+        mirrorEl,
+        flowEl,
+        caretOffset,
+        activeDraft.text.length,
+        effectiveZoom
+      );
+      if (caretY === null) return;
+      const targetIdx = findSliceIndexForY(pageSlices, caretY);
+      const targetPage = targetIdx + 1;
+      if (targetPage !== activeEditPage) {
+        setActiveEditPage(targetPage);
+        setCurrentPage(targetPage);
+      }
+      if (allowAutoScroll && pageViewMode === "continuous" && canvasRef.current) {
+        const canvas = canvasRef.current;
+        const slice = pageSlices[targetIdx] ?? pageSlices[0];
+        const stackOffsetTop = stackRef.current?.offsetTop ?? 24;
+        const caretTopInCanvas =
+          stackOffsetTop +
+          (targetIdx * A4_SHEET_STRIDE_PX +
+            A4_MARGIN_TOP_PX +
+            Math.max(0, caretY - slice.startY)) *
+            effectiveZoom;
+        const viewTop = canvas.scrollTop + 48;
+        const viewBottom = canvas.scrollTop + canvas.clientHeight - 72;
+        if (caretTopInCanvas < viewTop) {
+          canvas.scrollTo({
+            top: Math.max(0, caretTopInCanvas - 88),
+            behavior: "smooth",
+          });
+        } else if (caretTopInCanvas > viewBottom) {
+          canvas.scrollTo({
+            top: Math.max(0, caretTopInCanvas - canvas.clientHeight + 110),
+            behavior: "smooth",
+          });
+        }
+      }
+    },
+    [
+      isMobile,
+      formattedPreview,
+      activeDraft,
+      effectiveZoom,
+      pageSlices,
+      activeEditPage,
+      pageViewMode,
+    ]
   );
 
   const stepZoom = useCallback(
@@ -618,20 +1060,40 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
 
   // Auto-resize title textarea
   useLayoutEffect(() => {
+    if (formattedPreview) return;
     const el = titleRef.current;
     if (!el) return;
+    let disposed = false;
     const resize = () => {
+      if (disposed || el.offsetParent === null || el.clientWidth === 0) return;
+      const canvas = canvasRef.current;
+      const prevScrollTop = canvas?.scrollTop ?? 0;
       el.style.height = "auto";
-      el.style.height = `${el.scrollHeight}px`;
+      const nextH = Math.max(38, el.scrollHeight);
+      el.style.height = `${nextH}px`;
+      if (canvas && canvas.scrollTop !== prevScrollTop) {
+        canvas.scrollTop = prevScrollTop;
+      }
+      setTitleHeightPx((prev) => (Math.abs(prev - nextH) >= 1 ? nextH : prev));
     };
     resize();
+    const rafId = requestAnimationFrame(resize);
     const observer = new ResizeObserver(resize);
     if (el.parentElement) observer.observe(el.parentElement);
     return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
       observer.disconnect();
       el.style.height = "";
     };
-  }, [activeDraft?.title, activeDraft?.id, activeDraft?.meta.redHeaderEnabled]);
+  }, [
+    activeDraft?.title,
+    activeDraft?.id,
+    activeDraft?.meta.redHeaderEnabled,
+    formattedPreview,
+    pageViewMode,
+    effectiveZoom,
+  ]);
 
   // Keep mirror scrollTop synced with textarea
   useLayoutEffect(() => {
@@ -692,7 +1154,13 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
 
       const rect = rootRef.current?.getBoundingClientRect();
       const inside = Boolean(
-        rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+        rect &&
+          rect.width > 0 &&
+          rect.height > 0 &&
+          x >= rect.left &&
+          x <= rect.right &&
+          y >= rect.top &&
+          y <= rect.bottom
       );
       if (!inside) {
         setIsDragOver(false);
@@ -769,7 +1237,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
         !targetEl ||
         targetEl === document.body ||
         targetEl === document.documentElement;
-      if (!root) return;
+      if (!root || root.offsetParent === null) return;
       if (!isDocumentFocus && !root.contains(targetEl)) return;
       if (isDocumentFocus && document.querySelector('[role="dialog"]')) return;
 
@@ -1109,9 +1577,16 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     }
   };
 
-  const handleApplyOfficialFormat = (explicitPreset?: OfficialLayoutPreset) => {
+  const handleApplyOfficialFormat = (
+    explicitPreset?: OfficialLayoutPreset,
+    formatStylePatch?: Partial<OfficialFormatStyle>
+  ) => {
     if (!activeDraft || anyWriteBusy || aiProofreadBusy) return;
-    const formatted = applyOfficialDocFormat(activeDraft, explicitPreset);
+    const formatted = applyOfficialDocFormat(
+      activeDraft,
+      explicitPreset,
+      formatStylePatch
+    );
     officialDocStore.updateActiveDraft(
       {
         kind: formatted.kind,
@@ -1126,6 +1601,26 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     setCurrentPage(1);
     canvasRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     ctx.ui.toast(formatted.changes.slice(0, 4).join(" · "), "success");
+  };
+
+  const handleUpdateFormatStyle = (patch: Partial<OfficialFormatStyle>) => {
+    if (!activeDraft || anyWriteBusy || aiProofreadBusy) return;
+    const merged = resolveOfficialFormatStyle({
+      ...activeDraft.meta,
+      formatStyle: {
+        ...resolveOfficialFormatStyle(activeDraft.meta),
+        ...patch,
+      },
+    });
+    officialDocStore.updateActiveDraft(
+      {
+        meta: {
+          ...activeDraft.meta,
+          formatStyle: merged,
+        },
+      },
+      { immediateHistory: true }
+    );
   };
 
   // Home: AI Draft from key points (with doc-kind skeleton, length tier & multi-file references)
@@ -1718,19 +2213,31 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
           const offsetInFlow =
             (mark.getBoundingClientRect().top - flow.getBoundingClientRect().top) /
             zoomDiv;
-          const targetPage = Math.max(
-            1,
-            Math.min(pageCount, Math.floor(Math.max(0, offsetInFlow) / A4_PRINTABLE_HEIGHT_PX) + 1)
-          );
+          const targetIdx = findSliceIndexForY(pageSlices, Math.max(0, offsetInFlow));
+          const targetPage = targetIdx + 1;
+          const slice = pageSlices[targetIdx] ?? pageSlices[0];
           if (!isMobile) {
             setCurrentPage(targetPage);
+            setActiveEditPage(targetPage);
           }
           if (canvas) {
             if (!isMobile && pageViewMode === "paged") {
               const withinPageY =
-                offsetInFlow - (targetPage - 1) * A4_PRINTABLE_HEIGHT_PX;
+                A4_MARGIN_TOP_PX + Math.max(0, offsetInFlow - slice.startY);
               canvas.scrollTo({
                 top: Math.max(0, withinPageY * zoomDiv - canvas.clientHeight * 0.35),
+                behavior: "smooth",
+              });
+            } else if (!isMobile && pageViewMode === "continuous") {
+              const stackOffsetTop = stackRef.current?.offsetTop ?? 24;
+              const targetCanvasY =
+                stackOffsetTop +
+                (targetIdx * A4_SHEET_STRIDE_PX +
+                  A4_MARGIN_TOP_PX +
+                  Math.max(0, offsetInFlow - slice.startY)) *
+                  zoomDiv;
+              canvas.scrollTo({
+                top: Math.max(0, targetCanvasY - canvas.clientHeight * 0.38),
                 behavior: "smooth",
               });
             } else {
@@ -1751,22 +2258,34 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       if (canvas && latestText.length > 0 && flow) {
         const ratio = safeStart / latestText.length;
         const estimatedY = ratio * flow.scrollHeight;
-        const targetPage = Math.max(
-          1,
-          Math.min(pageCount, Math.floor(estimatedY / A4_PRINTABLE_HEIGHT_PX) + 1)
-        );
+        const targetIdx = findSliceIndexForY(pageSlices, estimatedY);
+        const targetPage = targetIdx + 1;
+        const slice = pageSlices[targetIdx] ?? pageSlices[0];
         if (!isMobile) {
           setCurrentPage(targetPage);
+          setActiveEditPage(targetPage);
         }
-        if (pageViewMode === "continuous" || isMobile) {
+        if (pageViewMode === "continuous" && !isMobile) {
+          const stackOffsetTop = stackRef.current?.offsetTop ?? 24;
+          const targetCanvasY =
+            stackOffsetTop +
+            (targetIdx * A4_SHEET_STRIDE_PX +
+              A4_MARGIN_TOP_PX +
+              Math.max(0, estimatedY - slice.startY)) *
+              effectiveZoom;
           canvas.scrollTo({
-            top: Math.max(0, estimatedY * effectiveZoom - canvas.clientHeight * 0.35),
+            top: Math.max(0, targetCanvasY - canvas.clientHeight * 0.35),
+            behavior: "smooth",
+          });
+        } else if (isMobile) {
+          canvas.scrollTo({
+            top: Math.max(0, estimatedY - canvas.clientHeight * 0.35),
             behavior: "smooth",
           });
         }
       }
     },
-    [activeDraft?.text, formattedPreview, isMobile, effectiveZoom, pageCount, pageViewMode]
+    [activeDraft?.text, formattedPreview, isMobile, effectiveZoom, pageSlices, pageViewMode]
   );
 
   // Execute deferred locate (page jump + scroll) after exiting formattedPreview
@@ -2148,10 +2667,16 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   };
 
   const homeKindGuide = DOC_KIND_GUIDES[homeKind];
+  const activeFormatStyle = useMemo(
+    () => resolveOfficialFormatStyle(activeDraft?.meta),
+    [activeDraft?.meta]
+  );
+  const localFontStatus = useMemo(() => detectOfficialFontStatus(), []);
 
   return (
     <div
       className="od-root"
+      data-od-font-profile={activeFormatStyle.fontProfile}
       ref={rootRef}
       style={{ position: "relative" }}
       onDragOver={handleHtmlDragOver}
@@ -2758,6 +3283,115 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                       </button>
                     );
                   })}
+
+                  <div className="od-format-prefs">
+                    <div className="od-format-prefs-head">
+                      {t("format.prefsTitle")}
+                    </div>
+
+                    <div className="od-format-pref-row">
+                      <span className="od-format-pref-label">
+                        {t("format.fontProfile")}
+                      </span>
+                      <div className="od-format-pref-pills">
+                        {(
+                          [
+                            ["gb2312", t("format.fontGb2312")],
+                            ["standard", t("format.fontStandard")],
+                          ] as Array<[OfficialFontProfile, string]>
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            aria-pressed={activeFormatStyle.fontProfile === val}
+                            onClick={() =>
+                              handleUpdateFormatStyle({ fontProfile: val })
+                            }
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="od-format-pref-row">
+                      <span className="od-format-pref-label">
+                        {t("format.h2Style")}
+                      </span>
+                      <div className="od-format-pref-pills">
+                        {(
+                          [
+                            ["kaiti", t("format.h2Kaiti")],
+                            ["kaiti-bold", t("format.h2KaitiBold")],
+                            ["fangsong-bold", t("format.h2FangsongBold")],
+                            ["fangsong", t("format.h2Fangsong")],
+                          ] as Array<[OfficialH2Style, string]>
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            aria-pressed={activeFormatStyle.h2Style === val}
+                            onClick={() =>
+                              handleUpdateFormatStyle({ h2Style: val })
+                            }
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="od-format-pref-row">
+                      <span className="od-format-pref-label">
+                        {t("format.h3Style")}
+                      </span>
+                      <div className="od-format-pref-pills">
+                        {(
+                          [
+                            ["fangsong-bold", t("format.h3Bold")],
+                            ["fangsong", t("format.h3Regular")],
+                          ] as Array<[OfficialH3Style, string]>
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            aria-pressed={activeFormatStyle.h3Style === val}
+                            onClick={() =>
+                              handleUpdateFormatStyle({ h3Style: val })
+                            }
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="od-format-pref-row">
+                      <span className="od-format-pref-label">
+                        {t("format.redStar")}
+                      </span>
+                      <div className="od-format-pref-pills">
+                        <button
+                          type="button"
+                          aria-pressed={activeFormatStyle.redStar}
+                          onClick={() =>
+                            handleUpdateFormatStyle({ redStar: true })
+                          }
+                        >
+                          {t("format.redStarOn")}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={!activeFormatStyle.redStar}
+                          onClick={() =>
+                            handleUpdateFormatStyle({ redStar: false })
+                          }
+                        >
+                          {t("format.redStarOff")}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -2767,7 +3401,10 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                 type="button"
                 className="od-btn-sm"
                 aria-pressed={formattedPreview}
-                onClick={() => setFormattedPreview((v) => !v)}
+                onClick={() => {
+                  setActiveEditPage(currentPage);
+                  setFormattedPreview((v) => !v);
+                }}
                 title={
                   formattedPreview
                     ? tr("切换回编辑原文", "Switch back to edit mode")
@@ -2902,14 +3539,21 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                 onScroll={(e) => {
                   setFloatAnchor(null);
                   if (!isMobile && pageViewMode === "continuous") {
-                    const top = e.currentTarget.scrollTop;
-                    const pageH = A4_PRINTABLE_HEIGHT_PX * effectiveZoom;
+                    const stackOffsetTop = stackRef.current?.offsetTop ?? 24;
+                    const top = Math.max(0, e.currentTarget.scrollTop - Math.max(0, stackOffsetTop - 24));
+                    const strideH = A4_SHEET_STRIDE_PX * effectiveZoom;
                     const inferred = Math.max(
                       1,
-                      Math.min(pageCount, Math.floor((top + pageH * 0.35) / pageH) + 1)
+                      Math.min(pageCount, Math.floor((top + strideH * 0.35) / strideH) + 1)
                     );
                     if (inferred !== currentPage) {
                       setCurrentPage(inferred);
+                    }
+                    const activeEl = document.activeElement;
+                    const isEditingText =
+                      activeEl === bodyRef.current || activeEl === titleRef.current;
+                    if (!isEditingText && !bodyDragActiveRef.current && inferred !== activeEditPage) {
+                      setActiveEditPage(inferred);
                     }
                   }
                 }}
@@ -2918,6 +3562,10 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                   <div style={{ maxWidth: 794, width: "100%", margin: "0 auto" }}>
                     <RedHeaderForm
                       meta={activeDraft.meta}
+                      preset={resolveEffectiveLayoutPreset(
+                        activeDraft.kind,
+                        activeDraft.meta
+                      )}
                       isEn={isEn}
                       disabled={writeBusy}
                       onChange={handleMetaChange}
@@ -2925,423 +3573,907 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                   </div>
                 )}
 
-                <section
-                  className={
-                    isMobile
-                      ? "od-page"
-                      : `od-page od-page-a4 ${
-                          pageViewMode === "paged"
-                            ? "od-page-a4-paged"
-                            : "od-page-a4-continuous"
-                        }`
-                  }
-                  style={
-                    isMobile
-                      ? undefined
-                      : ({
-                          zoom: effectiveZoom,
-                        } as React.CSSProperties)
-                  }
-                >
-                  {!isMobile && <div className="od-a4-margin-top" />}
+                {(() => {
+                  const effectivePreset = resolveEffectiveLayoutPreset(
+                    activeDraft.kind,
+                    activeDraft.meta
+                  );
+                  const presetDesc = getLayoutPresetDescriptor(effectivePreset);
+                  const isLetter = effectivePreset === "letter";
+                  const isUpward = effectivePreset === "upward";
+                  const isMinutes = effectivePreset === "minutes";
+                  const showRedHeader = effectivePreset !== "plain";
+                  const activeMarginTopPx = isLetter
+                    ? A4_LETTER_MARGIN_TOP_PX
+                    : A4_MARGIN_TOP_PX;
 
-                  <div
-                    className={isMobile ? "" : "od-a4-window"}
-                    onScroll={(e) => {
-                      if (
-                        !isMobile &&
-                        pageViewMode === "paged" &&
-                        e.currentTarget.scrollTop !== 0
-                      ) {
-                        e.currentTarget.scrollTop = 0;
+                  const h2ClassName =
+                    activeFormatStyle.h2Style === "kaiti-bold"
+                      ? "od-fmt-h2 od-fmt-h2-kaiti-bold"
+                      : activeFormatStyle.h2Style === "fangsong-bold"
+                        ? "od-fmt-h2 od-fmt-h2-fangsong-bold"
+                        : activeFormatStyle.h2Style === "fangsong"
+                          ? "od-fmt-h2 od-fmt-h2-fangsong"
+                          : "od-fmt-h2 od-fmt-h2-kaiti";
+                  const h3ClassName =
+                    activeFormatStyle.h3Style === "fangsong"
+                      ? "od-fmt-h3 od-fmt-h3-regular"
+                      : "od-fmt-h3 od-fmt-h3-bold";
+
+                  const renderRangeWithHighlights = (
+                    text: string,
+                    rangeStart: number,
+                    rangeEnd: number
+                  ): React.ReactNode => {
+                    if (rangeEnd <= rangeStart) return null;
+                    if (highlightSegments.length === 0) {
+                      return text.slice(rangeStart, rangeEnd);
+                    }
+                    const nodes: React.ReactNode[] = [];
+                    let cursor = rangeStart;
+                    for (let i = 0; i < highlightSegments.length; i++) {
+                      const seg: TextHighlightSegment = highlightSegments[i];
+                      if (seg.end <= rangeStart) continue;
+                      if (seg.start >= rangeEnd) break;
+                      const overlapStart = Math.max(rangeStart, seg.start);
+                      const overlapEnd = Math.min(rangeEnd, seg.end);
+                      if (overlapStart > cursor) {
+                        nodes.push(
+                          <React.Fragment key={`p-${cursor}`}>
+                            {text.slice(cursor, overlapStart)}
+                          </React.Fragment>
+                        );
                       }
-                    }}
-                  >
-                    <div
-                      ref={flowRef}
-                      className={isMobile ? "" : "od-a4-flow"}
-                      style={
-                        !isMobile && pageViewMode === "paged"
-                          ? {
-                              top: -((currentPage - 1) * A4_PRINTABLE_HEIGHT_PX),
-                            }
-                          : undefined
+                      const sliceText = text.slice(overlapStart, overlapEnd);
+                      if (seg.kind === "plain") {
+                        nodes.push(
+                          <React.Fragment key={`s-${overlapStart}`}>
+                            {sliceText}
+                          </React.Fragment>
+                        );
+                      } else {
+                        const cls =
+                          seg.kind === "polishing"
+                            ? "od-mark-polishing"
+                            : seg.kind === "flash"
+                              ? "od-mark-flash"
+                              : seg.kind === "selection"
+                                ? "od-mark-sel"
+                                : seg.kind === "error"
+                                  ? "od-mark-error"
+                                  : seg.kind === "warning"
+                                    ? "od-mark-warning"
+                                    : "od-mark-info";
+                        nodes.push(
+                          <mark
+                            key={`m-${overlapStart}-${i}`}
+                            className={cls}
+                            data-issue-id={seg.issueId}
+                            data-at={seg.issueAt}
+                            onClick={(e) => {
+                              if (!seg.issueId) return;
+                              e.stopPropagation();
+                              setPanelTab("proofread");
+                              if (panelCollapsed && !isMobile) {
+                                setPanelCollapsed(false);
+                              }
+                            }}
+                          >
+                            {sliceText}
+                          </mark>
+                        );
                       }
-                    >
-                      {!isMobile &&
-                        pageViewMode === "continuous" &&
-                        pageCount > 1 && (
-                          <div className="od-a4-break-guides" aria-hidden="true">
-                            {Array.from({ length: pageCount - 1 }, (_, i) => (
+                      cursor = overlapEnd;
+                    }
+                    if (cursor < rangeEnd) {
+                      nodes.push(
+                        <React.Fragment key={`t-${cursor}`}>
+                          {text.slice(cursor, rangeEnd)}
+                        </React.Fragment>
+                      );
+                    }
+                    return nodes.length > 0 ? nodes : text.slice(rangeStart, rangeEnd);
+                  };
+
+                  const renderFormattedBody = (pageNum?: number) => {
+                    const rawText = activeDraft.text;
+                    const lineSpans: Array<{ start: number; end: number }> = [];
+                    const nlRe = /\r\n|\r|\n/g;
+                    let lastIdx = 0;
+                    let nlMatch: RegExpExecArray | null;
+                    while ((nlMatch = nlRe.exec(rawText)) !== null) {
+                      lineSpans.push({ start: lastIdx, end: nlMatch.index });
+                      lastIdx = nlMatch.index + nlMatch[0].length;
+                    }
+                    lineSpans.push({ start: lastIdx, end: rawText.length });
+                    const classifiedLines = classifyOfficialLines(
+                      lineSpans.map((sp) => rawText.slice(sp.start, sp.end)).join("\n")
+                    );
+
+                    const elements: React.ReactNode[] = [];
+                    let i = 0;
+                    while (i < classifiedLines.length) {
+                      const seg = classifiedLines[i];
+                      const span = lineSpans[i] ?? { start: 0, end: 0 };
+                      const lineStart = span.start;
+                      const lineEnd = span.end;
+
+                      if (!seg.raw.trim()) {
+                        elements.push(<div key={`b-${i}`} className="od-fmt-blank" />);
+                        i++;
+                        continue;
+                      }
+
+                      // Group consecutive pipe-separated table rows into a crisp official table
+                      if (seg.type === "table") {
+                        const tableRows: string[][] = [];
+                        const tableStartIdx = i;
+                        while (
+                          i < classifiedLines.length &&
+                          classifiedLines[i].type === "table"
+                        ) {
+                          const rowRaw = classifiedLines[i].raw
+                            .trim()
+                            .replace(/^\|/, "")
+                            .replace(/\|$/, "");
+                          const cells = rowRaw
+                            .split(/\s*[|｜]\s*/)
+                            .map((c) => c.trim());
+                          const isMdSep = cells.every((c) => /^:?-+:?$/.test(c));
+                          if (!isMdSep && cells.length >= 2) {
+                            tableRows.push(cells);
+                          }
+                          i++;
+                        }
+                        if (tableRows.length > 0) {
+                          const colCount = Math.max(...tableRows.map((r) => r.length));
+                          const [headRow, ...bodyRows] = tableRows;
+                          elements.push(
+                            <table key={`tbl-${tableStartIdx}`} className="od-fmt-table">
+                              <thead>
+                                <tr>
+                                  {Array.from({ length: colCount }).map((_, cIdx) => (
+                                    <th key={cIdx}>{headRow[cIdx] ?? ""}</th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              {bodyRows.length > 0 && (
+                                <tbody>
+                                  {bodyRows.map((row, rIdx) => (
+                                    <tr key={rIdx}>
+                                      {Array.from({ length: colCount }).map((_, cIdx) => (
+                                        <td key={cIdx}>{row[cIdx] ?? ""}</td>
+                                      ))}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              )}
+                            </table>
+                          );
+                        }
+                        continue;
+                      }
+
+                      if (seg.type === "h1" && seg.lead) {
+                        const leadEnd = lineStart + seg.lead.length;
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p">
+                            <span className="od-fmt-h1">
+                              {renderRangeWithHighlights(rawText, lineStart, leadEnd)}
+                            </span>
+                            {seg.rest
+                              ? renderRangeWithHighlights(rawText, leadEnd, lineEnd)
+                              : null}
+                          </p>
+                        );
+                      } else if (seg.type === "h2" && seg.lead) {
+                        const leadEnd = lineStart + seg.lead.length;
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p">
+                            <span className={h2ClassName}>
+                              {renderRangeWithHighlights(rawText, lineStart, leadEnd)}
+                            </span>
+                            {seg.rest
+                              ? renderRangeWithHighlights(rawText, leadEnd, lineEnd)
+                              : null}
+                          </p>
+                        );
+                      } else if (seg.type === "h3" && seg.lead) {
+                        const leadEnd = lineStart + seg.lead.length;
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p">
+                            <span className={h3ClassName}>
+                              {renderRangeWithHighlights(rawText, lineStart, leadEnd)}
+                            </span>
+                            {seg.rest
+                              ? renderRangeWithHighlights(rawText, leadEnd, lineEnd)
+                              : null}
+                          </p>
+                        );
+                      } else if (seg.type === "h4" && seg.lead) {
+                        const leadEnd = lineStart + seg.lead.length;
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p">
+                            <span className="od-fmt-h4">
+                              {renderRangeWithHighlights(rawText, lineStart, leadEnd)}
+                            </span>
+                            {seg.rest
+                              ? renderRangeWithHighlights(rawText, leadEnd, lineEnd)
+                              : null}
+                          </p>
+                        );
+                      } else if (seg.type === "attachment") {
+                        const trimmedStart =
+                          lineStart + (seg.raw.length - seg.raw.replace(/^[\u3000 ]+/, "").length);
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p od-fmt-attach">
+                            {renderRangeWithHighlights(rawText, trimmedStart, lineEnd)}
+                          </p>
+                        );
+                      } else if (seg.type === "attachment-item") {
+                        const trimmedStart =
+                          lineStart + (seg.raw.length - seg.raw.replace(/^[\u3000 ]+/, "").length);
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p od-fmt-attach-item">
+                            {renderRangeWithHighlights(rawText, trimmedStart, lineEnd)}
+                          </p>
+                        );
+                      } else {
+                        elements.push(
+                          <p key={`p-${i}`} className="od-fmt-p">
+                            {renderRangeWithHighlights(rawText, lineStart, lineEnd)}
+                          </p>
+                        );
+                      }
+                      i++;
+                    }
+
+                    return (
+                      <div
+                        className="od-fmt-body-sheet"
+                        onDoubleClick={() => {
+                          if (typeof pageNum === "number") {
+                            setCurrentPage(pageNum);
+                            setActiveEditPage(pageNum);
+                          }
+                          setFormattedPreview(false);
+                        }}
+                        title={tr(
+                          "双击正文或点击顶栏「编辑原文」返回编辑态",
+                          "Double-click to switch back to edit mode"
+                        )}
+                      >
+                        {elements}
+                      </div>
+                    );
+                  };
+
+                  const usingGbFonts =
+                    activeFormatStyle.fontProfile === "gb2312" &&
+                    localFontStatus.hasFangSongGb &&
+                    localFontStatus.hasXiaobiaosong;
+                  const detectedFontLabel = (() => {
+                    if (activeFormatStyle.fontProfile === "standard") {
+                      return isEn
+                        ? "Standard Windows/WPS Fonts (FangSong · KaiTi)"
+                        : "通用字体档：华文中宋 · 仿宋 · 楷体";
+                    }
+                    if (usingGbFonts) {
+                      return isEn
+                        ? "GB/T 9704 Fonts Ready (FZXiaoBiaoSong · FangSong_GB2312)"
+                        : "国标字体已就绪：方正小标宋 · 仿宋_GB2312 · 楷体_GB2312";
+                    }
+                    const parts: string[] = [];
+                    parts.push(
+                      localFontStatus.hasXiaobiaosong
+                        ? "方正小标宋"
+                        : isEn
+                          ? "Zhongsong/SimSun"
+                          : "华文中宋/宋体"
+                    );
+                    parts.push(
+                      localFontStatus.hasFangSongGb
+                        ? "仿宋_GB2312"
+                        : localFontStatus.hasFangSong
+                          ? isEn
+                            ? "FangSong"
+                            : "仿宋(系统)"
+                          : "Serif"
+                    );
+                    parts.push(
+                      localFontStatus.hasKaiTiGb
+                        ? "楷体_GB2312"
+                        : localFontStatus.hasKaiTi
+                          ? isEn
+                            ? "KaiTi"
+                            : "楷体(系统)"
+                          : "Serif"
+                    );
+                    return isEn
+                      ? `Fallback active: ${parts.join(" · ")}`
+                      : `已匹配本机字体：${parts.join(" · ")}`;
+                  })();
+
+                  const formattedBannerNode =
+                    formattedPreview && !isMobile ? (
+                      <div className="od-fmt-banner" style={{ maxWidth: 794, width: "100%", margin: "0 auto" }}>
+                        <div className="od-fmt-banner-info">
+                          <span className="od-fmt-banner-preset">
+                            {isEn ? presetDesc.shortEn : presetDesc.shortZh}
+                          </span>
+                          <span
+                            className={`od-fmt-banner-chip${usingGbFonts ? "" : " is-fallback"}`}
+                            title={tr(
+                              "可在「一键排版 ▾」中切换国标 GB2312 与 Windows 通用字体档位及二/三级标题样式",
+                              "Adjust font profile and H2/H3 heading styles in the Auto Format menu"
+                            )}
+                          >
+                            {detectedFontLabel}
+                          </span>
+                        </div>
+                        <div className="od-fmt-banner-actions">
+                          <button
+                            type="button"
+                            className="od-fmt-banner-btn"
+                            onClick={() => {
+                              setActiveEditPage(currentPage);
+                              setFormattedPreview(false);
+                            }}
+                          >
+                            <Pencil />
+                            <span>{t("format.bannerExitPreview")}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : null;
+
+                  const renderDocumentFlow = (
+                    flowMode: "live" | "passive" | "formatted",
+                    sheetPageNum?: number
+                  ) => (
+                    <>
+                      {showRedHeader ? (
+                        <>
+                          <div
+                            className={`od-paper-redhead${
+                              isLetter ? " od-paper-redhead-letter" : ""
+                            }`}
+                            onClick={() => setRedHeaderFormOpen(true)}
+                            style={{ cursor: "pointer", whiteSpace: "pre-line" }}
+                            title={tr("点击编辑版头红头信息", "Click to edit red-header metadata")}
+                          >
+                            {activeDraft.meta.header ||
+                              (isMinutes
+                                ? tr("XX 会议纪要（点击填写）", "Meeting Minutes Banner")
+                                : tr("发文机关标志（点击填写）", "Issuing Authority Banner"))}
+                          </div>
+
+                          {isLetter ? (
+                            <>
+                              <div className="od-paper-redline-double" />
+                              {activeDraft.meta.docNo && (
+                                <div
+                                  className="od-paper-docno od-paper-docno-right"
+                                  onClick={() => setRedHeaderFormOpen(true)}
+                                  style={{ cursor: "pointer" }}
+                                >
+                                  {activeDraft.meta.docNo}
+                                </div>
+                              )}
+                            </>
+                          ) : isUpward && activeDraft.meta.issuer?.trim() ? (
+                            <>
                               <div
-                                key={i + 1}
-                                className="od-a4-break-line"
-                                style={{
-                                  top: (i + 1) * A4_PRINTABLE_HEIGHT_PX,
-                                }}
+                                className="od-paper-upward-row"
+                                onClick={() => setRedHeaderFormOpen(true)}
+                                style={{ cursor: "pointer" }}
+                                title={tr("点击编辑发文字号与签发人", "Click to edit doc no. and issuer")}
                               >
-                                <span className="od-a4-break-pill">
-                                  {tr(
-                                    `第 ${i + 1} 页结束 · 第 ${i + 2} 页`,
-                                    `End of p.${i + 1} · Page ${i + 2}`
-                                  )}
+                                <span>{activeDraft.meta.docNo}</span>
+                                <span>
+                                  {tr("签发人：", "Issuer: ")}
+                                  <span className="od-paper-issuer-name">
+                                    {activeDraft.meta.issuer}
+                                  </span>
                                 </span>
                               </div>
-                            ))}
-                          </div>
-                        )}
-
-                      {(() => {
-                        const effectivePreset = resolveEffectiveLayoutPreset(
-                          activeDraft.kind,
-                          activeDraft.meta
-                        );
-                        const isLetter = effectivePreset === "letter";
-                        const isUpward = effectivePreset === "upward";
-                        const isMinutes = effectivePreset === "minutes";
-                        const showRedHeader = effectivePreset !== "plain";
-
-                        return (
-                          <>
-                            {showRedHeader ? (
-                              <>
-                                <div
-                                  className={`od-paper-redhead${
-                                    isLetter ? " od-paper-redhead-letter" : ""
-                                  }`}
-                                  onClick={() => setRedHeaderFormOpen(true)}
-                                  style={{ cursor: "pointer", whiteSpace: "pre-line" }}
-                                  title={tr("点击编辑版头红头信息", "Click to edit red-header metadata")}
-                                >
-                                  {activeDraft.meta.header ||
-                                    (isMinutes
-                                      ? tr("XX 会议纪要（点击填写）", "Meeting Minutes Banner")
-                                      : tr("发文机关标志（点击填写）", "Issuing Authority Banner"))}
-                                </div>
-
-                                {isLetter ? (
-                                  <>
-                                    <div className="od-paper-redline-double" />
-                                    {activeDraft.meta.docNo && (
-                                      <div
-                                        className="od-paper-docno od-paper-docno-right"
-                                        onClick={() => setRedHeaderFormOpen(true)}
-                                        style={{ cursor: "pointer" }}
-                                      >
-                                        {activeDraft.meta.docNo}
-                                      </div>
-                                    )}
-                                  </>
-                                ) : isUpward && activeDraft.meta.issuer?.trim() ? (
-                                  <>
-                                    <div
-                                      className="od-paper-upward-row"
-                                      onClick={() => setRedHeaderFormOpen(true)}
-                                      style={{ cursor: "pointer" }}
-                                      title={tr("点击编辑发文字号与签发人", "Click to edit doc no. and issuer")}
-                                    >
-                                      <span>{activeDraft.meta.docNo}</span>
-                                      <span>
-                                        {tr("签发人：", "Issuer: ")}
-                                        <span className="od-paper-issuer-name">
-                                          {activeDraft.meta.issuer}
-                                        </span>
-                                      </span>
-                                    </div>
-                                    <div className="od-paper-redline" />
-                                  </>
-                                ) : (
-                                  <>
-                                    {activeDraft.meta.docNo && (
-                                      <div
-                                        className="od-paper-docno"
-                                        onClick={() => setRedHeaderFormOpen(true)}
-                                        style={{ cursor: "pointer" }}
-                                      >
-                                        {activeDraft.meta.docNo}
-                                      </div>
-                                    )}
-                                    <div className="od-paper-redline" />
-                                  </>
-                                )}
-                              </>
-                            ) : (
-                              activeDraft.meta.docNo && (
+                              <div className="od-paper-redline" />
+                            </>
+                          ) : (
+                            <>
+                              {activeDraft.meta.docNo && (
                                 <div
                                   className="od-paper-docno"
                                   onClick={() => setRedHeaderFormOpen(true)}
                                   style={{ cursor: "pointer" }}
-                                  title={tr("点击编辑发文字号与版式要素", "Click to edit layout metadata")}
                                 >
                                   {activeDraft.meta.docNo}
                                 </div>
-                              )
-                            )}
-
-                            <textarea
-                              key="od-editor-title-input"
-                              ref={titleRef}
-                              rows={1}
-                              className="od-title"
-                              aria-label={t("field.title")}
-                              placeholder={t("editor.titlePlaceholder")}
-                              value={activeDraft.title}
-                              readOnly={writeBusy || formattedPreview}
-                              onChange={(e) =>
-                                officialDocStore.updateActiveDraft({ title: e.target.value })
-                              }
-                            />
-
-                            {!isMinutes && activeDraft.meta.recipient && (
-                              <div
-                                className="od-paper-recipient"
-                                onClick={() => setRedHeaderFormOpen(true)}
-                                style={{ cursor: "pointer" }}
-                                title={tr("点击编辑主送机关", "Click to edit recipient")}
-                              >
-                                {activeDraft.meta.recipient}
-                              </div>
-                            )}
-
-                            {formattedPreview ? (
-                              <div
-                                className="od-fmt-body-sheet"
-                                onDoubleClick={() => setFormattedPreview(false)}
-                                title={tr(
-                                  "双击正文或点击顶栏「编辑原文」返回编辑态",
-                                  "Double-click to switch back to edit mode"
-                                )}
-                              >
-                                {activeDraft.text
-                                  .replace(/\r\n?/g, "\n")
-                                  .split("\n")
-                                  .map((rawLine, idx) => {
-                                    if (!rawLine.trim()) {
-                                      return <div key={idx} className="od-fmt-blank" />;
-                                    }
-                                    const seg = classifyOfficialParagraph(rawLine);
-                                    if (seg.type === "h1" && seg.lead) {
-                                      return (
-                                        <p key={idx} className="od-fmt-p">
-                                          <span className="od-fmt-h1">{seg.lead}</span>
-                                          {seg.rest}
-                                        </p>
-                                      );
-                                    }
-                                    if (seg.type === "h2" && seg.lead) {
-                                      return (
-                                        <p key={idx} className="od-fmt-p">
-                                          <span className="od-fmt-h2">{seg.lead}</span>
-                                          {seg.rest}
-                                        </p>
-                                      );
-                                    }
-                                    if (seg.type === "h3" && seg.lead) {
-                                      return (
-                                        <p key={idx} className="od-fmt-p">
-                                          <span className="od-fmt-h3">{seg.lead}</span>
-                                          {seg.rest}
-                                        </p>
-                                      );
-                                    }
-                                    return (
-                                      <p key={idx} className="od-fmt-p">
-                                        {rawLine}
-                                      </p>
-                                    );
-                                  })}
-                              </div>
-                            ) : (
-                              <div className="od-body">
-                                <div aria-hidden="true" ref={mirrorRef} className="od-mirror">
-                                  {renderMirrorContent()}
-                                </div>
-                                <textarea
-                                  ref={bodyRef}
-                                  aria-label={t("field.body")}
-                                  placeholder={t("editor.bodyPlaceholder")}
-                                  readOnly={writeBusy || followUpBusy || aiProofreadBusy}
-                                  value={activeDraft.text}
-                                  onMouseDown={() => {
-                                    bodyDragActiveRef.current = true;
-                                  }}
-                                  onBlur={() => {
-                                    setFloatAnchor(null);
-                                  }}
-                                  onChange={(e) => {
-                                    const nextVal = e.target.value;
-                                    const nextCaret = e.currentTarget.selectionStart;
-                                    officialDocStore.updateActiveDraft({ text: nextVal });
-                                    setCaretPos(nextCaret);
-                                    setCandidate(null);
-                                    setFloatAnchor(null);
-                                    triggerBodyFlash(null);
-                                    if (
-                                      !isMobile &&
-                                      pageViewMode === "paged" &&
-                                      nextCaret >= nextVal.length - 2
-                                    ) {
-                                      requestAnimationFrame(() => {
-                                        const h = flowRef.current?.scrollHeight ?? 0;
-                                        const total = Math.max(
-                                          1,
-                                          Math.ceil(Math.max(0, h - 12) / A4_PRINTABLE_HEIGHT_PX)
-                                        );
-                                        if (total > currentPage) {
-                                          setCurrentPage(total);
-                                        }
-                                      });
-                                    }
-                                  }}
-                                  onKeyUp={(e) => {
-                                    setCaretPos(e.currentTarget.selectionStart);
-                                  }}
-                                  onMouseUp={(e) => {
-                                    bodyDragActiveRef.current = false;
-                                    const el = e.currentTarget;
-                                    const start = el.selectionStart;
-                                    const end = el.selectionEnd;
-                                    setCaretPos(start);
-                                    if (
-                                      !isMobile &&
-                                      !anyWriteBusy &&
-                                      !aiProofreadBusy &&
-                                      end > start &&
-                                      activeDraft.text.slice(start, end).trim()
-                                    ) {
-                                      const barWidth = isEn ? 385 : 316;
-                                      const left = Math.max(
-                                        10,
-                                        Math.min(
-                                          e.clientX - barWidth / 2,
-                                          window.innerWidth - barWidth - 10
-                                        )
-                                      );
-                                      const top =
-                                        e.clientY - 46 > 12
-                                          ? e.clientY - 46
-                                          : Math.min(e.clientY + 14, window.innerHeight - 44);
-                                      setFloatAnchor({ left, top });
-                                    } else {
-                                      setFloatAnchor(null);
-                                    }
-                                  }}
-                                  onSelect={(e) => {
-                                    const { selectionStart: start, selectionEnd: end } =
-                                      e.currentTarget;
-                                    setCaretPos(start);
-                                    if (programmaticLocateRef.current) {
-                                      programmaticLocateRef.current = false;
-                                      return;
-                                    }
-                                    if (start !== end) {
-                                      setSelection({ start, end });
-                                    } else if (document.activeElement === e.currentTarget) {
-                                      setSelection(null);
-                                      setFloatAnchor(null);
-                                    }
-                                  }}
-                                />
-                              </div>
-                            )}
-
-                            {!isMinutes &&
-                              (activeDraft.meta.signer || activeDraft.meta.date) && (
-                                <div
-                                  className="od-paper-signoff"
-                                  onClick={() => setRedHeaderFormOpen(true)}
-                                  style={{ cursor: "pointer" }}
-                                  title={tr("点击编辑落款与成文日期", "Click to edit signer and date")}
-                                >
-                                  {activeDraft.meta.signer && (
-                                    <div>{activeDraft.meta.signer}</div>
-                                  )}
-                                  {activeDraft.meta.date && <div>{activeDraft.meta.date}</div>}
-                                </div>
                               )}
-
-                            {activeDraft.meta.footnote?.trim() && (
-                              <div
-                                className="od-paper-footnote"
-                                onClick={() => setRedHeaderFormOpen(true)}
-                                style={{ cursor: "pointer" }}
-                              >
-                                {(() => {
-                                  const raw = activeDraft.meta.footnote.trim();
-                                  const clean = raw
-                                    .replace(/^[（(]+/, "")
-                                    .replace(/[）)]+$/, "")
-                                    .trim();
-                                  return clean ? `（${clean}）` : raw;
-                                })()}
-                              </div>
-                            )}
-
-                            {(activeDraft.meta.cc?.trim() ||
-                              (!isLetter && activeDraft.meta.printInfo?.trim())) && (
-                              <div
-                                className={`od-paper-colophon${
-                                  isLetter ? " od-paper-colophon-letter" : ""
-                                }`}
-                                onClick={() => setRedHeaderFormOpen(true)}
-                                style={{ cursor: "pointer" }}
-                                title={tr("点击编辑版记抄送与印发信息", "Click to edit colophon")}
-                              >
-                                {activeDraft.meta.cc?.trim() && (
-                                  <div className="od-paper-colophon-row">
-                                    {tr("抄送：", "CC: ")}
-                                    {activeDraft.meta.cc
-                                      .trim()
-                                      .replace(/^抄送[：:]\s*/, "")
-                                      .replace(/[。．]+$/, "")}
-                                    。
-                                  </div>
-                                )}
-                                {!isLetter && activeDraft.meta.printInfo?.trim() && (
-                                  <div className="od-paper-colophon-row">
-                                    {activeDraft.meta.printInfo.trim()}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </>
-                        );
-                      })()}
-                    </div>
-                  </div>
-
-                  {!isMobile ? (
-                    <div className="od-a4-margin-bottom">
-                      {!(
-                        resolveEffectiveLayoutPreset(activeDraft.kind, activeDraft.meta) ===
-                          "letter" &&
-                        (pageViewMode === "paged"
-                          ? currentPage === 1
-                          : pageCount === 1)
-                      ) && (
-                        <span className="od-a4-page-num">
-                          {pageViewMode === "paged"
-                            ? `— ${currentPage} —`
-                            : pageCount > 1
-                              ? `— ${pageCount} —`
-                              : "— 1 —"}
-                        </span>
+                              {effectivePreset === "formal" && activeFormatStyle.redStar ? (
+                                <div className="od-paper-redline-star" aria-hidden="true">
+                                  <span>★</span>
+                                </div>
+                              ) : (
+                                <div className="od-paper-redline" />
+                              )}
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        activeDraft.meta.docNo && (
+                          <div
+                            className="od-paper-docno"
+                            onClick={() => setRedHeaderFormOpen(true)}
+                            style={{ cursor: "pointer" }}
+                            title={tr("点击编辑发文字号与版式要素", "Click to edit layout metadata")}
+                          >
+                            {activeDraft.meta.docNo}
+                          </div>
+                        )
                       )}
-                      <span className="od-a4-page-meta">
-                        A4 · {tr(`共 ${pageCount} 页`, `${pageCount}p`)}
-                      </span>
-                    </div>
-                  ) : (
-                    <small>
-                      {kindLabel(activeDraft.kind)}　·　
-                      {t("toolbar.charCount", {
-                        count: countBodyCharacters(activeDraft.text),
-                      })}
-                      {visibleIssues.length > 0 &&
-                        `　·　${t("proofread.issueCount", { count: visibleIssues.length })}`}
-                    </small>
-                  )}
-                </section>
+
+                      {flowMode === "live" ? (
+                        <textarea
+                          key="od-editor-title-input"
+                          ref={titleRef}
+                          rows={1}
+                          className="od-title"
+                          aria-label={t("field.title")}
+                          placeholder={t("editor.titlePlaceholder")}
+                          value={activeDraft.title}
+                          readOnly={writeBusy}
+                          onChange={(e) =>
+                            officialDocStore.updateActiveDraft({ title: e.target.value })
+                          }
+                        />
+                      ) : (
+                        <div
+                          className="od-title od-title-mirror"
+                          style={
+                            flowMode === "passive"
+                              ? { minHeight: titleHeightPx }
+                              : undefined
+                          }
+                          onDoubleClick={
+                            flowMode === "formatted"
+                              ? () => {
+                                  if (typeof sheetPageNum === "number") {
+                                    setCurrentPage(sheetPageNum);
+                                    setActiveEditPage(sheetPageNum);
+                                  }
+                                  setFormattedPreview(false);
+                                }
+                              : undefined
+                          }
+                        >
+                          {activeDraft.title || (
+                            <span className="od-mirror-placeholder">
+                              {t("editor.titlePlaceholder")}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {!isMinutes && activeDraft.meta.recipient && (
+                        <div
+                          className="od-paper-recipient"
+                          onClick={() => setRedHeaderFormOpen(true)}
+                          style={{ cursor: "pointer" }}
+                          title={tr("点击编辑主送机关", "Click to edit recipient")}
+                        >
+                          {activeDraft.meta.recipient}
+                        </div>
+                      )}
+
+                      {flowMode === "formatted" ? (
+                        renderFormattedBody(sheetPageNum)
+                      ) : flowMode === "passive" ? (
+                        <div
+                          className="od-body od-body-passive"
+                          style={{ minHeight: bodyHeightPx }}
+                        >
+                          {activeDraft.text ? (
+                            renderMirrorContent()
+                          ) : (
+                            <span className="od-mirror-placeholder">
+                              {t("editor.bodyPlaceholder")}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="od-body">
+                          <div aria-hidden="true" ref={mirrorRef} className="od-mirror">
+                            {renderMirrorContent()}
+                          </div>
+                          <textarea
+                            ref={bodyRef}
+                            aria-label={t("field.body")}
+                            placeholder={t("editor.bodyPlaceholder")}
+                            readOnly={writeBusy || followUpBusy || aiProofreadBusy}
+                            value={activeDraft.text}
+                            onCompositionStart={() => {
+                              isComposingRef.current = true;
+                            }}
+                            onCompositionEnd={(e) => {
+                              isComposingRef.current = false;
+                              const pos = e.currentTarget.selectionStart;
+                              requestAnimationFrame(() => syncPageToCaret(pos));
+                            }}
+                            onMouseDown={() => {
+                              bodyDragActiveRef.current = true;
+                            }}
+                            onBlur={() => {
+                              setFloatAnchor(null);
+                            }}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              const nextCaret = e.currentTarget.selectionStart;
+                              officialDocStore.updateActiveDraft({ text: nextVal });
+                              setCaretPos(nextCaret);
+                              setCandidate(null);
+                              setFloatAnchor(null);
+                              triggerBodyFlash(null);
+                              if (!isMobile && !isComposingRef.current) {
+                                requestAnimationFrame(() => syncPageToCaret(nextCaret));
+                              }
+                            }}
+                            onKeyUp={(e) => {
+                              const pos = e.currentTarget.selectionStart;
+                              setCaretPos(pos);
+                              if (
+                                !isMobile &&
+                                (e.key === "ArrowUp" ||
+                                  e.key === "ArrowDown" ||
+                                  e.key === "ArrowLeft" ||
+                                  e.key === "ArrowRight" ||
+                                  e.key === "PageUp" ||
+                                  e.key === "PageDown" ||
+                                  e.key === "Home" ||
+                                  e.key === "End" ||
+                                  e.key === "Enter" ||
+                                  e.key === "Backspace")
+                              ) {
+                                requestAnimationFrame(() => syncPageToCaret(pos));
+                              }
+                            }}
+                            onMouseUp={(e) => {
+                              bodyDragActiveRef.current = false;
+                              const el = e.currentTarget;
+                              const start = el.selectionStart;
+                              const end = el.selectionEnd;
+                              setCaretPos(start);
+                              if (
+                                !isMobile &&
+                                !anyWriteBusy &&
+                                !aiProofreadBusy &&
+                                end > start &&
+                                activeDraft.text.slice(start, end).trim()
+                              ) {
+                                const barWidth = isEn ? 385 : 316;
+                                const left = Math.max(
+                                  10,
+                                  Math.min(
+                                    e.clientX - barWidth / 2,
+                                    window.innerWidth - barWidth - 10
+                                  )
+                                );
+                                const top =
+                                  e.clientY - 46 > 12
+                                    ? e.clientY - 46
+                                    : Math.min(e.clientY + 14, window.innerHeight - 44);
+                                setFloatAnchor({ left, top });
+                              } else {
+                                setFloatAnchor(null);
+                              }
+                            }}
+                            onSelect={(e) => {
+                              const { selectionStart: start, selectionEnd: end } =
+                                e.currentTarget;
+                              setCaretPos(start);
+                              if (programmaticLocateRef.current) {
+                                programmaticLocateRef.current = false;
+                                return;
+                              }
+                              if (start !== end) {
+                                setSelection({ start, end });
+                              } else if (document.activeElement === e.currentTarget) {
+                                setSelection(null);
+                                setFloatAnchor(null);
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {!isMinutes &&
+                        (activeDraft.meta.signer || activeDraft.meta.date) && (
+                          <div
+                            className="od-paper-signoff"
+                            onClick={() => setRedHeaderFormOpen(true)}
+                            style={{ cursor: "pointer" }}
+                            title={tr("点击编辑落款与成文日期", "Click to edit signer and date")}
+                          >
+                            {activeDraft.meta.signer && (
+                              <div>{activeDraft.meta.signer}</div>
+                            )}
+                            {activeDraft.meta.date && <div>{activeDraft.meta.date}</div>}
+                          </div>
+                        )}
+
+                      {activeDraft.meta.footnote?.trim() && (
+                        <div
+                          className="od-paper-footnote"
+                          onClick={() => setRedHeaderFormOpen(true)}
+                          style={{ cursor: "pointer" }}
+                        >
+                          {(() => {
+                            const raw = activeDraft.meta.footnote.trim();
+                            const clean = raw
+                              .replace(/^[（(]+/, "")
+                              .replace(/[）)]+$/, "")
+                              .trim();
+                            return clean ? `（${clean}）` : raw;
+                          })()}
+                        </div>
+                      )}
+
+                      {(activeDraft.meta.cc?.trim() ||
+                        (!isLetter && activeDraft.meta.printInfo?.trim())) && (
+                        <div
+                          className={`od-paper-colophon${
+                            isLetter ? " od-paper-colophon-letter" : ""
+                          }`}
+                          onClick={() => setRedHeaderFormOpen(true)}
+                          style={{ cursor: "pointer" }}
+                          title={tr("点击编辑版记抄送与印发信息", "Click to edit colophon")}
+                        >
+                          {activeDraft.meta.cc?.trim() && (
+                            <div className="od-paper-colophon-row">
+                              {tr("抄送：", "CC: ")}
+                              {activeDraft.meta.cc
+                                .trim()
+                                .replace(/^抄送[：:]\s*/, "")
+                                .replace(/[。．]+$/, "")}
+                              。
+                            </div>
+                          )}
+                          {!isLetter && activeDraft.meta.printInfo?.trim() && (
+                            <div className="od-paper-colophon-row">
+                              {activeDraft.meta.printInfo.trim()}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+
+                  // Mobile responsive single sheet
+                  if (isMobile) {
+                    return (
+                      <section className="od-page">
+                        <div ref={flowRef}>
+                          {renderDocumentFlow(formattedPreview ? "formatted" : "live")}
+                        </div>
+                        <small>
+                          {kindLabel(activeDraft.kind)}　·　
+                          {t("toolbar.charCount", {
+                            count: countBodyCharacters(activeDraft.text),
+                          })}
+                          {visibleIssues.length > 0 &&
+                            `　·　${t("proofread.issueCount", { count: visibleIssues.length })}`}
+                        </small>
+                      </section>
+                    );
+                  }
+
+                  // Desktop Paged A4 (single sheet, flip page by page)
+                  if (pageViewMode === "paged") {
+                    const safePageIdx = Math.max(0, Math.min(pageSlices.length - 1, currentPage - 1));
+                    const activeSlice = pageSlices[safePageIdx] ?? DEFAULT_PAGE_SLICES[0];
+                    const showPageNum = !(isLetter && safePageIdx === 0);
+
+                    return (
+                      <>
+                        {formattedBannerNode}
+                        <section
+                          data-a4-page={safePageIdx + 1}
+                          className={`od-page od-page-a4 od-page-a4-paged${
+                            isLetter ? " is-letter-preset" : ""
+                          }`}
+                          style={{ zoom: effectiveZoom } as React.CSSProperties}
+                        >
+                          <div className="od-a4-margin-top" />
+                          <div className="od-a4-window-slot">
+                            <div
+                              className="od-a4-clip"
+                              style={{ height: activeSlice.height }}
+                              onScroll={(e) => {
+                                if (e.currentTarget.scrollTop !== 0) {
+                                  e.currentTarget.scrollTop = 0;
+                                }
+                              }}
+                            >
+                              <div
+                                ref={flowRef}
+                                className="od-a4-flow"
+                                style={{ top: -activeSlice.startY }}
+                              >
+                                {renderDocumentFlow(
+                                  formattedPreview ? "formatted" : "live",
+                                  safePageIdx + 1
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="od-a4-margin-bottom">
+                            {showPageNum && (
+                              <span className="od-a4-page-num">
+                                {`— ${safePageIdx + 1} —`}
+                              </span>
+                            )}
+                            <span className="od-a4-page-meta">
+                              A4 · {tr(`共 ${pageCount} 页`, `${pageCount}p`)}
+                            </span>
+                          </div>
+                        </section>
+                      </>
+                    );
+                  }
+
+                  // Desktop Continuous Multi-Sheet A4 (Word / WPS discrete stacked A4 sheets)
+                  const safeEditIdx = Math.max(
+                    0,
+                    Math.min(pageSlices.length - 1, activeEditPage - 1)
+                  );
+                  const liveSlice = pageSlices[safeEditIdx] ?? DEFAULT_PAGE_SLICES[0];
+
+                  const handleActivatePassiveSheet = (
+                    e: React.MouseEvent<HTMLElement>,
+                    targetPageNum: number
+                  ) => {
+                    const targetEl = e.target as HTMLElement | null;
+                    if (
+                      targetEl?.closest(
+                        ".od-paper-redhead, .od-paper-docno, .od-paper-upward-row, .od-paper-recipient, .od-paper-signoff, .od-paper-footnote, .od-paper-colophon"
+                      )
+                    ) {
+                      return;
+                    }
+                    const clickedTitle = Boolean(targetEl?.closest(".od-title-mirror"));
+                    const passiveBodyEl =
+                      e.currentTarget.querySelector<HTMLElement>(".od-body-passive");
+                    const clickedOffset =
+                      !clickedTitle && passiveBodyEl
+                        ? resolveClickedBodyOffset(e.clientX, e.clientY, passiveBodyEl)
+                        : null;
+
+                    setActiveEditPage(targetPageNum);
+                    setCurrentPage(targetPageNum);
+
+                    requestAnimationFrame(() => {
+                      if (clickedTitle && titleRef.current) {
+                        titleRef.current.focus({ preventScroll: true });
+                        return;
+                      }
+                      const bodyEl = bodyRef.current;
+                      if (!bodyEl) return;
+                      bodyEl.focus({ preventScroll: true });
+                      if (clickedOffset !== null) {
+                        const clamped = Math.max(
+                          0,
+                          Math.min(clickedOffset, activeDraft.text.length)
+                        );
+                        bodyEl.setSelectionRange(clamped, clamped);
+                        setCaretPos(clamped);
+                      }
+                    });
+                  };
+
+                  return (
+                    <>
+                      {formattedBannerNode}
+                      <div
+                        ref={stackRef}
+                        className={`od-a4-stack${isLetter ? " is-letter-preset" : ""}`}
+                        style={{ zoom: effectiveZoom } as React.CSSProperties}
+                      >
+                        {pageSlices.map((slice, idx) => {
+                          const pageNum = idx + 1;
+                          const isLiveSheet = !formattedPreview && idx === safeEditIdx;
+                          const showPageNum = !(isLetter && idx === 0);
+
+                          return (
+                            <section
+                              key={pageNum}
+                              data-a4-page={pageNum}
+                              className={`od-page od-page-a4 od-page-a4-sheet${
+                                isLetter ? " is-letter-preset" : ""
+                              }`}
+                              onMouseEnter={
+                                !formattedPreview && !isLiveSheet
+                                  ? () => {
+                                      const activeEl = document.activeElement;
+                                      const isEditingText =
+                                        activeEl === bodyRef.current ||
+                                        activeEl === titleRef.current;
+                                      if (!isEditingText && !bodyDragActiveRef.current) {
+                                        setActiveEditPage(pageNum);
+                                      }
+                                    }
+                                  : undefined
+                              }
+                              onMouseDown={
+                                !formattedPreview && !isLiveSheet
+                                  ? (e) => handleActivatePassiveSheet(e, pageNum)
+                                  : undefined
+                              }
+                            >
+                              <div className="od-a4-margin-top" />
+                              <div className="od-a4-window-slot">
+                                <div
+                                  className="od-a4-clip"
+                                  style={{
+                                    height: slice.height,
+                                    visibility: isLiveSheet ? "hidden" : "visible",
+                                  }}
+                                >
+                                  <div
+                                    ref={formattedPreview && idx === 0 ? flowRef : undefined}
+                                    className="od-a4-flow"
+                                    style={{ top: -slice.startY }}
+                                  >
+                                    {renderDocumentFlow(
+                                      formattedPreview ? "formatted" : "passive",
+                                      pageNum
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="od-a4-margin-bottom">
+                                {showPageNum && (
+                                  <span className="od-a4-page-num">
+                                    {`— ${pageNum} —`}
+                                  </span>
+                                )}
+                                <span className="od-a4-page-meta">
+                                  {tr(
+                                    `第 ${pageNum} / ${pageCount} 页`,
+                                    `${pageNum} / ${pageCount}`
+                                  )}
+                                </span>
+                              </div>
+                            </section>
+                          );
+                        })}
+
+                        {/* Single persistent live editing flow overlaid cleanly on the active sheet */}
+                        {!formattedPreview && (
+                          <div
+                            className="od-a4-live-window"
+                            style={{
+                              top: safeEditIdx * A4_SHEET_STRIDE_PX + activeMarginTopPx,
+                              height: liveSlice.height,
+                            }}
+                            onScroll={(e) => {
+                              if (e.currentTarget.scrollTop !== 0) {
+                                e.currentTarget.scrollTop = 0;
+                              }
+                            }}
+                          >
+                            <div
+                              ref={flowRef}
+                              className="od-a4-flow"
+                              style={{ top: -liveSlice.startY }}
+                            >
+                              {renderDocumentFlow("live", safeEditIdx + 1)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Desktop Word-Style A4 Multi-Page Navigator & Zoom Bar */}
@@ -3387,6 +4519,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                         aria-pressed={pageViewMode === "paged"}
                         onClick={() => {
                           setPageViewMode("paged");
+                          setActiveEditPage(currentPage);
                           canvasRef.current?.scrollTo({ top: 0 });
                         }}
                       >
@@ -3395,7 +4528,27 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                       <button
                         type="button"
                         aria-pressed={pageViewMode === "continuous"}
-                        onClick={() => setPageViewMode("continuous")}
+                        onClick={() => {
+                          const targetPage = currentPage;
+                          setPageViewMode("continuous");
+                          setActiveEditPage(targetPage);
+                          if (targetPage > 1) {
+                            requestAnimationFrame(() => {
+                              const canvas = canvasRef.current;
+                              const sheetEl = canvas?.querySelector<HTMLElement>(
+                                `[data-a4-page="${targetPage}"]`
+                              );
+                              if (canvas && sheetEl) {
+                                const canvasRect = canvas.getBoundingClientRect();
+                                const sheetRect = sheetEl.getBoundingClientRect();
+                                canvas.scrollTop = Math.max(
+                                  0,
+                                  canvas.scrollTop + sheetRect.top - canvasRect.top - 20
+                                );
+                              }
+                            });
+                          }
+                        }}
                       >
                         {tr("连续多页", "Continuous")}
                       </button>
@@ -3505,6 +4658,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                   }}
                   onRecheck={handleRecheck}
                   onBatchFixSafe={handleBatchFixSafe}
+                  onQuickFormat={() => handleApplyOfficialFormat()}
                   onLocate={handleLocateIssue}
                   onLocateSpan={(span) => handleLocateBodySpan(span)}
                   onAccept={handleAcceptIssue}

@@ -1,0 +1,51 @@
+{
+  "id": "com.uoffice.theme.christmas-holly",
+  "kind": "theme",
+  "name": "冬青雪夜",
+  "nameEn": "Christmas Holly",
+  "tagline": "暖象牙雪纸与壁炉松夜双模式节日插画皮肤，覆雪松枝、鎏金铃铛与探头小驯鹿温柔环抱画布",
+  "description": "专为冬日与圣诞季打造的声明式水彩插画皮肤：日间以温润象牙雪纸留白配冬青红果、覆雪松枝、古金铃铛与顶边探头小驯鹿；夜间切换「壁炉夜雪」深松蓝底与暖琥珀烛光，配合通透毛玻璃面板兼顾节日氛围与长文可读性。纯本地矢量资源，零外链、零脚本、零权限。",
+  "category": "季节插画",
+  "tags": [
+    "季节插画",
+    "圣诞限定",
+    "水彩底图",
+    "冬青雪夜",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#FAF2E6",
+    "#B82925",
+    "#2C6345",
+    "#D49E3B",
+    "#161E24"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.christmas-holly/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：推出日间「冬青雪夜」与夜间「壁炉夜雪」双模式水彩插画皮肤\n- 内置全屏低噪水彩底图与 4 处非遮挡边角挂饰（圣诞帽徽标、探头小驯鹿花环、覆雪松枝金铃、左下冬青松果）",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 8102,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.christmas-holly-1.0.0.uop",
+  "sha256": "a0bf2f8a53dedc372d545686242432206698145c8ef3fd17aa6c7fdbdbd85f63",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

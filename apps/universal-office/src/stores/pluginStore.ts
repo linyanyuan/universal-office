@@ -1,11 +1,23 @@
 import { create } from "zustand";
-import type { Platform, PluginManifest, PluginModule } from "@uoffice/plugin-sdk";
+import type {
+  Platform,
+  PluginManifest,
+  PluginModule,
+  ThemeArtworkConfig,
+} from "@uoffice/plugin-sdk";
 import {
   MARKETPLACE_API_BASE_URL,
   computeDeviceHash,
   normalizeCategory,
 } from "@/components/marketplace/marketplaceConstants";
 import { BUNDLED_PLUGIN_CATALOG, pluginRuntime } from "@/runtime/pluginRuntime";
+import {
+  compilePaletteToCssVars,
+  parseAndValidateThemePalette,
+  type CompiledThemeArtwork,
+  type CompiledThemeVars,
+} from "@/runtime/themeLoader";
+import { useSettingsStore } from "@/stores/settingsStore";
 import {
   isTauriRuntime,
   tauriBridge,
@@ -14,6 +26,7 @@ import {
   type ManagedPublishedPlugin,
   type PluginInstallPreview,
   type PluginRecord,
+  type PublishPreflightCheck,
   type RemoteRegistryAuthor,
   type RemoteRegistryPlugin,
   type SubmissionStatusItem,
@@ -49,6 +62,19 @@ export interface MyPluginRating {
   tags: string[];
 }
 
+export interface DevTestedUopRecord {
+  pluginId: string;
+  name: string;
+  version: string;
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  ready: boolean;
+  checks: PublishPreflightCheck[];
+  testedAt: number;
+}
+
 export type PluginStatsOverride = Partial<
   Pick<
     CatalogPluginItem,
@@ -73,7 +99,7 @@ export interface CatalogPluginItem {
   description: string;
   category: string;
   tags?: string[];
-  kind: "plugin" | "skill";
+  kind: "plugin" | "skill" | "theme";
   status?: "active" | "deprecated" | "yanked";
   yankedReason?: string;
   deprecatedReason?: string;
@@ -83,6 +109,7 @@ export interface CatalogPluginItem {
   permissions: string[];
   icon: string;
   iconUrl?: string;
+  previewSwatches?: string[];
   screenshots?: string[];
   author?: RemoteRegistryAuthor;
   trustTier: PluginTrustTier;
@@ -129,9 +156,82 @@ const CLIENT_UID_KV_KEY = "marketplace.client_uid.v1";
 const CLIENT_UID_LS_KEY = "uoffice:marketplace:client_uid_v1";
 const RAIL_ORDER_KV_KEY = "rail.order.v1";
 const RAIL_ORDER_LS_KEY = "uoffice:rail_order_v1";
+const DEV_TESTED_UOP_LS_KEY = "uoffice:dev_tested_uop_v1";
+const MAX_DEV_TESTED_UOP = 10;
+
+function loadDevTestedPackages(): DevTestedUopRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(DEV_TESTED_UOP_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const valid: DevTestedUopRecord[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const item = entry as Record<string, unknown>;
+      if (
+        typeof item.pluginId !== "string" ||
+        item.pluginId.trim().length === 0 ||
+        typeof item.name !== "string" ||
+        typeof item.version !== "string" ||
+        typeof item.filePath !== "string" ||
+        typeof item.fileName !== "string" ||
+        typeof item.sha256 !== "string" ||
+        typeof item.sizeBytes !== "number" ||
+        !Number.isFinite(item.sizeBytes) ||
+        typeof item.testedAt !== "number" ||
+        !Number.isFinite(item.testedAt) ||
+        typeof item.ready !== "boolean" ||
+        !Array.isArray(item.checks)
+      ) {
+        continue;
+      }
+      if (seen.has(item.pluginId)) continue;
+      seen.add(item.pluginId);
+      valid.push({
+        pluginId: item.pluginId,
+        name: item.name,
+        version: item.version,
+        filePath: item.filePath,
+        fileName: item.fileName,
+        sizeBytes: item.sizeBytes,
+        sha256: item.sha256,
+        ready: item.ready,
+        checks: item.checks as PublishPreflightCheck[],
+        testedAt: item.testedAt,
+      });
+      if (valid.length >= MAX_DEV_TESTED_UOP) break;
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function persistDevTestedPackages(items: DevTestedUopRecord[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      DEV_TESTED_UOP_LS_KEY,
+      JSON.stringify(items.slice(0, MAX_DEV_TESTED_UOP))
+    );
+  } catch {
+    // Ignore storage error
+  }
+}
 
 function isSkillManifest(manifest: PluginManifest | undefined): boolean {
-  return (manifest as (PluginManifest & { kind?: "plugin" | "skill" }) | undefined)?.kind === "skill";
+  return manifest?.kind === "skill";
+}
+
+function isThemeManifest(manifest: PluginManifest | undefined): boolean {
+  return manifest?.kind === "theme";
+}
+
+function isDeclarativeManifest(manifest: PluginManifest | undefined): boolean {
+  return isSkillManifest(manifest) || isThemeManifest(manifest);
 }
 
 function loadDisabledSkillsMirror(): string[] {
@@ -392,6 +492,7 @@ interface PluginStoreState {
   registryErrors: Record<string, string>;
   devHistoryUrls: string[];
   devHistoryDirs: string[];
+  devTestedPackages: DevTestedUopRecord[];
 
   hydrateRailOrder: () => Promise<void>;
   syncFromRuntime: () => void;
@@ -441,6 +542,7 @@ interface PluginStoreState {
     plugin: CatalogPluginItem,
     skill?: { skillId: string; name: string; description?: string }
   ) => void;
+  applyThemeExtension: (pluginId: string, themeId?: string) => Promise<void>;
 
   togglePluginEnabled: (pluginId: string) => Promise<boolean>;
   installCatalogPlugin: (pluginId: string) => Promise<void>;
@@ -451,6 +553,8 @@ interface PluginStoreState {
   unmountDevPluginDir: (pluginId: string) => Promise<void>;
   toggleDevAutoReload: (pluginId: string, enabled: boolean) => Promise<void>;
   removeDevHistoryDir: (dirPath: string) => Promise<void>;
+  recordDevTestedPackage: (record: DevTestedUopRecord) => void;
+  removeDevTestedPackage: (pluginId: string) => void;
   handleDevDirChanged: (pluginId: string) => Promise<void>;
   reloadPlugin: (pluginId: string) => Promise<void>;
   uninstallPlugin: (pluginId: string, purgeData?: boolean) => Promise<void>;
@@ -510,6 +614,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   registryErrors: {},
   devHistoryUrls: [],
   devHistoryDirs: [],
+  devTestedPackages: loadDevTestedPackages(),
 
   async hydrateRailOrder() {
     let kvOrder: string[] = [];
@@ -558,7 +663,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
 
     const runtimeNonSkillIds = pluginRuntime
       .getPlugins()
-      .filter((entry) => !isSkillManifest(entry.manifest))
+      .filter((entry) => !isDeclarativeManifest(entry.manifest))
       .map((entry) => entry.manifest.id);
 
     let nextOrder =
@@ -575,7 +680,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     }
 
     for (const rec of sortedBackend) {
-      if (isSkillManifest(rec.manifest)) continue;
+      if (isDeclarativeManifest(rec.manifest)) continue;
       if (rec.pluginId && !nextOrder.includes(rec.pluginId)) {
         nextOrder.push(rec.pluginId);
       }
@@ -680,8 +785,12 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
           latestVersion &&
           compareSemver(latestVersion, m.version) > 0
       );
-      const kind: "plugin" | "skill" =
-        isSkillManifest(m) || remote?.kind === "skill" ? "skill" : "plugin";
+      const kind: "plugin" | "skill" | "theme" =
+        isThemeManifest(m) || remote?.kind === "theme"
+          ? "theme"
+          : isSkillManifest(m) || remote?.kind === "skill"
+          ? "skill"
+          : "plugin";
 
       const trustTier: PluginTrustTier =
         entry.devUrl || entry.devDir
@@ -707,12 +816,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         sizeLabel:
           m.sizeLabel ??
           remote?.sizeLabel ??
-          (formatBytesCompact(remote?.sizeBytes) || (isBundled ? "内置" : kind === "skill" ? "AI Skill" : "本地安装")),
+          (formatBytesCompact(remote?.sizeBytes) ||
+            (isBundled ? "内置" : kind === "skill" ? "AI Skill" : kind === "theme" ? "Theme" : "本地安装")),
         sizeBytes: remote?.sizeBytes,
         platforms: m.platforms ?? remote?.platforms ?? ["windows", "macos"],
         permissions: m.permissions ?? [],
-        icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? remote?.icon ?? (kind === "skill" ? "sparkles" : "puzzle"),
+        icon:
+          m.icon ??
+          m.contributes?.views?.[0]?.icon ??
+          remote?.icon ??
+          (kind === "skill" ? "sparkles" : kind === "theme" ? "palette" : "puzzle"),
         iconUrl: remote?.iconUrl,
+        previewSwatches: remote?.previewSwatches,
         screenshots: remote?.screenshots,
         author:
           remote?.author ??
@@ -757,7 +872,11 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       if (map.has(id)) continue;
       const m = desc.manifest;
       const remote = remoteById.get(id);
-      const kind: "plugin" | "skill" = isSkillManifest(m) ? "skill" : "plugin";
+      const kind: "plugin" | "skill" | "theme" = isThemeManifest(m)
+        ? "theme"
+        : isSkillManifest(m)
+        ? "skill"
+        : "plugin";
       map.set(id, {
         id: m.id,
         name: m.name,
@@ -773,6 +892,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         permissions: m.permissions ?? [],
         icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? "puzzle",
         iconUrl: remote?.iconUrl,
+        previewSwatches: remote?.previewSwatches,
         screenshots: remote?.screenshots,
         author: { name: "Universal Office", verified: true },
         trustTier: "official",
@@ -797,7 +917,8 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       const deletedAt = deletedPluginTombstones[rp.id];
       if (deletedAt && nowTs - deletedAt < DELETE_TOMBSTONE_TTL_MS) continue;
       const perms = Array.isArray(rp.permissions) ? rp.permissions : [];
-      const kind: "plugin" | "skill" = rp.kind === "skill" ? "skill" : "plugin";
+      const kind: "plugin" | "skill" | "theme" =
+        rp.kind === "theme" ? "theme" : rp.kind === "skill" ? "skill" : "plugin";
       map.set(rp.id, {
         id: rp.id,
         name: rp.name || rp.id,
@@ -811,15 +932,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         tags: rp.tags,
         kind,
         sizeLabel:
-          rp.sizeLabel ?? (formatBytesCompact(rp.sizeBytes) || (kind === "skill" ? "AI Skill" : "在线安装包")),
+          rp.sizeLabel ??
+          (formatBytesCompact(rp.sizeBytes) ||
+            (kind === "skill" ? "AI Skill" : kind === "theme" ? "Theme" : "在线安装包")),
         sizeBytes: rp.sizeBytes,
         platforms:
           Array.isArray(rp.platforms) && rp.platforms.length > 0
             ? rp.platforms
             : ["windows", "macos", "android"],
         permissions: perms,
-        icon: rp.icon ?? (kind === "skill" ? "sparkles" : "puzzle"),
+        icon: rp.icon ?? (kind === "skill" ? "sparkles" : kind === "theme" ? "palette" : "puzzle"),
         iconUrl: rp.iconUrl,
+        previewSwatches: rp.previewSwatches,
         screenshots: rp.screenshots,
         author: rp.author,
         trustTier: rp.trustTier === "official" ? "official" : "community",
@@ -847,7 +971,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     const plugins = Array.from(map.values());
     const currentOrder = [...get().railOrder];
     for (const p of plugins) {
-      if (p.installed && p.kind !== "skill" && !currentOrder.includes(p.id)) {
+      if (p.installed && p.kind === "plugin" && !currentOrder.includes(p.id)) {
         currentOrder.push(p.id);
       }
     }
@@ -982,7 +1106,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
             });
           }
         } catch (err) {
-          errors[source.id] = extractErrorMessage(err, "无法连接插件市场源");
+          errors[source.id] = extractErrorMessage(err, "无法连接扩展市场源");
         }
       })
     );
@@ -1074,6 +1198,9 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       await pluginRuntime.activatePlugin(pluginId);
     } else {
       await pluginRuntime.deactivatePlugin(pluginId);
+      if (useSettingsStore.getState().preferences.activeThemeRef?.pluginId === pluginId) {
+        useSettingsStore.getState().clearCustomTheme();
+      }
     }
     try {
       await tauriBridge.pluginSetEnabled(pluginId, nextEnabled);
@@ -1105,7 +1232,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       // Bundled plugin uses local metadata mirror
     }
     persistPluginMeta(pluginId, { installed: true, enabled: true });
-    if (!isSkillManifest(bundled.manifest) && !wasAlreadyInstalled) {
+    if (!isDeclarativeManifest(bundled.manifest) && !wasAlreadyInstalled) {
       appendNewPluginToRailEnd(pluginId);
     }
     get().syncFromRuntime();
@@ -1627,8 +1754,15 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   },
 
   async registerImportedPlugin(manifest) {
+    const existingEntry = pluginRuntime.getPlugin(manifest.id);
+    if (existingEntry?.devDir && isTauriRuntime()) {
+      // Unmount any active local dev directory mount before loading so uplugin://
+      // serves the newly extracted .uop package instead of the dev directory.
+      await tauriBridge.pluginDevUnmountDir(manifest.id).catch(() => {});
+    }
+
     let mod: PluginModule;
-    if (isSkillManifest(manifest)) {
+    if (isDeclarativeManifest(manifest)) {
       mod = { manifest, activate: () => {} };
     } else if (isTauriRuntime()) {
       // Never swallow real load errors into a fake stub module
@@ -1639,9 +1773,21 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       throw new Error("浏览器预览模式无法执行本地 .uop 模块，请在桌面客户端中导入验证。");
     }
 
-    const wasAlreadyInstalled = Boolean(pluginRuntime.getPlugin(manifest.id));
-    if (wasAlreadyInstalled) {
-      await pluginRuntime.deactivatePlugin(manifest.id);
+    const currentEntry = pluginRuntime.getPlugin(manifest.id);
+    const wasAlreadyInstalled = Boolean(currentEntry);
+    if (currentEntry) {
+      if (
+        currentEntry.devDir ||
+        currentEntry.devUrl ||
+        currentEntry.devAutoReload !== undefined
+      ) {
+        // pluginRuntime.registerPlugin ignores undefined dev* fields on existing
+        // entries, so unregister first to prevent stale devDir/devUrl/devAutoReload
+        // from leaking onto the imported .uop entry.
+        await pluginRuntime.unregisterPlugin(manifest.id);
+      } else {
+        await pluginRuntime.deactivatePlugin(manifest.id);
+      }
     }
     pluginRuntime.registerPlugin({
       manifest,
@@ -1656,10 +1802,23 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       // Confirm install already sets enabled=1 in SQLite
     }
     persistPluginMeta(manifest.id, { installed: true, enabled: true });
-    if (!isSkillManifest(manifest) && (!wasAlreadyInstalled || !get().railOrder.includes(manifest.id))) {
+    if (!isDeclarativeManifest(manifest) && (!wasAlreadyInstalled || !get().railOrder.includes(manifest.id))) {
       appendNewPluginToRailEnd(manifest.id);
     }
     get().syncFromRuntime();
+    const activeThemeRef = useSettingsStore.getState().preferences.activeThemeRef;
+    if (activeThemeRef?.pluginId === manifest.id) {
+      if (
+        isThemeManifest(manifest) &&
+        manifest.contributes?.themes?.some((th) => th.id === activeThemeRef.themeId)
+      ) {
+        await get()
+          .applyThemeExtension(manifest.id, activeThemeRef.themeId)
+          .catch(() => useSettingsStore.getState().clearCustomTheme());
+      } else {
+        useSettingsStore.getState().clearCustomTheme();
+      }
+    }
   },
 
   async loadDevPluginFromUrl(baseOrModuleUrl) {
@@ -1748,7 +1907,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     await pluginRuntime.activatePlugin(loaded.manifest.id);
 
     if (
-      !isSkillManifest(loaded.manifest) &&
+      !isDeclarativeManifest(loaded.manifest) &&
       (!wasAlreadyInstalled || !get().railOrder.includes(loaded.manifest.id))
     ) {
       appendNewPluginToRailEnd(loaded.manifest.id);
@@ -1800,10 +1959,14 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     await pluginRuntime.activatePlugin(manifest.id);
 
     if (
-      !isSkillManifest(manifest) &&
+      !isDeclarativeManifest(manifest) &&
       (!wasAlreadyInstalled || !get().railOrder.includes(manifest.id))
     ) {
       appendNewPluginToRailEnd(manifest.id);
+    }
+
+    if (get().devTestedPackages.some((item) => item.pluginId === manifest.id)) {
+      get().removeDevTestedPackage(manifest.id);
     }
 
     const normalizedDir = mount.dirPath || raw;
@@ -1815,10 +1978,24 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     void tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_DIRS_KV_KEY, nextHistory).catch(() => {});
 
     get().syncFromRuntime();
+    const activeThemeRef = useSettingsStore.getState().preferences.activeThemeRef;
+    if (activeThemeRef?.pluginId === manifest.id) {
+      if (
+        isThemeManifest(manifest) &&
+        manifest.contributes?.themes?.some((th) => th.id === activeThemeRef.themeId)
+      ) {
+        await get()
+          .applyThemeExtension(manifest.id, activeThemeRef.themeId)
+          .catch(() => useSettingsStore.getState().clearCustomTheme());
+      } else {
+        useSettingsStore.getState().clearCustomTheme();
+      }
+    }
     return manifest;
   },
 
   async unmountDevPluginDir(pluginId) {
+    await tauriBridge.overlayCloseAllForPlugin(pluginId).catch(() => {});
     await tauriBridge.pluginDevUnmountDir(pluginId).catch(() => {});
     await pluginRuntime.unregisterPlugin(pluginId);
     const nextOrder = get().railOrder.filter((id) => id !== pluginId);
@@ -1839,6 +2016,23 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     await tauriBridge.storageKvSet(HOST_PLUGIN_ID, DEV_DIRS_KV_KEY, next);
   },
 
+  recordDevTestedPackage(record) {
+    const next = [
+      record,
+      ...get().devTestedPackages.filter((item) => item.pluginId !== record.pluginId),
+    ].slice(0, MAX_DEV_TESTED_UOP);
+    set({ devTestedPackages: next });
+    persistDevTestedPackages(next);
+  },
+
+  removeDevTestedPackage(pluginId) {
+    const current = get().devTestedPackages;
+    const next = current.filter((item) => item.pluginId !== pluginId);
+    if (next.length === current.length) return;
+    set({ devTestedPackages: next });
+    persistDevTestedPackages(next);
+  },
+
   async handleDevDirChanged(pluginId) {
     const entry = pluginRuntime.getPlugin(pluginId);
     if (!entry || !entry.devDir || entry.devAutoReload === false) return;
@@ -1848,6 +2042,19 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       await pluginRuntime.reloadPlugin(pluginId);
       get().syncFromRuntime();
       const updated = pluginRuntime.getPlugin(pluginId);
+      const activeThemeRef = useSettingsStore.getState().preferences.activeThemeRef;
+      if (activeThemeRef?.pluginId === pluginId) {
+        if (
+          isThemeManifest(updated?.manifest) &&
+          updated?.manifest.contributes?.themes?.some((th) => th.id === activeThemeRef.themeId)
+        ) {
+          await get()
+            .applyThemeExtension(pluginId, activeThemeRef.themeId)
+            .catch(() => useSettingsStore.getState().clearCustomTheme());
+        } else {
+          useSettingsStore.getState().clearCustomTheme();
+        }
+      }
       const displayName = updated?.manifest.name ?? entry.manifest.name;
       useWorkspaceStore
         .getState()
@@ -1868,11 +2075,81 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   async reloadPlugin(pluginId) {
     await pluginRuntime.reloadPlugin(pluginId);
     get().syncFromRuntime();
+    const updated = pluginRuntime.getPlugin(pluginId);
+    const activeThemeRef = useSettingsStore.getState().preferences.activeThemeRef;
+    if (activeThemeRef?.pluginId === pluginId) {
+      if (
+        isThemeManifest(updated?.manifest) &&
+        updated?.manifest.contributes?.themes?.some((th) => th.id === activeThemeRef.themeId)
+      ) {
+        await get()
+          .applyThemeExtension(pluginId, activeThemeRef.themeId)
+          .catch(() => useSettingsStore.getState().clearCustomTheme());
+      } else {
+        useSettingsStore.getState().clearCustomTheme();
+      }
+    }
+  },
+
+  async applyThemeExtension(pluginId, themeId) {
+    const entry = pluginRuntime.getPlugin(pluginId);
+    const manifest = entry?.manifest;
+    if (!manifest || !isThemeManifest(manifest)) {
+      throw new Error("未找到已安装的外观主题包");
+    }
+    if (!entry.enabled) {
+      await pluginRuntime.activatePlugin(pluginId);
+      try {
+        await tauriBridge.pluginSetEnabled(pluginId, true);
+      } catch {
+        // ignore
+      }
+      persistPluginMeta(pluginId, { installed: true, enabled: true });
+      get().syncFromRuntime();
+    }
+    const themes = manifest.contributes?.themes ?? [];
+    const target = themeId ? themes.find((t) => t.id === themeId) : themes[0];
+    if (!target) {
+      throw new Error("主题包未声明有效的 themes 条目");
+    }
+    const compiled: CompiledThemeVars = {};
+    const artworkByMode: { light?: ThemeArtworkConfig; dark?: ThemeArtworkConfig } = {};
+    for (const mode of ["light", "dark"] as const) {
+      const relPath = target.modes?.[mode];
+      if (!relPath) continue;
+      const rawJson = await tauriBridge.pluginReadThemePalette(pluginId, relPath);
+      if (!rawJson) {
+        throw new Error(`无法读取主题色板文件：${relPath}`);
+      }
+      const palette = parseAndValidateThemePalette(rawJson, mode);
+      compiled[mode] = compilePaletteToCssVars(palette);
+      if (palette.artwork) {
+        artworkByMode[mode] = palette.artwork;
+      }
+    }
+    if (!compiled.light && !compiled.dark) {
+      throw new Error("主题包未包含可用的浅色或深色色板");
+    }
+    const compiledArtwork: CompiledThemeArtwork | null =
+      artworkByMode.light || artworkByMode.dark
+        ? {
+            pluginId,
+            cacheBust: Date.now(),
+            ...(artworkByMode.light ? { light: artworkByMode.light } : {}),
+            ...(artworkByMode.dark ? { dark: artworkByMode.dark } : {}),
+          }
+        : null;
+    useSettingsStore
+      .getState()
+      .applyCustomTheme({ pluginId, themeId: target.id }, compiled, compiledArtwork);
   },
 
   async uninstallPlugin(pluginId, purgeData = false) {
     const target = get().plugins.find((p) => p.id === pluginId);
     if (!target || !target.installed) return;
+    if (useSettingsStore.getState().preferences.activeThemeRef?.pluginId === pluginId) {
+      useSettingsStore.getState().clearCustomTheme();
+    }
     if (target.devDir) {
       await tauriBridge.pluginDevUnmountDir(pluginId).catch(() => {});
     }
@@ -1883,6 +2160,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       // Bundled or dev-URL plugins may not be present in SQLite installed_plugins
     }
     persistPluginMeta(pluginId, { installed: false, enabled: false });
+    get().removeDevTestedPackage(pluginId);
     const nextOrder = get().railOrder.filter((id) => id !== pluginId);
     set({ railOrder: nextOrder });
     void persistRailOrder(nextOrder);
@@ -1921,7 +2199,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   getRailPlugins() {
     const { plugins, railOrder } = get();
     const enabledInstalled = plugins.filter(
-      (p) => p.installed && p.enabled && p.kind !== "skill"
+      (p) => p.installed && p.enabled && p.kind === "plugin"
     );
     return enabledInstalled.sort((a, b) => {
       const ia = railOrder.indexOf(a.id);

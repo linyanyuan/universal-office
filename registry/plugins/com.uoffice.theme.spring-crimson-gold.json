@@ -1,0 +1,51 @@
+{
+  "id": "com.uoffice.theme.spring-crimson-gold",
+  "kind": "theme",
+  "name": "朱韵鎏金",
+  "nameEn": "Crimson & Gold",
+  "tagline": "故宫宣纸与宫夜灯火双模式新春插画皮肤，水墨红梅探枝、鎏金宫灯与朱砂祥云雅致入画",
+  "description": "以宋韵与故宫美学打造的新中式新春皮肤：日间取温润手工宣纸留白，右上角水墨红梅探枝垂挂朱砂金穗宫灯，顶边淡金祥云与左下红梅流云遥相呼应；夜间切换「宫夜灯火」沉稳乌漆底配暖灯琥珀微光与洒金星点，喜庆端庄而久看不累。纯本地矢量资源，零外链、零脚本、零权限。",
+  "category": "季节插画",
+  "tags": [
+    "季节插画",
+    "春节雅韵",
+    "故宫宣纸",
+    "朱韵鎏金",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#FAF2E4",
+    "#B82320",
+    "#C8932E",
+    "#F4E4CE",
+    "#1E1212"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.spring-crimson-gold/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：推出日间「朱韵鎏金」与夜间「宫夜灯火」双模式国风插画皮肤\n- 内置全屏宣纸/乌漆洒金底图与 4 处非遮挡国风挂饰（迷你宫灯徽标、淡金祥云、水墨红梅宫灯、左下祥云梅枝）",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 6621,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.spring-crimson-gold-1.0.0.uop",
+  "sha256": "9576a9d3db8542339803de79d907052959aa95fb17a03b39933135edbf87a1a0",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

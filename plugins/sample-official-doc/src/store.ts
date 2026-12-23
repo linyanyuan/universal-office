@@ -1,9 +1,10 @@
-import type { HostContext, LocaleCode } from "@uoffice/plugin-sdk";
+import type { Disposable, HostContext, LocaleCode } from "@uoffice/plugin-sdk";
 import { getDocKindLabel, ot, setOfficialDocLocale } from "./i18n";
 import {
   countBodyCharacters,
   createDefaultDocMeta,
   normalizeDocKind,
+  resolveOfficialFormatStyle,
   type DraftIndexEntry,
   type OfficialDocKind,
   type OfficialDocMeta,
@@ -99,7 +100,12 @@ function cloneIssues(issues: ProofreadIssue[]): ProofreadIssue[] {
 function cloneDraft(draft: OfficialDraft): OfficialDraft {
   return {
     ...draft,
-    meta: { ...draft.meta },
+    meta: {
+      ...draft.meta,
+      ...(draft.meta.formatStyle
+        ? { formatStyle: { ...draft.meta.formatStyle } }
+        : {}),
+    },
     ignoredFingerprints: [...draft.ignoredFingerprints],
     aiIssues: cloneIssues(draft.aiIssues),
   };
@@ -110,7 +116,12 @@ function snapshotDraft(draft: OfficialDraft): HistorySnapshot {
     kind: draft.kind,
     title: draft.title,
     text: draft.text,
-    meta: { ...draft.meta },
+    meta: {
+      ...draft.meta,
+      ...(draft.meta.formatStyle
+        ? { formatStyle: { ...draft.meta.formatStyle } }
+        : {}),
+    },
     aiIssues: cloneIssues(draft.aiIssues),
   };
 }
@@ -155,6 +166,9 @@ function normalizeDraft(raw: unknown): OfficialDraft | null {
       footnote: typeof obj.meta?.footnote === "string" ? obj.meta.footnote : "",
       cc: typeof obj.meta?.cc === "string" ? obj.meta.cc : "",
       printInfo: typeof obj.meta?.printInfo === "string" ? obj.meta.printInfo : "",
+      formatStyle: obj.meta?.formatStyle
+        ? resolveOfficialFormatStyle(obj.meta)
+        : undefined,
     }),
     createdAt,
     updatedAt,
@@ -425,6 +439,7 @@ class OfficialDocStore {
   private listeners = new Set<() => void>();
   private ctx: HostContext | null = null;
   private loadPromise: Promise<void> | null = null;
+  private syncDisposable: Disposable | null = null;
 
   private draftCache = new Map<string, OfficialDraft>();
   private dirtyDraftIds = new Set<string>();
@@ -779,7 +794,118 @@ class OfficialDocStore {
     return { index, activeDraft, activeDraftId };
   }
 
+  private bindSyncListener(ctx: HostContext): void {
+    if (this.ctx === ctx && this.syncDisposable) return;
+    this.syncDisposable?.dispose();
+    this.syncDisposable = ctx.events.on("sync:completed", (payload) => {
+      const data = payload as
+        | { changedPluginIds?: string[]; localChanged?: boolean }
+        | null
+        | undefined;
+      const shouldReload =
+        data?.changedPluginIds?.includes("com.uoffice.official-doc") ||
+        Boolean(data?.localChanged && !data?.changedPluginIds);
+      if (shouldReload) {
+        void this.reloadFromStorage();
+      }
+    });
+  }
+
+  async reloadFromStorage(): Promise<void> {
+    if (!this.ctx) return;
+    if (this.loadPromise) {
+      await this.loadPromise;
+    }
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    await this.persistQueue;
+    if (this.ctx !== ctx) return;
+
+    try {
+      const savedIndex =
+        await ctx.storage.kv.get<Partial<StoredIndexV3>>(INDEX_KV_KEY);
+      if (this.ctx !== ctx) return;
+      if (
+        !savedIndex ||
+        savedIndex.version !== 3 ||
+        !Array.isArray(savedIndex.items)
+      ) {
+        return;
+      }
+
+      const items = sortIndex(
+        savedIndex.items
+          .map(normalizeIndexEntry)
+          .filter((x): x is DraftIndexEntry => x !== null)
+      );
+      const privacyAcknowledged = Boolean(savedIndex.privacyAcknowledged);
+
+      // Evict stale cached drafts except any currently dirty local edits
+      for (const cachedId of Array.from(this.draftCache.keys())) {
+        if (!this.dirtyDraftIds.has(cachedId)) {
+          this.draftCache.delete(cachedId);
+        }
+      }
+
+      const prevActiveId = this.state.activeDraftId;
+      const targetActiveId =
+        prevActiveId && items.some((item) => item.id === prevActiveId)
+          ? prevActiveId
+          : typeof savedIndex.activeDraftId === "string" &&
+              items.some((item) => item.id === savedIndex.activeDraftId)
+            ? savedIndex.activeDraftId
+            : null;
+
+      let nextActiveDraft: OfficialDraft | null = null;
+      let nextActiveDraftId: string | null = null;
+
+      if (targetActiveId) {
+        if (
+          this.dirtyDraftIds.has(targetActiveId) &&
+          this.state.activeDraft?.id === targetActiveId
+        ) {
+          nextActiveDraft = cloneDraft(this.state.activeDraft);
+          nextActiveDraftId = targetActiveId;
+        } else {
+          const loaded = await this.loadDraftFromStorage(targetActiveId);
+          if (this.ctx !== ctx) return;
+          if (loaded) {
+            const changed =
+              !this.state.activeDraft ||
+              this.state.activeDraft.id !== loaded.id ||
+              this.state.activeDraft.updatedAt !== loaded.updatedAt ||
+              this.state.activeDraft.text !== loaded.text ||
+              this.state.activeDraft.title !== loaded.title;
+            if (changed) {
+              this.resetHistory();
+            }
+            nextActiveDraft = cloneDraft(loaded);
+            nextActiveDraftId = loaded.id;
+            void this.upsertSearchDoc(ctx, loaded);
+          }
+        }
+      } else {
+        this.resetHistory();
+      }
+
+      const hasDirty = this.dirtyDraftIds.size > 0 || this.dirtyIndex;
+      this.setState({
+        index: items,
+        activeDraft: nextActiveDraft,
+        activeDraftId: nextActiveDraftId,
+        privacyAcknowledged,
+        saveStatus: hasDirty ? this.state.saveStatus : "saved",
+        lastError: null,
+      });
+      this.scheduleContextEmit();
+    } catch {
+      // Ignore transient reload error
+    }
+  }
+
   async init(ctx: HostContext): Promise<void> {
+    this.bindSyncListener(ctx);
     this.ctx = ctx;
     const hostLocale = ctx.ui.getLocale?.();
     if (hostLocale) {
@@ -895,6 +1021,8 @@ class OfficialDocStore {
   }
 
   async dispose(): Promise<void> {
+    this.syncDisposable?.dispose();
+    this.syncDisposable = null;
     if (this.contextEmitTimer) {
       clearTimeout(this.contextEmitTimer);
       this.contextEmitTimer = null;

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Cloud,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
@@ -28,6 +30,8 @@ import {
   SettingsToggle,
   type PillSelectOption,
 } from "@/components/settings/SettingsPrimitives";
+import { SyncReconcileBanner } from "@/components/settings/SyncReconcileBanner";
+import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useIsAndroid } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey } from "@/i18n";
 import {
@@ -36,13 +40,16 @@ import {
   type S3SyncConfig,
   type SyncConfigInput,
   type SyncConfigView,
+  type SyncPluginStorageStat,
   type SyncProviderKind,
   type SyncRunResult,
+  type SyncScopeConfig,
   type SyncTestResult,
   type WebDavSyncConfig,
 } from "@/services/tauriBridge";
+import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { useSyncStore } from "@/stores/syncStore";
+import { isPluginDataSyncEnabled, useSyncStore } from "@/stores/syncStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
@@ -60,6 +67,7 @@ interface SyncDraft {
   webdav: WebDavSyncConfig;
   s3: S3SyncConfig;
   localFolder: LocalFolderSyncConfig;
+  scope: SyncScopeConfig;
   webdavPassword: string;
   clearWebdavPassword: boolean;
   s3SecretKey: string;
@@ -91,6 +99,70 @@ const DEFAULT_LOCAL_FOLDER: LocalFolderSyncConfig = {
   path: "",
   exportReadableMarkdown: true,
 };
+
+const DEFAULT_CORE_PLUGIN_IDS = [
+  "com.uoffice.notes",
+  "com.uoffice.ledger",
+  "com.uoffice.todo",
+] as const;
+
+const DEFAULT_SYNC_SCOPE: SyncScopeConfig = {
+  workspaceExtensions: true,
+  workspaceAppearance: true,
+  workspaceShortcuts: true,
+  aiProviders: true,
+  aiSecretsE2ee: true,
+  enabledPluginDataIds: [...DEFAULT_CORE_PLUGIN_IDS],
+  disabledPluginDataIds: [],
+};
+
+function normalizeSyncScope(scope?: Partial<SyncScopeConfig> | null): SyncScopeConfig {
+  return {
+    workspaceExtensions: scope?.workspaceExtensions ?? DEFAULT_SYNC_SCOPE.workspaceExtensions,
+    workspaceAppearance: scope?.workspaceAppearance ?? DEFAULT_SYNC_SCOPE.workspaceAppearance,
+    workspaceShortcuts: scope?.workspaceShortcuts ?? DEFAULT_SYNC_SCOPE.workspaceShortcuts,
+    aiProviders: scope?.aiProviders ?? DEFAULT_SYNC_SCOPE.aiProviders,
+    aiSecretsE2ee: scope?.aiSecretsE2ee ?? DEFAULT_SYNC_SCOPE.aiSecretsE2ee,
+    enabledPluginDataIds: Array.isArray(scope?.enabledPluginDataIds)
+      ? [...scope.enabledPluginDataIds]
+      : [...DEFAULT_SYNC_SCOPE.enabledPluginDataIds],
+    disabledPluginDataIds: Array.isArray(scope?.disabledPluginDataIds)
+      ? [...scope.disabledPluginDataIds]
+      : [],
+  };
+}
+
+function togglePluginInScope(
+  scope: SyncScopeConfig,
+  pluginId: string,
+  enabled: boolean
+): SyncScopeConfig {
+  const nextEnabled = new Set(scope.enabledPluginDataIds);
+  const nextDisabled = new Set(scope.disabledPluginDataIds);
+  if (enabled) {
+    nextEnabled.add(pluginId);
+    nextDisabled.delete(pluginId);
+  } else {
+    nextEnabled.delete(pluginId);
+    nextDisabled.add(pluginId);
+  }
+  return {
+    ...scope,
+    enabledPluginDataIds: Array.from(nextEnabled),
+    disabledPluginDataIds: Array.from(nextDisabled),
+  };
+}
+
+function formatBytes(bytes: number | undefined | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) {
+    const kb = bytes / 1024;
+    return `${kb >= 100 ? Math.round(kb) : Number(kb.toFixed(1))} KB`;
+  }
+  const mb = bytes / (1024 * 1024);
+  return `${mb >= 100 ? Math.round(mb) : Number(mb.toFixed(2))} MB`;
+}
 
 const INTERVAL_OPTIONS = [5, 15, 30, 60] as const;
 
@@ -171,6 +243,7 @@ function buildDraftFromConfig(cfg: SyncConfigView | null, defaultDeviceName: str
         path: cfg?.localFolder?.path ?? "",
         exportReadableMarkdown: cfg?.localFolder?.exportReadableMarkdown ?? true,
       },
+      scope: normalizeSyncScope(cfg?.scope),
       webdavPassword: "",
       clearWebdavPassword: false,
       s3SecretKey: "",
@@ -204,6 +277,7 @@ function buildDraftFromConfig(cfg: SyncConfigView | null, defaultDeviceName: str
       path: cfg.localFolder?.path ?? "",
       exportReadableMarkdown: cfg.localFolder?.exportReadableMarkdown ?? true,
     },
+    scope: normalizeSyncScope(cfg.scope),
     webdavPassword: "",
     clearWebdavPassword: false,
     s3SecretKey: "",
@@ -269,11 +343,16 @@ function formatDuration(ms: number): string {
 }
 
 function formatRunSummary(run: SyncRunResult, t: TranslateFn): string {
+  const changedAppsCount = run.changedPluginIds?.length ?? 0;
   const parts = [
     t("settings.sync.runUploaded", { count: run.uploaded }),
     t("settings.sync.runDownloaded", { count: run.downloaded }),
     ...(run.deleted > 0 ? [t("settings.sync.runDeleted", { count: run.deleted })] : []),
     ...(run.conflicts > 0 ? [t("settings.sync.runConflicts", { count: run.conflicts })] : []),
+    ...(run.profileChanged ? [t("settings.sync.runProfileUpdated")] : []),
+    ...(changedAppsCount > 0
+      ? [t("settings.sync.runAppsUpdated", { count: changedAppsCount })]
+      : []),
     t("settings.sync.runSkipped", { count: run.skipped }),
   ];
   return parts.join(" · ");
@@ -302,10 +381,13 @@ function JianguoyunChecklist({ t }: { t: TranslateFn }) {
 }
 
 export function SyncSettingsSection() {
-  const { t } = useT();
+  const { t, locale } = useT();
   const isAndroid = useIsAndroid();
   const config = useSyncStore((s) => s.config);
   const status = useSyncStore((s) => s.status);
+  const pluginStorageStats = useSyncStore((s) => s.pluginStorageStats);
+  const reconcileSummary = useSyncStore((s) => s.reconcileSummary);
+  const reconciling = useSyncStore((s) => s.reconciling);
   const loading = useSyncStore((s) => s.loading);
   const testing = useSyncStore((s) => s.testing);
   const initialized = useSyncStore((s) => s.initialized);
@@ -314,7 +396,11 @@ export function SyncSettingsSection() {
   const saveConfig = useSyncStore((s) => s.saveConfig);
   const testConnection = useSyncStore((s) => s.testConnection);
   const syncNow = useSyncStore((s) => s.syncNow);
+  const refreshPluginStorageStats = useSyncStore((s) => s.refreshPluginStorageStats);
+  const refreshReconcileSummary = useSyncStore((s) => s.refreshReconcileSummary);
+  const installAndSyncRemotePlugin = useSyncStore((s) => s.installAndSyncRemotePlugin);
 
+  const plugins = usePluginStore((s) => s.plugins);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
   const addToast = useWorkspaceStore((s) => s.addToast);
 
@@ -328,6 +414,11 @@ export function SyncSettingsSection() {
   );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [scopeSaving, setScopeSaving] = useState(false);
+  const [installingRemoteId, setInstallingRemoteId] = useState<string | null>(null);
+  const scopeSaveSeqRef = useRef(0);
+  const latestScopeRef = useRef<SyncScopeConfig>(draft.scope);
+  latestScopeRef.current = draft.scope;
 
   const [showWebdavPassword, setShowWebdavPassword] = useState(false);
   const [showS3Secret, setShowS3Secret] = useState(false);
@@ -346,7 +437,12 @@ export function SyncSettingsSection() {
   }, [initialized, init]);
 
   useEffect(() => {
-    if (config && !dirty) {
+    void refreshPluginStorageStats();
+    void refreshReconcileSummary();
+  }, [refreshPluginStorageStats, refreshReconcileSummary, status.lastSyncAt]);
+
+  useEffect(() => {
+    if (config && !dirty && !scopeSaving) {
       const inferred = inferModeFromConfig(config);
       setMode(inferred.mode);
       setAdvancedKind(inferred.advancedKind);
@@ -355,7 +451,7 @@ export function SyncSettingsSection() {
         setAdvancedOpen(true);
       }
     }
-  }, [config, dirty, defaultDeviceName]);
+  }, [config, dirty, scopeSaving, defaultDeviceName]);
 
   const effectiveProvider: SyncProviderKind =
     mode === "local_folder"
@@ -430,7 +526,10 @@ export function SyncSettingsSection() {
     setDirty(true);
   };
 
-  const buildConfigInput = (forceEnabled?: boolean): SyncConfigInput => {
+  const buildConfigInput = (
+    forceEnabled?: boolean,
+    scopeOverride?: SyncScopeConfig
+  ): SyncConfigInput => {
     const webdavUrl =
       mode === "jianguoyun"
         ? draft.webdav.url.trim() || JIANGUOYUN_DEFAULT_URL
@@ -463,6 +562,7 @@ export function SyncSettingsSection() {
         path: draft.localFolder.path.trim(),
         exportReadableMarkdown: draft.localFolder.exportReadableMarkdown,
       },
+      scope: scopeOverride ?? draft.scope,
       webdavPassword: draft.clearWebdavPassword
         ? undefined
         : draft.webdavPassword.trim() || undefined,
@@ -620,6 +720,133 @@ export function SyncSettingsSection() {
   const needsVerifySave = !isSavedActive || dirty;
   const busy = testing || saving || loading || status.syncing;
 
+  const installedBusinessApps = useMemo(
+    () => plugins.filter((p) => p.installed && p.kind === "plugin"),
+    [plugins]
+  );
+
+  const catalogById = useMemo(() => {
+    const map = new Map<string, (typeof plugins)[number]>();
+    for (const p of plugins) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [plugins]);
+
+  const statsByPluginId = useMemo(() => {
+    const map = new Map<string, SyncPluginStorageStat>();
+    for (const stat of pluginStorageStats) {
+      map.set(stat.pluginId, stat);
+    }
+    return map;
+  }, [pluginStorageStats]);
+
+  const totalSelectedAppBytes = useMemo(() => {
+    let total = 0;
+    for (const app of installedBusinessApps) {
+      if (!isPluginDataSyncEnabled(draft.scope, app.id)) continue;
+      total += statsByPluginId.get(app.id)?.totalBytes ?? 0;
+    }
+    return total;
+  }, [installedBusinessApps, draft.scope, statsByPluginId]);
+
+  const remoteOnlyPluginData = useMemo(() => {
+    const installedIds = new Set(installedBusinessApps.map((p) => p.id));
+    return (reconcileSummary?.remoteOnlyPluginData ?? []).filter(
+      (item) => !installedIds.has(item.pluginId)
+    );
+  }, [reconcileSummary?.remoteOnlyPluginData, installedBusinessApps]);
+
+  const updateScope = (updater: (prev: SyncScopeConfig) => SyncScopeConfig) => {
+    const nextScope = updater(latestScopeRef.current);
+    latestScopeRef.current = nextScope;
+    setDraft((prev) => ({ ...prev, scope: nextScope }));
+
+    if (isSavedActive && !dirty && config) {
+      const seq = ++scopeSaveSeqRef.current;
+      setScopeSaving(true);
+      void saveConfig(buildConfigInput(true, nextScope))
+        .then(() => {
+          if (scopeSaveSeqRef.current === seq) {
+            setScopeSaving(false);
+          }
+        })
+        .catch((err) => {
+          if (scopeSaveSeqRef.current === seq) {
+            setScopeSaving(false);
+          }
+          addToast(
+            t("settings.sync.toastSaveFailed", {
+              reason: extractErrorMessage(err, t("common.unknownError")),
+            }),
+            "error"
+          );
+        });
+    } else {
+      setDirty(true);
+    }
+  };
+
+  const handleSelectPresetApps = (preset: "cross" | "default") => {
+    updateScope((prev) => {
+      if (preset === "cross") {
+        const nextEnabled = new Set<string>(prev.enabledPluginDataIds);
+        const nextDisabled = new Set<string>(prev.disabledPluginDataIds);
+        for (const app of installedBusinessApps) {
+          const isCross =
+            app.platforms.length === 0 || app.platforms.includes("android");
+          if (isCross) {
+            nextEnabled.add(app.id);
+            nextDisabled.delete(app.id);
+          } else {
+            nextEnabled.delete(app.id);
+            nextDisabled.add(app.id);
+          }
+        }
+        return {
+          ...prev,
+          enabledPluginDataIds: Array.from(nextEnabled),
+          disabledPluginDataIds: Array.from(nextDisabled),
+        };
+      }
+
+      const nextEnabled = new Set<string>(DEFAULT_CORE_PLUGIN_IDS);
+      const nextDisabled = new Set<string>();
+      for (const app of installedBusinessApps) {
+        if (!isPluginDataSyncEnabled(DEFAULT_SYNC_SCOPE, app.id)) {
+          nextDisabled.add(app.id);
+        }
+      }
+      return {
+        ...prev,
+        enabledPluginDataIds: Array.from(nextEnabled),
+        disabledPluginDataIds: Array.from(nextDisabled),
+      };
+    });
+  };
+
+  const handleInstallRemotePlugin = async (pluginId: string, displayName: string) => {
+    if (installingRemoteId || reconciling) return;
+    setInstallingRemoteId(pluginId);
+    try {
+      await installAndSyncRemotePlugin(pluginId);
+      addToast(
+        t("settings.sync.scopeInstallSuccessToast", { name: displayName }),
+        "success"
+      );
+    } catch (err) {
+      addToast(
+        t("settings.sync.scopeInstallFailToast", {
+          name: displayName,
+          reason: extractErrorMessage(err, t("common.unknownError")),
+        }),
+        "error"
+      );
+    } finally {
+      setInstallingRemoteId(null);
+    }
+  };
+
   const statusBadgeText = isSavedActive
     ? t("settings.sync.statusEnabled", {
         provider: providerShortLabel(config?.provider, config?.webdav?.url, t),
@@ -771,6 +998,9 @@ export function SyncSettingsSection() {
           </button>
         )}
       </div>
+
+      {/* Remote Workspace Reconcile Banner */}
+      {isSavedActive && <SyncReconcileBanner />}
 
       {/* Step 1: Plain-language Sync Mode Picker */}
       <SettingsGroupHeading
@@ -1514,6 +1744,348 @@ export function SyncSettingsSection() {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Modular What-to-Sync Scope Section */}
+      <SettingsGroupHeading
+        title={t("settings.sync.scopeSectionTitle")}
+        action={
+          scopeSaving ? (
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>{t("settings.sync.scopeSaving")}</span>
+            </span>
+          ) : isSavedActive && !dirty ? (
+            <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.sync.scopeAutoSaveHint")}
+            </span>
+          ) : undefined
+        }
+      />
+
+      {/* Sub-group A: Workspace Environment (Lightweight Manifest) */}
+      <div className="mt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+          <span className="text-[12px] font-semibold tracking-[0.02em] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {t("settings.sync.scopeEnvHeading")}
+          </span>
+          <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {t("settings.sync.scopeEnvMeta")}
+          </span>
+        </div>
+
+        <div className="border-t border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80">
+          <SettingsRow
+            title={t("settings.sync.scopeExtTitle")}
+            description={t("settings.sync.scopeExtDesc")}
+          >
+            <SettingsToggle
+              checked={draft.scope.workspaceExtensions}
+              onChange={(next) =>
+                updateScope((s) => ({ ...s, workspaceExtensions: next }))
+              }
+              ariaLabel={t("settings.sync.scopeExtTitle")}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title={t("settings.sync.scopeAppearanceTitle")}
+            description={t("settings.sync.scopeAppearanceDesc")}
+          >
+            <SettingsToggle
+              checked={draft.scope.workspaceAppearance}
+              onChange={(next) =>
+                updateScope((s) => ({ ...s, workspaceAppearance: next }))
+              }
+              ariaLabel={t("settings.sync.scopeAppearanceTitle")}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title={t("settings.sync.scopeShortcutsTitle")}
+            description={t("settings.sync.scopeShortcutsDesc")}
+          >
+            <SettingsToggle
+              checked={draft.scope.workspaceShortcuts}
+              onChange={(next) =>
+                updateScope((s) => ({ ...s, workspaceShortcuts: next }))
+              }
+              ariaLabel={t("settings.sync.scopeShortcutsTitle")}
+            />
+          </SettingsRow>
+
+          {/* AI Providers + E2EE-gated API Key sub-row */}
+          <div className="py-[18px] space-y-3">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-6 gap-y-3">
+              <div className="min-w-[180px] sm:min-w-0 flex-1">
+                <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.sync.scopeAiProvidersTitle")}
+                </div>
+                <div className="mt-0.5 text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {t("settings.sync.scopeAiProvidersDesc")}
+                </div>
+              </div>
+              <div className="shrink-0">
+                <SettingsToggle
+                  checked={draft.scope.aiProviders}
+                  onChange={(next) =>
+                    updateScope((s) => ({ ...s, aiProviders: next }))
+                  }
+                  ariaLabel={t("settings.sync.scopeAiProvidersTitle")}
+                />
+              </div>
+            </div>
+
+            <div className="ml-3 pl-3.5 border-l-2 border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-6 gap-y-2.5">
+              <div className="min-w-[180px] sm:min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[13px] leading-[19px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                    {t("settings.sync.scopeAiSecretsTitle")}
+                  </span>
+                  {draft.e2eeEnabled ? (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-office-blue/12 dark:bg-dark-primary/20 text-office-blue dark:text-dark-primary inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                      <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                      <span>{t("settings.sync.scopeAiSecretsE2eeReady")}</span>
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-medium border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                      <Lock className="w-2.5 h-2.5 shrink-0" />
+                      <span>{t("settings.sync.scopeAiSecretsNeedE2ee")}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {draft.e2eeEnabled
+                    ? t("settings.sync.scopeAiSecretsActiveDesc")
+                    : draft.scope.aiSecretsE2ee
+                    ? t("settings.sync.scopeAiSecretsLockedPresetDesc")
+                    : t("settings.sync.scopeAiSecretsLockedOffDesc")}
+                </div>
+              </div>
+              <div className="shrink-0">
+                <SettingsToggle
+                  checked={
+                    draft.e2eeEnabled &&
+                    draft.scope.aiProviders &&
+                    draft.scope.aiSecretsE2ee
+                  }
+                  disabled={!draft.e2eeEnabled}
+                  onChange={(next) =>
+                    updateScope((s) => ({
+                      ...s,
+                      aiSecretsE2ee: next,
+                      aiProviders: next ? true : s.aiProviders,
+                    }))
+                  }
+                  ariaLabel={t("settings.sync.scopeAiSecretsTitle")}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-group B: Per-App Data Sync */}
+      <div className="mt-6">
+        <div className="flex flex-wrap items-end justify-between gap-3 pb-2.5">
+          <div className="min-w-0">
+            <div className="text-[12px] font-semibold tracking-[0.02em] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.sync.scopeAppsHeading")}
+            </div>
+            <p className="mt-0.5 text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.sync.scopeAppsDesc")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[12px] shrink-0">
+            <span className="font-mono tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.sync.scopeEstimatedSize", {
+                size: formatBytes(totalSelectedAppBytes),
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSelectPresetApps("cross")}
+              className={`${PRESET_PILL_BASE} border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue/50 hover:text-light-on-surface dark:hover:text-dark-on-surface`}
+            >
+              {t("settings.sync.scopePresetCross")}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectPresetApps("default")}
+              className={`${PRESET_PILL_BASE} border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue/50 hover:text-light-on-surface dark:hover:text-dark-on-surface`}
+            >
+              {t("settings.sync.scopePresetDefault")}
+            </button>
+          </div>
+        </div>
+
+        <div className="border-t border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 divide-y divide-light-outline-variant/85 dark:divide-dark-outline-variant/80">
+          {installedBusinessApps.length === 0 ? (
+            <div className="py-4 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.sync.scopeEmptyApps")}
+            </div>
+          ) : (
+            installedBusinessApps.map((app) => {
+              const stat = statsByPluginId.get(app.id);
+              const enabled = isPluginDataSyncEnabled(draft.scope, app.id);
+              const isDesktopOnly =
+                app.platforms.length > 0 && !app.platforms.includes("android");
+              const isFineGrained = stat
+                ? stat.syncMode === "fine_grained"
+                : app.id === "com.uoffice.notes" ||
+                  app.id === "com.uoffice.ledger" ||
+                  app.id === "com.uoffice.official-doc";
+              const displayName =
+                locale === "en-US" && app.nameEn ? app.nameEn : app.name;
+              const modeHint = isFineGrained
+                ? t("settings.sync.scopeModeFineHint")
+                : t("settings.sync.scopeModeGenericHint");
+
+              return (
+                <div
+                  key={app.id}
+                  className={`py-3.5 flex items-center justify-between gap-4 ${
+                    isAndroid && isDesktopOnly ? "opacity-60" : ""
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div className="w-9 h-9 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80 flex items-center justify-center shrink-0 mt-0.5">
+                      <PluginIcon
+                        name={app.icon}
+                        pluginId={app.id}
+                        iconUrl={app.iconUrl}
+                        className="w-[18px] h-[18px] text-light-on-surface dark:text-dark-on-surface"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                          {displayName}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                          {isFineGrained
+                            ? t("settings.sync.scopeModeFine")
+                            : t("settings.sync.scopeModeGeneric")}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] whitespace-nowrap shrink-0 ${
+                            isDesktopOnly
+                              ? "border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                              : "bg-office-blue/10 dark:bg-dark-primary/18 text-office-blue dark:text-dark-primary font-medium"
+                          }`}
+                        >
+                          {isDesktopOnly
+                            ? t("settings.sync.scopePlatformDesktopOnly")
+                            : t("settings.sync.scopePlatformCross")}
+                        </span>
+                        <span className="font-mono tabular-nums text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {formatBytes(stat?.totalBytes ?? 0)}
+                        </span>
+                        {stat?.oversizedWarning && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-light-warning/12 dark:bg-dark-warning/18 border border-light-warning/30 text-light-warning dark:text-dark-warning inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{t("settings.sync.scopeOversizedBadge")}</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[12.5px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {modeHint}
+                        {stat && stat.keyCount > 0
+                          ? t("settings.sync.scopeKeyCountSuffix", {
+                              count: stat.keyCount,
+                            })
+                          : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    <SettingsToggle
+                      checked={enabled}
+                      onChange={(next) =>
+                        updateScope((s) => togglePluginInScope(s, app.id, next))
+                      }
+                      ariaLabel={displayName}
+                    />
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Remote-only plugin data rows */}
+        {remoteOnlyPluginData.length > 0 && (
+          <div className="mt-2.5 flex flex-col gap-2">
+            {remoteOnlyPluginData.map((remote) => {
+              const catalog = catalogById.get(remote.pluginId);
+              const displayName =
+                (locale === "en-US" && catalog?.nameEn
+                  ? catalog.nameEn
+                  : catalog?.name) || remote.pluginId;
+              const installingThis = installingRemoteId === remote.pluginId;
+
+              return (
+                <div
+                  key={remote.pluginId}
+                  className="rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/50 dark:bg-dark-surface-container-low/50 px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-8 h-8 rounded-lg bg-light-surface dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant/80 flex items-center justify-center shrink-0">
+                      <PluginIcon
+                        name={catalog?.icon ?? "puzzle"}
+                        pluginId={remote.pluginId}
+                        iconUrl={catalog?.iconUrl}
+                        className="w-4 h-4 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                          {displayName}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] bg-office-blue/10 dark:bg-dark-primary/18 text-office-blue dark:text-dark-primary font-medium whitespace-nowrap shrink-0">
+                          {t("settings.sync.scopeRemoteOnlyBadge")}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono tabular-nums whitespace-nowrap shrink-0">
+                          {t("settings.sync.scopeRemoteOnlyMeta", {
+                            size: formatBytes(remote.totalBytes),
+                          })}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {t("settings.sync.scopeRemoteOnlyDesc")}
+                      </div>
+                    </div>
+                  </div>
+                  <SettingsPillButton
+                    disabled={installingThis || reconciling || busy}
+                    onClick={() =>
+                      void handleInstallRemotePlugin(remote.pluginId, displayName)
+                    }
+                  >
+                    {installingThis ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {installingThis
+                        ? t("settings.sync.scopeInstallingBtn")
+                        : t("settings.sync.scopeInstallAndSyncBtn")}
+                    </span>
+                  </SettingsPillButton>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mt-2.5 text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-wrap items-center justify-between gap-2">
+          <span>{t("settings.sync.scopeSafetyHint")}</span>
+          <span className="text-office-blue dark:text-dark-primary">
+            {t("settings.sync.scopeConflictHint")}
+          </span>
+        </div>
       </div>
 
       {/* Collapsible Advanced Settings */}

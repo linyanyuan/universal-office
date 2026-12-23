@@ -1,3 +1,4 @@
+pub mod cli_agent;
 pub mod context_reader;
 pub mod error;
 pub mod external_files;
@@ -19,14 +20,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use url::Url;
 
+pub use cli_agent::{CliLoginLaunchResult, CliProviderStatus};
 pub use context_reader::{LocalContextAttachment, LocalImageFile, LocalTextFile};
 pub use error::{AppError, AppResult};
 pub use external_files::{ExternalNoteCheckResult, ExternalNoteFileInfo};
 pub use files::{FileRegistry, OpenedFileHandle};
 pub use llm_proxy::{
     build_http_client, resolve_endpoint_url, AiProviderConfig, AiProviderView, FetchModelsRequest,
-    FetchModelsResult, FetchedModelInfo, HttpProxyResponse, LlmProxy, StreamEvent,
-    TestConnectionRequest, TestConnectionResult,
+    FetchModelsResult, FetchedModelInfo, HttpProxyResponse, LlmProxy, LocalProviderDiscovery,
+    StreamEvent, TestConnectionRequest, TestConnectionResult,
 };
 pub use plugin_mgr::{
     DevMountInfo, PluginEntry, PluginInstallPreview, PluginManager, PluginManifest, PluginRecord,
@@ -36,15 +38,18 @@ pub use plugin_publish::{
     AdminModerateResult, AdminModerationQueue, AdminQueueItem, AdminTokenStatus, GithubTokenStatus,
     ManagedPublishedPlugin, PluginPublisher, PreparedPublishPackage, PublishMetadataInput,
     PublishPreflightCheck, PublishSubmitResult, SkillDraftInput, SubmissionStatusItem,
-    UnpublishResult, WithdrawSubmissionResult, DEFAULT_UPSTREAM_REGISTRY_REPO,
+    ThemeDraftAsset, ThemeDraftInput, UnpublishResult, WithdrawSubmissionResult,
+    DEFAULT_UPSTREAM_REGISTRY_REPO,
 };
 pub use secret_vault::SecretVault;
 pub use storage::{
     AiMessageRecord, AiSessionRecord, SearchDocInput, SearchHit, SqlExecuteResult, Storage,
 };
 pub use sync::{
-    LocalFolderSyncConfig, S3SyncConfig, SyncConfigInput, SyncConfigView, SyncEngine,
-    SyncProviderKind, SyncRunResult, SyncStatusView, SyncTestResult, WebDavSyncConfig,
+    is_plugin_data_enabled, LocalFolderSyncConfig, S3SyncConfig, SyncConfigInput, SyncConfigView,
+    SyncEngine, SyncPluginStorageStat, SyncProviderKind, SyncReconcileSummary,
+    SyncRemotePluginDataSummary, SyncRunResult, SyncScopeConfig, SyncStatusView, SyncTestResult,
+    SyncWorkspaceExtensionEntry, WebDavSyncConfig,
 };
 pub use system_prefs::{AutostartState, SystemFontInfo};
 
@@ -160,10 +165,11 @@ impl OfficeCore {
             Arc::clone(&secret_vault),
             use_os_keyring,
         )?);
-        let sync = Arc::new(SyncEngine::with_secret_vault(
+        let sync = Arc::new(SyncEngine::with_llm(
             Arc::clone(&storage),
             Arc::clone(&secret_vault),
             use_os_keyring,
+            Some(Arc::clone(&llm)),
         )?);
 
         Ok(Self {
@@ -213,6 +219,13 @@ impl OfficeCore {
         draft: &SkillDraftInput,
     ) -> AppResult<PreparedPublishPackage> {
         self.publisher.prepare_skill_draft(draft)
+    }
+
+    pub fn plugin_publish_prepare_theme(
+        &self,
+        draft: &ThemeDraftInput,
+    ) -> AppResult<PreparedPublishPackage> {
+        self.publisher.prepare_theme_draft(draft)
     }
 
     pub fn plugin_publish_list_managed(&self) -> AppResult<Vec<ManagedPublishedPlugin>> {
@@ -376,6 +389,18 @@ impl OfficeCore {
         self.sync.get_status()
     }
 
+    pub fn sync_list_plugin_storage_stats(&self) -> AppResult<Vec<SyncPluginStorageStat>> {
+        self.sync.list_plugin_storage_stats()
+    }
+
+    pub fn sync_get_reconcile_summary(&self) -> AppResult<SyncReconcileSummary> {
+        self.sync.get_reconcile_summary()
+    }
+
+    pub fn sync_dismiss_reconcile(&self) -> AppResult<()> {
+        self.sync.dismiss_reconcile()
+    }
+
     // -------------------------------------------------------------------------
     // Local Context Reader Facade
     // -------------------------------------------------------------------------
@@ -497,6 +522,14 @@ impl OfficeCore {
 
     pub fn plugin_read_skill(&self, plugin_id: &str, skill_path: &str) -> AppResult<String> {
         self.plugins.read_skill(plugin_id, skill_path)
+    }
+
+    pub fn plugin_read_theme_palette(
+        &self,
+        plugin_id: &str,
+        palette_path: &str,
+    ) -> AppResult<String> {
+        self.plugins.read_theme_palette(plugin_id, palette_path)
     }
 
     pub fn resolve_plugin_asset(
@@ -630,6 +663,100 @@ impl OfficeCore {
         self.llm.test_connection(req).await
     }
 
+    pub async fn ai_discover_local_providers(&self) -> AppResult<Vec<LocalProviderDiscovery>> {
+        self.llm.discover_local_providers().await
+    }
+
+    pub async fn ai_detect_cli_providers(&self) -> AppResult<Vec<CliProviderStatus>> {
+        let saved: Vec<AiProviderConfig> = self
+            .llm
+            .list_providers()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| cli_agent::is_cli_protocol(&p.protocol))
+            .map(|p| AiProviderConfig {
+                id: p.id,
+                name: p.name,
+                protocol: p.protocol,
+                base_url: p.base_url,
+                models: p.models,
+                default_model: p.default_model,
+                enabled: p.enabled,
+                mode: p.mode,
+                headers: p.headers,
+                timeout_secs: p.timeout_secs,
+                proxy_url: p.proxy_url,
+            })
+            .collect();
+        cli_agent::detect_cli_providers_with_providers(&saved).await
+    }
+
+    pub async fn ai_cli_launch_login(
+        &self,
+        cli_kind: &str,
+        custom_binary: Option<&str>,
+        proxy_url: Option<&str>,
+        headers: Option<&HashMap<String, String>>,
+    ) -> AppResult<CliLoginLaunchResult> {
+        let kind = cli_agent::CliKind::from_kind(cli_kind)?;
+        let matching_provider = self
+            .llm
+            .list_providers()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.protocol == kind.protocol());
+
+        let effective_custom = custom_binary
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                matching_provider
+                    .as_ref()
+                    .and_then(|p| cli_agent::custom_binary_from_base_url(&p.base_url))
+                    .map(str::to_string)
+            });
+
+        let effective_proxy = proxy_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                matching_provider
+                    .as_ref()
+                    .and_then(|p| p.proxy_url.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
+
+        let mut merged_headers = matching_provider
+            .as_ref()
+            .map(|p| p.headers.clone())
+            .unwrap_or_default();
+        if let Some(draft_headers) = headers {
+            for (k, v) in draft_headers {
+                let key = k.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                if v.trim().is_empty() {
+                    merged_headers.remove(key);
+                } else {
+                    merged_headers.insert(key.to_string(), v.trim().to_string());
+                }
+            }
+        }
+
+        let env_overrides =
+            cli_agent::collect_cli_env_overrides(effective_proxy.as_deref(), Some(&merged_headers));
+
+        cli_agent::launch_cli_login_with_env(
+            cli_kind,
+            effective_custom.as_deref(),
+            &env_overrides,
+        )
+        .await
+    }
+
     pub fn ai_session_list(&self) -> AppResult<Vec<AiSessionRecord>> {
         self.storage.ai_session_list()
     }
@@ -755,6 +882,10 @@ impl OfficeCore {
     pub fn file_open_default(&self, path: &str) -> AppResult<()> {
         let sync_cfg = self.sync.get_config()?;
         external_files::open_file_default(&self.data_dir, &sync_cfg, path)
+    }
+
+    pub fn system_open_external_url(&self, url: &str) -> AppResult<()> {
+        external_files::open_external_url(url)
     }
 
     pub fn system_get_info(&self) -> SystemInfo {
@@ -1546,11 +1677,11 @@ description: "GB/T 9704 公文写作与润色校对规范"
             assert_eq!(deepseek.key_storage, "none");
 
             let openai = by_id.get("openai").expect("openai seeded");
-            assert_eq!(openai.default_model, "gpt-4o-mini");
+            assert_eq!(openai.default_model, "gpt-4.1-mini");
 
             let anthropic = by_id.get("anthropic").expect("anthropic seeded");
             assert_eq!(anthropic.protocol, "anthropic");
-            assert_eq!(anthropic.default_model, "claude-sonnet-4-20250514");
+            assert_eq!(anthropic.default_model, "claude-sonnet-4-5");
 
             let google = by_id.get("google").expect("google seeded");
             assert_eq!(google.protocol, "google");
@@ -1559,7 +1690,7 @@ description: "GB/T 9704 公文写作与润色校对规范"
             let ollama = by_id.get("ollama").expect("ollama seeded");
             assert_eq!(ollama.protocol, "openai_compatible");
             assert_eq!(ollama.mode, "local");
-            assert_eq!(ollama.default_model, "qwen2.5:14b");
+            assert_eq!(ollama.default_model, "qwen3:14b");
 
             // Delete all seeded providers
             for p in &providers {
@@ -1571,6 +1702,52 @@ description: "GB/T 9704 公文写作与润色校对规范"
         // Re-opening must NOT re-seed because host_meta records ai_providers_seeded = '1'
         let core2 = OfficeCore::with_options(tmp.path(), false).expect("reopen core");
         assert!(core2.ai_provider_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cli_provider_config_validation_and_persistence() {
+        let tmp = TempWorkspace::new("cli-provider-cfg");
+        let core = OfficeCore::with_options(tmp.path(), false).expect("init core");
+
+        let mut env_headers = HashMap::new();
+        env_headers.insert("CLAUDE_CONFIG_DIR".into(), r"C:\Users\测试\.claude-work".into());
+
+        let cli_cfg = AiProviderConfig {
+            id: "cli-claude-work".into(),
+            name: "Claude Code (Work)".into(),
+            protocol: "cli_claude".into(),
+            base_url: "cli://claude".into(),
+            models: vec!["sonnet".into(), "opus".into()],
+            default_model: "sonnet".into(),
+            enabled: true,
+            mode: "cli".into(),
+            headers: env_headers,
+            timeout_secs: Some(60),
+            proxy_url: Some("http://127.0.0.1:7890".into()),
+        };
+        core.ai_provider_save(&cli_cfg, None, false)
+            .expect("save cli provider");
+
+        let providers = core.ai_provider_list().unwrap();
+        let saved = providers
+            .iter()
+            .find(|p| p.id == "cli-claude-work")
+            .expect("cli provider listed");
+        assert_eq!(saved.protocol, "cli_claude");
+        assert_eq!(saved.mode, "cli");
+        assert_eq!(saved.base_url, "cli://claude");
+        assert!(!saved.has_api_key);
+        assert_eq!(saved.key_storage, "none");
+
+        // Reject control characters in CLI base_url
+        let mut bad_cfg = cli_cfg.clone();
+        bad_cfg.base_url = "C:\\evil\npath".into();
+        assert!(core.ai_provider_save(&bad_cfg, None, false).is_err());
+
+        // Reject unknown protocol
+        let mut unknown_proto = cli_cfg;
+        unknown_proto.protocol = "cli_other".into();
+        assert!(core.ai_provider_save(&unknown_proto, None, false).is_err());
     }
 
     #[test]
@@ -2033,6 +2210,7 @@ description: "GB/T 9704 公文写作与润色校对规范"
             clear_s3_secret_key: None,
             e2ee_passphrase: passphrase.map(ToString::to_string),
             clear_e2ee_passphrase: None,
+            scope: None,
         }
     }
 

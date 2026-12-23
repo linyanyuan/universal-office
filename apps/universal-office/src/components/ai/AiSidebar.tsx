@@ -877,14 +877,26 @@ export function AiSidebar() {
   }, [providers, getModelOptions]);
 
   const groupedModels = useMemo(() => {
-    const groups = new Map<string, { providerName: string; items: typeof modelOptions }>();
+    const groups = new Map<
+      string,
+      {
+        providerId: string;
+        providerName: string;
+        mode: "cloud" | "local" | "cli";
+        isCli: boolean;
+        items: typeof modelOptions;
+      }
+    >();
     for (const opt of modelOptions) {
       const existing = groups.get(opt.providerId);
       if (existing) {
         existing.items.push(opt);
       } else {
         groups.set(opt.providerId, {
+          providerId: opt.providerId,
           providerName: opt.providerName,
+          mode: opt.mode,
+          isCli: opt.mode === "cli" || opt.protocol.startsWith("cli_"),
           items: [opt],
         });
       }
@@ -1901,7 +1913,9 @@ export function AiSidebar() {
 
   const needsApiKeyConfig = Boolean(
     !currentModelOption ||
-      (currentModelOption.mode === "cloud" && !currentModelOption.hasApiKey)
+      (currentModelOption.mode === "cloud" &&
+        !currentModelOption.protocol.startsWith("cli_") &&
+        !currentModelOption.hasApiKey)
   );
 
   const handleOpenSettingsFromAi = () => {
@@ -3163,6 +3177,18 @@ export function AiSidebar() {
                   <span className="truncate min-w-0">
                     {currentModelOption?.modelId || t("ai.selectModel")}
                   </span>
+                  {currentModelOption &&
+                    (currentModelOption.mode === "cli" ||
+                      currentModelOption.protocol.startsWith("cli_")) && (
+                      <span className="px-1 py-0.5 rounded text-[9px] leading-none font-mono bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                        {t("ai.modelBadgeCli")}
+                      </span>
+                    )}
+                  {currentModelOption && currentModelOption.mode === "local" && (
+                    <span className="px-1 py-0.5 rounded text-[9px] leading-none font-medium bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                      {t("ai.modelBadgeLocal")}
+                    </span>
+                  )}
                   <ChevronDown
                     className={`w-3 h-3 shrink-0 opacity-70 transition-transform ${
                       modelPickerOpen ? "rotate-180" : ""
@@ -3195,12 +3221,24 @@ export function AiSidebar() {
                       </div>
                     ) : (
                       groupedModels.map((group) => (
-                        <div key={group.providerName} className="flex flex-col gap-0.5">
-                          <div className="px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                            {group.providerName}
+                        <div key={group.providerId} className="flex flex-col gap-0.5">
+                          <div className="px-2 pt-1 pb-0.5 flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                              {group.providerName}
+                            </span>
+                            {group.isCli ? (
+                              <span className="px-1.5 py-0.5 rounded text-[9.5px] leading-none font-mono bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                                {t("ai.modelBadgeCli")}
+                              </span>
+                            ) : group.mode === "local" ? (
+                              <span className="px-1.5 py-0.5 rounded text-[9.5px] leading-none font-medium bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                                {t("ai.modelBadgeLocal")}
+                              </span>
+                            ) : null}
                           </div>
                           {group.items.map((m) => {
                             const isSelected = m.value === currentModelOption?.value;
+                            const isCliItem = m.mode === "cli" || m.protocol.startsWith("cli_");
                             return (
                               <button
                                 key={m.value}
@@ -3220,7 +3258,7 @@ export function AiSidebar() {
                               >
                                 <span className="truncate min-w-0">{m.modelId}</span>
                                 <span className="flex items-center gap-1 shrink-0">
-                                  {m.mode === "cloud" && !m.hasApiKey && (
+                                  {m.mode === "cloud" && !isCliItem && !m.hasApiKey && (
                                     <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono bg-light-surface-container dark:bg-dark-surface-container text-light-outline dark:text-dark-outline whitespace-nowrap shrink-0">
                                       {t("ai.noKeyShort")}
                                     </span>

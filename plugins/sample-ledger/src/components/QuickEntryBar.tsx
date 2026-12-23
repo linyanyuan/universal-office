@@ -90,6 +90,8 @@ export const QuickEntryBar: React.FC<QuickEntryBarProps> = ({
       if (!data || !boxRef.current) return;
       const rect = boxRef.current.getBoundingClientRect();
       const inside =
+        rect.width > 0 &&
+        rect.height > 0 &&
         typeof data.x === "number" &&
         typeof data.y === "number" &&
         data.x >= rect.left &&

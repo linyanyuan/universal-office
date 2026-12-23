@@ -10,6 +10,7 @@ import {
   Cpu,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -27,6 +28,7 @@ import {
   ShieldCheck,
   Star,
   Sun,
+  Terminal,
   Trash2,
   Wrench,
   X,
@@ -40,6 +42,7 @@ import {
   SettingsGroupHeading,
   SettingsPageHeader,
   SettingsPillButton,
+  SettingsPillSelect,
   SettingsRow,
   SettingsToggle,
 } from "@/components/settings/SettingsPrimitives";
@@ -47,11 +50,14 @@ import { ShortcutsSettingsSection } from "@/components/settings/ShortcutsSetting
 import { SyncSettingsSection } from "@/components/settings/SyncSettingsSection";
 import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey } from "@/i18n";
-import { previewResolvedEndpoints } from "@/runtime/providerPresets";
+import { isCliProtocol, previewResolvedEndpoints } from "@/runtime/providerPresets";
 import type {
   AiProtocol,
   AiProviderView,
+  CliLoginLaunchResult,
+  CliProviderStatus,
   FetchedModelInfo,
+  LocalProviderDiscovery,
   TestConnectionResult,
 } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
@@ -128,7 +134,7 @@ interface ProviderDraft {
   hasExistingKey: boolean;
   existingKeyStorage?: "keyring" | "android-vault" | "memory" | "none";
   clearApiKey: boolean;
-  mode: "cloud" | "local";
+  mode: "cloud" | "local" | "cli";
   enabled: boolean;
   proxyUrl: string;
   timeoutSecs: string;
@@ -142,12 +148,66 @@ interface AddCustomForm {
   baseUrl: string;
 }
 
+type CliKindId = "claude" | "codex" | "gemini";
+
+interface CliCatalogItem {
+  providerId: "cli-claude" | "cli-codex" | "cli-gemini";
+  kind: CliKindId;
+  protocol: "cli_claude" | "cli_codex" | "cli_gemini";
+  name: string;
+  defaultBaseUrl: string;
+  defaultModels: string[];
+  installCommand: string;
+  loginCommand: string;
+  configDirEnvVar: string;
+}
+
+const CLI_CATALOG: CliCatalogItem[] = [
+  {
+    providerId: "cli-claude",
+    kind: "claude",
+    protocol: "cli_claude",
+    name: "Claude Code",
+    defaultBaseUrl: "cli://claude",
+    defaultModels: ["sonnet", "opus", "haiku"],
+    installCommand: "npm install -g @anthropic-ai/claude-code",
+    loginCommand: "claude auth login",
+    configDirEnvVar: "CLAUDE_CONFIG_DIR",
+  },
+  {
+    providerId: "cli-codex",
+    kind: "codex",
+    protocol: "cli_codex",
+    name: "OpenAI Codex",
+    defaultBaseUrl: "cli://codex",
+    defaultModels: ["gpt-5.3-codex", "gpt-5.2-codex", "o4-mini"],
+    installCommand: "npm install -g @openai/codex",
+    loginCommand: "codex login",
+    configDirEnvVar: "CODEX_HOME",
+  },
+  {
+    providerId: "cli-gemini",
+    kind: "gemini",
+    protocol: "cli_gemini",
+    name: "Gemini CLI",
+    defaultBaseUrl: "cli://gemini",
+    defaultModels: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    installCommand: "npm install -g @google/gemini-cli",
+    loginCommand: "gemini",
+    configDirEnvVar: "GEMINI_CLI_HOME",
+  },
+];
+
 const BUILTIN_PROVIDER_IDS = new Set([
   "deepseek",
   "openai",
   "anthropic",
   "google",
   "ollama",
+  "lmstudio",
+  "cli-claude",
+  "cli-codex",
+  "cli-gemini",
 ]);
 
 function extractErrorMessage(err: unknown, fallback: string): string {
@@ -165,6 +225,12 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 
 function protocolBadgeLabel(protocol: AiProtocol, t: TranslateFn): string {
   switch (protocol) {
+    case "cli_claude":
+      return "Claude CLI";
+    case "cli_codex":
+      return "Codex CLI";
+    case "cli_gemini":
+      return "Gemini CLI";
     case "anthropic":
       return t("settings.ai.protocolAnthropic");
     case "google":
@@ -174,16 +240,51 @@ function protocolBadgeLabel(protocol: AiProtocol, t: TranslateFn): string {
   }
 }
 
-function isLocalProvider(p: Pick<AiProviderView, "id" | "mode" | "baseUrl">): boolean {
+function isCliProvider(
+  p: Pick<AiProviderView, "id" | "mode" | "protocol">
+): boolean {
+  return p.mode === "cli" || isCliProtocol(p.protocol) || p.id.startsWith("cli-");
+}
+
+function isLocalProvider(
+  p: Pick<AiProviderView, "id" | "mode" | "baseUrl" | "protocol">
+): boolean {
+  if (isCliProvider(p)) return false;
   return (
     p.mode === "local" ||
     p.id === "ollama" ||
+    p.id === "lmstudio" ||
     p.baseUrl.includes("localhost") ||
     p.baseUrl.includes("127.0.0.1")
   );
 }
 
+function getCliCatalogById(id: string): CliCatalogItem | undefined {
+  return CLI_CATALOG.find((c) => c.providerId === id);
+}
+
+function getCliCatalogByProtocol(protocol: AiProtocol): CliCatalogItem | undefined {
+  return CLI_CATALOG.find((c) => c.protocol === protocol);
+}
+
+function matchLocalDiscovery(
+  p: Pick<AiProviderView, "id" | "baseUrl">,
+  discoveries: LocalProviderDiscovery[]
+): LocalProviderDiscovery | undefined {
+  const byId = discoveries.find((d) => d.kind === p.id);
+  if (byId) return byId;
+  const lowerUrl = p.baseUrl.toLowerCase();
+  if (lowerUrl.includes(":11434")) {
+    return discoveries.find((d) => d.kind === "ollama");
+  }
+  if (lowerUrl.includes(":1234")) {
+    return discoveries.find((d) => d.kind === "lmstudio");
+  }
+  return undefined;
+}
+
 function buildDraftFromProvider(p: AiProviderView): ProviderDraft {
+  const cli = isCliProvider(p);
   const local = isLocalProvider(p);
   const models = p.models.length > 0 ? [...p.models] : [p.defaultModel].filter(Boolean);
   const headers: HeaderPair[] = Object.entries(p.headers ?? {}).map(([k, v], idx) => ({
@@ -202,11 +303,76 @@ function buildDraftFromProvider(p: AiProviderView): ProviderDraft {
     hasExistingKey: p.hasApiKey,
     existingKeyStorage: p.keyStorage,
     clearApiKey: false,
-    mode: local ? "local" : "cloud",
+    mode: cli ? "cli" : local ? "local" : "cloud",
     enabled: p.enabled,
     proxyUrl: p.proxyUrl ?? "",
     timeoutSecs: p.timeoutSecs ? String(p.timeoutSecs) : "",
     headers,
+  };
+}
+
+function buildDraftFromCliCatalog(
+  item: CliCatalogItem,
+  status?: CliProviderStatus,
+  saved?: AiProviderView
+): ProviderDraft {
+  if (saved) {
+    const base = buildDraftFromProvider(saved);
+    const models =
+      base.models.length > 0
+        ? base.models
+        : status?.defaultModels?.length
+        ? [...status.defaultModels]
+        : [...item.defaultModels];
+    return {
+      ...base,
+      protocol: item.protocol,
+      mode: "cli",
+      baseUrl: base.baseUrl.trim() || item.defaultBaseUrl,
+      models,
+      defaultModel: base.defaultModel || models[0] || "",
+    };
+  }
+  const models =
+    status?.defaultModels && status.defaultModels.length > 0
+      ? [...status.defaultModels]
+      : [...item.defaultModels];
+  return {
+    id: item.providerId,
+    name: status?.name || item.name,
+    protocol: item.protocol,
+    baseUrl: item.defaultBaseUrl,
+    defaultModel: models[0] || "",
+    models,
+    apiKey: "",
+    hasExistingKey: false,
+    clearApiKey: false,
+    mode: "cli",
+    enabled: false,
+    proxyUrl: "",
+    timeoutSecs: "",
+    headers: [],
+  };
+}
+
+function buildVirtualLmStudioProvider(
+  discovery?: LocalProviderDiscovery
+): AiProviderView {
+  const models =
+    discovery && discovery.models.length > 0
+      ? discovery.models.map((m) => m.id)
+      : ["local-model"];
+  return {
+    id: "lmstudio",
+    name: discovery?.name || "LM Studio",
+    protocol: "openai_compatible",
+    baseUrl: discovery?.baseUrl || "http://127.0.0.1:1234/v1",
+    models,
+    defaultModel: models[0] || "local-model",
+    enabled: false,
+    mode: "local",
+    hasApiKey: false,
+    keyStorage: "none",
   };
 }
 
@@ -227,7 +393,7 @@ function parseTimeoutSecs(raw: string): number | null {
   return Math.min(600, Math.max(5, num));
 }
 
-export function SettingsView() {
+export function SettingsView({ isActive = true }: { isActive?: boolean }) {
   const { t, locale } = useT();
   const layoutMode = useLayoutMode();
   const isMobile = layoutMode === "mobile";
@@ -238,6 +404,13 @@ export function SettingsView() {
   const deleteProvider = useSettingsStore((s) => s.deleteProvider);
   const fetchProviderModels = useSettingsStore((s) => s.fetchProviderModels);
   const testProviderConnection = useSettingsStore((s) => s.testProviderConnection);
+  const localDiscoveries = useSettingsStore((s) => s.localDiscoveries);
+  const discoveringLocal = useSettingsStore((s) => s.discoveringLocal);
+  const discoverLocalProviders = useSettingsStore((s) => s.discoverLocalProviders);
+  const cliStatuses = useSettingsStore((s) => s.cliStatuses);
+  const detectingCli = useSettingsStore((s) => s.detectingCli);
+  const detectCliProviders = useSettingsStore((s) => s.detectCliProviders);
+  const launchCliLogin = useSettingsStore((s) => s.launchCliLogin);
   const requireWriteConfirmation = useSettingsStore((s) => s.requireWriteConfirmation);
   const setRequireWriteConfirmation = useSettingsStore(
     (s) => s.setRequireWriteConfirmation
@@ -310,6 +483,10 @@ export function SettingsView() {
   const [checkTools, setCheckTools] = useState(false);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [launchingCliLogin, setLaunchingCliLogin] = useState(false);
+  const [cliLoginResult, setCliLoginResult] = useState<CliLoginLaunchResult | null>(null);
+  const [copiedCliCmd, setCopiedCliCmd] = useState<string | null>(null);
+  const didAutoDiscoverRef = useRef(false);
 
   // Add Custom Provider lightweight modal
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -330,6 +507,15 @@ export function SettingsView() {
       void refreshSystemInfo();
     }
   }, [section, refreshSystemInfo]);
+
+  // Auto-discover local services & local subscription CLIs when opening AI settings on desktop
+  useEffect(() => {
+    if (section !== "ai" || isAndroid) return;
+    if (didAutoDiscoverRef.current) return;
+    didAutoDiscoverRef.current = true;
+    void discoverLocalProviders().catch(() => {});
+    void detectCliProviders().catch(() => {});
+  }, [section, isAndroid, discoverLocalProviders, detectCliProviders]);
 
   useEffect(() => {
     const onOpenSection = (event: Event) => {
@@ -363,7 +549,7 @@ export function SettingsView() {
 
   // Handle Android / mobile hardware back events inside settings sub-pages
   useEffect(() => {
-    if (!isMobile) return;
+    if (!isMobile || !isActive) return;
     const onMobileSettingsBack = (event: Event) => {
       if (addModalOpen) {
         event.preventDefault();
@@ -391,6 +577,7 @@ export function SettingsView() {
     };
   }, [
     isMobile,
+    isActive,
     addModalOpen,
     pickerState.open,
     section,
@@ -400,7 +587,17 @@ export function SettingsView() {
 
   // Sort providers: configured/enabled first, then mainstream builtins in familiar order, then custom
   const orderedProviders = useMemo(() => {
-    const builtinOrder = ["deepseek", "openai", "anthropic", "google", "ollama"];
+    const builtinOrder = [
+      "deepseek",
+      "openai",
+      "anthropic",
+      "google",
+      "ollama",
+      "lmstudio",
+      "cli-claude",
+      "cli-codex",
+      "cli-gemini",
+    ];
     return [...providers].sort((a, b) => {
       const aCustom = !BUILTIN_PROVIDER_IDS.has(a.id);
       const bCustom = !BUILTIN_PROVIDER_IDS.has(b.id);
@@ -412,8 +609,60 @@ export function SettingsView() {
     });
   }, [providers]);
 
-  // Keep a valid selected provider whenever providers load/change
+  const cloudProviders = useMemo(
+    () => orderedProviders.filter((p) => !isLocalProvider(p) && !isCliProvider(p)),
+    [orderedProviders]
+  );
+
+  const localProviders = useMemo(() => {
+    const savedLocal = orderedProviders.filter((p) => isLocalProvider(p));
+    if (!isAndroid && !savedLocal.some((p) => p.id === "lmstudio")) {
+      const lmDisc = localDiscoveries.find((d) => d.kind === "lmstudio");
+      return [...savedLocal, buildVirtualLmStudioProvider(lmDisc)];
+    }
+    return savedLocal;
+  }, [orderedProviders, isAndroid, localDiscoveries]);
+
+  const cliEntries = useMemo(() => {
+    if (isAndroid) return [];
+    return CLI_CATALOG.map((item) => {
+      const saved = providers.find(
+        (p) => p.id === item.providerId || p.protocol === item.protocol
+      );
+      const status = cliStatuses.find(
+        (s) => s.kind === item.kind || s.protocol === item.protocol
+      );
+      return { item, saved, status };
+    });
+  }, [isAndroid, providers, cliStatuses]);
+
+  // Keep a valid selected provider whenever providers / detections load or change
   useEffect(() => {
+    const cliItem = getCliCatalogById(selectedProviderId);
+    if (cliItem && !isAndroid) {
+      if (!dirty) {
+        const saved = providers.find(
+          (p) => p.id === cliItem.providerId || p.protocol === cliItem.protocol
+        );
+        const status = cliStatuses.find(
+          (s) => s.kind === cliItem.kind || s.protocol === cliItem.protocol
+        );
+        setDraft(buildDraftFromCliCatalog(cliItem, status, saved));
+      }
+      return;
+    }
+
+    if (selectedProviderId === "lmstudio" && !isAndroid) {
+      const savedLm = providers.find((p) => p.id === "lmstudio");
+      if (!savedLm) {
+        if (!dirty) {
+          const lmDisc = localDiscoveries.find((d) => d.kind === "lmstudio");
+          setDraft(buildDraftFromProvider(buildVirtualLmStudioProvider(lmDisc)));
+        }
+        return;
+      }
+    }
+
     if (orderedProviders.length === 0) {
       setSelectedProviderId("");
       setDraft(null);
@@ -422,14 +671,16 @@ export function SettingsView() {
     const existing = orderedProviders.find((p) => p.id === selectedProviderId);
     if (!existing) {
       const firstReady =
-        orderedProviders.find((p) => p.enabled && (p.hasApiKey || isLocalProvider(p))) ??
-        orderedProviders[0];
+        orderedProviders.find(
+          (p) => p.enabled && (p.hasApiKey || isLocalProvider(p) || isCliProvider(p))
+        ) ?? orderedProviders[0];
       setSelectedProviderId(firstReady.id);
       setDraft(buildDraftFromProvider(firstReady));
       setDirty(false);
       setShowApiKey(false);
       setFetchError(null);
       setTestResult(null);
+      setCliLoginResult(null);
       setConfirmDelete(false);
       setAdvancedOpen(
         Boolean(
@@ -441,7 +692,15 @@ export function SettingsView() {
     } else if (!dirty) {
       setDraft(buildDraftFromProvider(existing));
     }
-  }, [orderedProviders, selectedProviderId, dirty]);
+  }, [
+    orderedProviders,
+    providers,
+    selectedProviderId,
+    dirty,
+    isAndroid,
+    cliStatuses,
+    localDiscoveries,
+  ]);
 
   const handleSelectProvider = (p: AiProviderView) => {
     setSelectedProviderId(p.id);
@@ -451,6 +710,7 @@ export function SettingsView() {
     setNewModelInput("");
     setFetchError(null);
     setTestResult(null);
+    setCliLoginResult(null);
     setConfirmDelete(false);
     setAdvancedOpen(
       Boolean(
@@ -463,6 +723,116 @@ export function SettingsView() {
       setMobileAiDetailOpen(true);
     }
     detailScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handleSelectCliProvider = (
+    item: CliCatalogItem,
+    status?: CliProviderStatus,
+    saved?: AiProviderView
+  ) => {
+    const nextDraft = buildDraftFromCliCatalog(item, status, saved);
+    setSelectedProviderId(item.providerId);
+    setDraft(nextDraft);
+    setDirty(false);
+    setShowApiKey(false);
+    setNewModelInput("");
+    setFetchError(null);
+    setTestResult(null);
+    setCliLoginResult(null);
+    setConfirmDelete(false);
+    setAdvancedOpen(
+      Boolean(
+        (nextDraft.baseUrl && !nextDraft.baseUrl.startsWith("cli://")) ||
+          nextDraft.proxyUrl ||
+          (nextDraft.timeoutSecs && nextDraft.timeoutSecs !== "60") ||
+          nextDraft.headers.length > 0
+      )
+    );
+    if (isMobile) {
+      setMobileAiDetailOpen(true);
+    }
+    detailScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handleScanLocalProviders = async () => {
+    try {
+      const list = await discoverLocalProviders();
+      const onlineCount = list.filter((d) => d.online).length;
+      const modelCount = list.reduce(
+        (acc, d) => acc + (d.online ? d.models.length : 0),
+        0
+      );
+      addToast(
+        t("settings.ai.localScanToast", { online: onlineCount, models: modelCount }),
+        onlineCount > 0 ? "success" : "info"
+      );
+    } catch (err) {
+      addToast(extractErrorMessage(err, t("common.unknownError")), "error");
+    }
+  };
+
+  const handleDetectCliProviders = async (feedbackKind?: CliKindId) => {
+    try {
+      const list = await detectCliProviders();
+      if (feedbackKind) {
+        const st = list.find((s) => s.kind === feedbackKind);
+        const displayName = st?.name || feedbackKind;
+        if (st?.installed && st.loggedIn) {
+          addToast(
+            t("settings.ai.cliLoginDetectedToast", { name: displayName }),
+            "success"
+          );
+        } else if (st?.installed) {
+          addToast(
+            t("settings.ai.cliStillNotLoggedInToast", { name: displayName }),
+            "warning"
+          );
+        } else {
+          addToast(
+            t("settings.ai.cliNotInstalledToast", { name: displayName }),
+            "info"
+          );
+        }
+      }
+    } catch (err) {
+      addToast(extractErrorMessage(err, t("common.unknownError")), "error");
+    }
+  };
+
+  const handleLaunchCliLogin = async (
+    kind: CliKindId,
+    customBinary?: string,
+    proxyUrl?: string | null,
+    headers?: Record<string, string> | null
+  ) => {
+    setLaunchingCliLogin(true);
+    setCliLoginResult(null);
+    try {
+      const res = await launchCliLogin(kind, customBinary, proxyUrl, headers);
+      setCliLoginResult(res);
+      if (res.launched) {
+        addToast(res.message, "info");
+      } else {
+        addToast(res.message, "warning");
+      }
+    } catch (err) {
+      addToast(extractErrorMessage(err, t("common.unknownError")), "error");
+    } finally {
+      setLaunchingCliLogin(false);
+    }
+  };
+
+  const handleCopyCliCommand = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCliCmd(cmd);
+      addToast(t("settings.ai.cliCopyCmdToast"), "info");
+      setTimeout(() => {
+        setCopiedCliCmd((prev) => (prev === cmd ? null : prev));
+      }, 1800);
+    } catch {
+      addToast(t("settings.storage.toastManualCopy"), "info");
+    }
   };
 
   const updateDraft = (patch: Partial<ProviderDraft>) => {
@@ -535,9 +905,11 @@ export function SettingsView() {
 
   const handleTestConnection = async () => {
     if (!draft) return;
-    const baseUrl = draft.baseUrl.trim();
+    const isCliDraft = draft.mode === "cli" || isCliProtocol(draft.protocol);
+    const cliCatalog = getCliCatalogById(draft.id) ?? getCliCatalogByProtocol(draft.protocol);
+    const baseUrl = draft.baseUrl.trim() || (cliCatalog?.defaultBaseUrl ?? "");
     const modelId = draft.defaultModel.trim() || draft.models[0] || "";
-    if (!baseUrl) {
+    if (!isCliDraft && !baseUrl) {
       setTestResult({ ok: false, latencyMs: 0, message: t("settings.ai.errBaseUrlRequired") });
       return;
     }
@@ -554,11 +926,11 @@ export function SettingsView() {
         protocol: draft.protocol,
         baseUrl,
         modelId,
-        apiKey: draft.apiKey.trim() || null,
+        apiKey: isCliDraft ? null : draft.apiKey.trim() || null,
         headers: buildHeadersRecord(draft.headers) ?? null,
         proxyUrl: draft.proxyUrl.trim() || null,
         timeoutSecs: parseTimeoutSecs(draft.timeoutSecs),
-        checkTools,
+        checkTools: isCliDraft ? false : checkTools,
       });
       setTestResult(res);
     } catch (err) {
@@ -572,12 +944,16 @@ export function SettingsView() {
     }
   };
 
-  const handleSaveDraft = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const saveDraftInternal = async (forceEnable?: boolean) => {
     if (!draft) return;
 
-    const baseUrl = draft.baseUrl.trim();
-    if (!/^https?:\/\//i.test(baseUrl)) {
+    const isCliDraft = draft.mode === "cli" || isCliProtocol(draft.protocol);
+    const cliCatalog = getCliCatalogById(draft.id) ?? getCliCatalogByProtocol(draft.protocol);
+    const baseUrl = isCliDraft
+      ? draft.baseUrl.trim() || cliCatalog?.defaultBaseUrl || "cli://claude"
+      : draft.baseUrl.trim();
+
+    if (!isCliDraft && !/^https?:\/\//i.test(baseUrl)) {
       addToast(t("settings.ai.errBaseUrlScheme"), "error");
       return;
     }
@@ -592,17 +968,27 @@ export function SettingsView() {
       models.unshift(defaultModel);
     }
 
-    const newKey = draft.clearApiKey ? undefined : draft.apiKey.trim() || undefined;
+    const newKey =
+      isCliDraft || draft.clearApiKey ? undefined : draft.apiKey.trim() || undefined;
     // Automatically enable provider when the user enters a new API key for a disabled provider
-    const effectiveEnabled = draft.clearApiKey
-      ? draft.mode === "local"
+    const effectiveEnabled =
+      typeof forceEnable === "boolean"
+        ? forceEnable
+        : isCliDraft
         ? draft.enabled
-        : false
-      : newKey
-      ? true
-      : draft.enabled;
+        : draft.clearApiKey
+        ? draft.mode === "local"
+          ? draft.enabled
+          : false
+        : newKey
+        ? true
+        : draft.enabled;
 
     const displayName = draft.name.trim() || draft.id;
+    const headersRecord = buildHeadersRecord(draft.headers);
+    const parsedTimeout = parseTimeoutSecs(draft.timeoutSecs);
+    const trimmedProxy = draft.proxyUrl.trim() || null;
+
     setSaving(true);
     try {
       await saveProvider(
@@ -614,13 +1000,13 @@ export function SettingsView() {
           models,
           defaultModel,
           enabled: effectiveEnabled,
-          mode: draft.mode,
-          headers: buildHeadersRecord(draft.headers),
-          timeoutSecs: parseTimeoutSecs(draft.timeoutSecs),
-          proxyUrl: draft.proxyUrl.trim() || null,
+          mode: isCliDraft ? "cli" : draft.mode,
+          headers: headersRecord,
+          timeoutSecs: parsedTimeout,
+          proxyUrl: trimmedProxy,
         },
         newKey,
-        draft.clearApiKey ? true : undefined
+        !isCliDraft && draft.clearApiKey ? true : undefined
       );
       setNewModelInput("");
       setDirty(false);
@@ -629,11 +1015,100 @@ export function SettingsView() {
         setDraft(buildDraftFromProvider(updated));
       }
       addToast(
-        draft.clearApiKey
+        !isCliDraft && draft.clearApiKey
           ? t("settings.ai.toastKeyCleared", { name: displayName })
-          : newKey
+          : newKey || forceEnable === true
           ? t("settings.ai.toastSavedAutoEnabled", { name: displayName })
           : t("settings.ai.toastSaved", { name: displayName }),
+        "success"
+      );
+
+      // Refresh local CLI status card after saving (e.g. newly configured CLAUDE_CONFIG_DIR / CODEX_HOME / custom binary)
+      if (isCliDraft) {
+        void detectCliProviders().catch(() => {});
+      }
+
+      // Non-blocking background remote model discovery on newly provided cloud API key
+      if (!isCliDraft && draft.mode === "cloud" && newKey && models.length <= 5) {
+        void fetchProviderModels({
+          providerId: draft.id.trim(),
+          protocol: draft.protocol,
+          baseUrl,
+          apiKey: null,
+          headers: headersRecord ?? null,
+          proxyUrl: trimmedProxy,
+          timeoutSecs: parsedTimeout,
+        })
+          .then((res) => {
+            if (res.models.length > 0) {
+              addToast(
+                t("settings.ai.toastBgModelsFetched", { count: res.models.length }),
+                "info"
+              );
+            }
+          })
+          .catch(() => {
+            // Silently ignore background model fetch failures
+          });
+      }
+    } catch (err) {
+      addToast(
+        t("settings.ai.toastSaveFailed", {
+          reason: extractErrorMessage(err, t("common.unknownError")),
+        }),
+        "error"
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveDraft = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await saveDraftInternal();
+  };
+
+  const handleImportLocalModels = async (disc: LocalProviderDiscovery) => {
+    if (!draft || disc.models.length === 0) return;
+    const discoveredIds = disc.models.map((m) => m.id.trim()).filter(Boolean);
+    if (discoveredIds.length === 0) return;
+
+    const existingFiltered = draft.models.filter((m) => m !== "local-model");
+    const mergedModels = Array.from(new Set([...discoveredIds, ...existingFiltered]));
+    const nextDefault =
+      draft.defaultModel &&
+      draft.defaultModel !== "local-model" &&
+      mergedModels.includes(draft.defaultModel)
+        ? draft.defaultModel
+        : mergedModels[0];
+    const nextBaseUrl = draft.baseUrl.trim() || disc.baseUrl;
+    const displayName = draft.name.trim() || disc.name || draft.id;
+
+    setSaving(true);
+    try {
+      await saveProvider({
+        id: draft.id.trim(),
+        name: displayName,
+        protocol: draft.protocol,
+        baseUrl: nextBaseUrl,
+        models: mergedModels,
+        defaultModel: nextDefault,
+        enabled: true,
+        mode: "local",
+        headers: buildHeadersRecord(draft.headers),
+        timeoutSecs: parseTimeoutSecs(draft.timeoutSecs),
+        proxyUrl: draft.proxyUrl.trim() || null,
+      });
+      setDirty(false);
+      const updated = useSettingsStore.getState().providers.find((p) => p.id === draft.id);
+      if (updated) {
+        setDraft(buildDraftFromProvider(updated));
+      }
+      addToast(
+        t("settings.ai.localImportToast", {
+          count: discoveredIds.length,
+          name: displayName,
+        }),
         "success"
       );
     } catch (err) {
@@ -651,8 +1126,13 @@ export function SettingsView() {
   const handleToggleEnabled = async () => {
     if (!draft) return;
     const nextEnabled = !draft.enabled;
+    const existsInDb = providers.some((p) => p.id === draft.id);
     if (dirty) {
       updateDraft({ enabled: nextEnabled });
+      return;
+    }
+    if (!existsInDb) {
+      await saveDraftInternal(nextEnabled);
       return;
     }
     try {
@@ -891,6 +1371,25 @@ export function SettingsView() {
   };
 
   const isCustomSelected = Boolean(draft && !BUILTIN_PROVIDER_IDS.has(draft.id));
+  const isCliDraft = Boolean(
+    draft && (draft.mode === "cli" || isCliProtocol(draft.protocol))
+  );
+  const activeCliCatalog = draft
+    ? getCliCatalogById(draft.id) ?? getCliCatalogByProtocol(draft.protocol)
+    : undefined;
+  const activeCliStatus = activeCliCatalog
+    ? cliStatuses.find(
+        (s) =>
+          s.kind === activeCliCatalog.kind || s.protocol === activeCliCatalog.protocol
+      )
+    : undefined;
+  const activeLocalDiscovery =
+    draft && draft.mode === "local" && !isCliDraft
+      ? matchLocalDiscovery(draft, localDiscoveries)
+      : undefined;
+  const isDraftSavedInDb = Boolean(
+    draft && providers.some((p) => p.id === draft.id)
+  );
 
   const navGroups = useMemo(
     () => [
@@ -1019,17 +1518,19 @@ export function SettingsView() {
   return (
     <div
       className={`flex-1 min-w-0 min-h-0 flex ${
-        isMobile ? "flex-col bg-white dark:bg-[#0D0E10]" : "bg-light-surface dark:bg-dark-background"
+        isMobile
+          ? "flex-col bg-light-surface dark:bg-dark-surface"
+          : "bg-light-surface dark:bg-dark-background"
       } overflow-hidden`}
     >
       {/* Section Navigation: Pure-White Sticky Sub-Page Bar on Mobile, Minimalist Sidebar on Desktop */}
       {isMobile ? (
-        <header className="shrink-0 bg-white dark:bg-[#0D0E10] border-b border-black/[0.08] dark:border-white/[0.08] pt-[env(safe-area-inset-top,0px)] select-none">
+        <header className="shrink-0 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
           <div className="h-12 px-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
             <button
               type="button"
               onClick={handleMobileHeaderBack}
-              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 text-[14px] font-medium text-[#1A56DB] dark:text-[#60A5FA] active:bg-[#F3F5F8] dark:active:bg-[#1D2026] transition-colors whitespace-nowrap"
+              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 text-[14px] font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
               <span>
@@ -1038,7 +1539,7 @@ export function SettingsView() {
                   : t("mobile.backToMy")}
               </span>
             </button>
-            <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#111315] dark:text-[#F5F6F8] truncate max-w-[52vw]">
+            <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate max-w-[52vw]">
               {mobileSubPageTitle}
             </h1>
             <div />
@@ -1154,62 +1655,238 @@ export function SettingsView() {
                 </div>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-0.5">
-                {orderedProviders.map((p) => {
-                  const selected = p.id === selectedProviderId;
-                  const local = isLocalProvider(p);
-                  const ready = p.enabled && (p.hasApiKey || local);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleSelectProvider(p)}
-                      className={`w-full px-3 py-2.5 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
-                        selected && !isMobile
-                          ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
-                          : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
-                      }`}
-                    >
-                      <div className="min-w-0 flex items-center gap-2.5">
-                        <span
-                          title={
-                            ready
-                              ? t("settings.ai.statusReady")
-                              : p.enabled
-                              ? t("settings.ai.statusNoKey")
-                              : t("settings.ai.statusDisabled")
-                          }
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            ready
-                              ? "bg-light-success dark:bg-dark-success"
-                              : "bg-light-outline-variant dark:bg-dark-outline-variant"
+              <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-3">
+                {/* Group 1: Cloud API Providers */}
+                {cloudProviders.length > 0 && (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="px-2.5 py-1 text-[11px] font-medium text-light-outline dark:text-dark-outline">
+                      {t("settings.ai.groupCloud")}
+                    </div>
+                    {cloudProviders.map((p) => {
+                      const selected = p.id === selectedProviderId;
+                      const ready = p.enabled && p.hasApiKey;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleSelectProvider(p)}
+                          className={`w-full px-3 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
+                            selected && !isMobile
+                              ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                              : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
                           }`}
-                        />
-                        <div className="min-w-0">
-                          <div
-                            className={`text-[13.5px] leading-[18px] truncate ${
-                              selected && !isMobile ? "font-semibold" : "font-medium"
-                            }`}
-                          >
-                            {p.name}
+                        >
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <span
+                              title={
+                                ready
+                                  ? t("settings.ai.statusReady")
+                                  : p.enabled
+                                  ? t("settings.ai.statusNoKey")
+                                  : t("settings.ai.statusDisabled")
+                              }
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                ready
+                                  ? "bg-light-success dark:bg-dark-success"
+                                  : "bg-light-outline-variant dark:bg-dark-outline-variant"
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div
+                                className={`text-[13.5px] leading-[18px] truncate ${
+                                  selected && !isMobile ? "font-semibold" : "font-medium"
+                                }`}
+                              >
+                                {p.name}
+                              </div>
+                              <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                {ready
+                                  ? t("common.enabled")
+                                  : t("settings.ai.statusUnconfigured")}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
-                            {ready
-                              ? t("common.enabled")
-                              : local
-                              ? t("settings.ai.statusLocalDisabled")
-                              : t("settings.ai.statusUnconfigured")}
-                          </div>
-                        </div>
-                      </div>
-                      {p.models.length > 0 && (
-                        <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
-                          {p.models.length}
-                        </span>
+                          {p.models.length > 0 && (
+                            <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                              {p.models.length}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Group 2: Local Model Services */}
+                {localProviders.length > 0 && (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-light-outline dark:text-dark-outline truncate">
+                        {t("settings.ai.groupLocal")}
+                      </span>
+                      {!isAndroid && (
+                        <button
+                          type="button"
+                          disabled={discoveringLocal}
+                          onClick={() => void handleScanLocalProviders()}
+                          title={t("settings.ai.scanLocalBtn")}
+                          className="text-[11px] text-office-blue dark:text-dark-primary hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${discoveringLocal ? "animate-spin" : ""}`}
+                          />
+                          <span>{t("settings.ai.scanLocalShort")}</span>
+                        </button>
                       )}
-                    </button>
-                  );
-                })}
+                    </div>
+                    {localProviders.map((p) => {
+                      const selected = p.id === selectedProviderId;
+                      const disc = matchLocalDiscovery(p, localDiscoveries);
+                      const isOnline = Boolean(disc?.online);
+                      const detectedCount = disc?.online ? disc.models.length : 0;
+                      const savedInDb = providers.some((sp) => sp.id === p.id);
+                      const ready = savedInDb && p.enabled;
+                      const displayCount = detectedCount > 0 ? detectedCount : p.models.length;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleSelectProvider(p)}
+                          className={`w-full px-3 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
+                            selected && !isMobile
+                              ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                              : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                          }`}
+                        >
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <span
+                              title={
+                                isOnline
+                                  ? t("settings.ai.localOnlineStatus", {
+                                      count: detectedCount,
+                                    })
+                                  : ready
+                                  ? t("settings.ai.statusReady")
+                                  : t("settings.ai.statusLocalDisabled")
+                              }
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isOnline || ready
+                                  ? "bg-light-success dark:bg-dark-success"
+                                  : "bg-light-outline-variant dark:bg-dark-outline-variant"
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div
+                                className={`text-[13.5px] leading-[18px] truncate ${
+                                  selected && !isMobile ? "font-semibold" : "font-medium"
+                                }`}
+                              >
+                                {p.name}
+                              </div>
+                              <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                {ready
+                                  ? t("common.enabled")
+                                  : isOnline
+                                  ? t("settings.ai.statusReady")
+                                  : t("settings.ai.statusLocalDisabled")}
+                              </div>
+                            </div>
+                          </div>
+                          {displayCount > 0 && (
+                            <span
+                              className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                                isOnline
+                                  ? "text-light-success dark:text-dark-success font-medium"
+                                  : "text-light-outline dark:text-dark-outline"
+                              }`}
+                            >
+                              {displayCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Group 3: Local Subscription CLIs (Desktop Only) */}
+                {!isAndroid && cliEntries.length > 0 && (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-light-outline dark:text-dark-outline truncate">
+                        {t("settings.ai.groupCli")}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={detectingCli}
+                        onClick={() => void handleDetectCliProviders()}
+                        title={t("settings.ai.refreshCliTooltip")}
+                        className="w-5 h-5 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors shrink-0 disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${detectingCli ? "animate-spin" : ""}`}
+                        />
+                      </button>
+                    </div>
+                    {cliEntries.map(({ item, saved, status }) => {
+                      const selected = selectedProviderId === item.providerId;
+                      const installed = Boolean(status?.installed);
+                      const loggedIn = Boolean(status?.installed && status?.loggedIn);
+                      const enabled = Boolean(saved?.enabled);
+                      const dotClass = loggedIn
+                        ? "bg-light-success dark:bg-dark-success"
+                        : installed
+                        ? "bg-amber-500 dark:bg-amber-400"
+                        : "bg-light-outline-variant dark:bg-dark-outline-variant";
+                      const subLabel = loggedIn
+                        ? enabled
+                          ? t("common.enabled")
+                          : t("settings.ai.cliStatusLoggedIn")
+                        : installed
+                        ? t("settings.ai.cliStatusNeedsLogin")
+                        : t("settings.ai.cliStatusNotInstalled");
+                      const modelCount =
+                        saved?.models.length ?? status?.defaultModels.length ?? item.defaultModels.length;
+
+                      return (
+                        <button
+                          key={item.providerId}
+                          type="button"
+                          onClick={() => handleSelectCliProvider(item, status, saved)}
+                          className={`w-full px-3 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
+                            selected && !isMobile
+                              ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                              : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                          }`}
+                        >
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <span
+                              title={subLabel}
+                              className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
+                            />
+                            <div className="min-w-0">
+                              <div
+                                className={`text-[13.5px] leading-[18px] truncate ${
+                                  selected && !isMobile ? "font-semibold" : "font-medium"
+                                }`}
+                              >
+                                {saved?.name || item.name}
+                              </div>
+                              <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                {subLabel}
+                              </div>
+                            </div>
+                          </div>
+                          {modelCount > 0 && (
+                            <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                              {modelCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="p-3 border-t border-light-outline-variant dark:border-dark-outline-variant shrink-0">
@@ -1310,7 +1987,9 @@ export function SettingsView() {
                           {t("settings.ai.displayNameLabel")}
                         </label>
                         <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                          {isCustomSelected
+                          {isCliDraft
+                            ? t("settings.ai.cliBadge")
+                            : isCustomSelected
                             ? t("settings.ai.displayNameBadgeCustom")
                             : t("settings.ai.displayNameBadgeBuiltin")}
                         </span>
@@ -1331,123 +2010,486 @@ export function SettingsView() {
                       </p>
                     </section>
 
-                    {/* 1. API Key */}
-                    <section className="py-6 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <label className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
-                          {t("settings.ai.apiKeyLabel")}
-                        </label>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          {draft.mode === "local" ? (
-                            <span className="text-[12px] text-light-success dark:text-dark-success whitespace-nowrap">
-                              {t("settings.ai.localNoKeyHint")}
-                            </span>
-                          ) : draft.hasExistingKey && !draft.clearApiKey ? (
-                            <span className="text-[12px] text-light-success dark:text-dark-success whitespace-nowrap">
-                              {draft.existingKeyStorage === "memory"
-                                ? t("settings.ai.keySavedMemory")
-                                : draft.existingKeyStorage === "android-vault"
-                                ? t("settings.ai.keySavedAndroidVault")
-                                : t("settings.ai.keySavedKeyring")}
-                            </span>
-                          ) : null}
-                          {draft.hasExistingKey && draft.mode === "cloud" && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateDraft({
-                                  clearApiKey: !draft.clearApiKey,
-                                  apiKey: "",
-                                })
-                              }
-                              className={`text-[12px] font-medium hover:underline whitespace-nowrap shrink-0 ${
-                                draft.clearApiKey
-                                  ? "text-office-blue dark:text-dark-primary"
-                                  : "text-light-error dark:text-dark-error"
-                              }`}
-                            >
-                              {draft.clearApiKey
-                                ? t("settings.ai.undoClearKey")
-                                : t("settings.ai.clearKey")}
-                            </button>
-                          )}
+                    {isCliDraft && activeCliCatalog ? (
+                      /* CLI Subscription Status & Zero-Credential Privacy Card (Kettu Style) */
+                      <section className="py-6 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 flex flex-col gap-4">
+                        {/* Privacy & Sandbox Notice */}
+                        <div className="p-3.5 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container-low/80 border border-light-outline-variant/80 dark:border-dark-outline-variant/80 flex items-start gap-3">
+                          <div className="w-8 h-8 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0 mt-0.5">
+                            <ShieldCheck className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 flex-1 flex flex-col gap-1">
+                            <div className="flex items-center flex-wrap gap-2">
+                              <span className="text-[13.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                                {t("settings.ai.cliPrivacyTitle")}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                                  activeCliStatus?.installed && activeCliStatus.loggedIn
+                                    ? "bg-light-success/12 text-light-success dark:bg-dark-success/15 dark:text-dark-success"
+                                    : activeCliStatus?.installed
+                                    ? "bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
+                                    : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                                }`}
+                              >
+                                {activeCliStatus?.installed && activeCliStatus.loggedIn
+                                  ? t("settings.ai.cliStatusLoggedIn")
+                                  : activeCliStatus?.installed
+                                  ? t("settings.ai.cliStatusNeedsLogin")
+                                  : t("settings.ai.cliStatusNotInstalled")}
+                              </span>
+                            </div>
+                            <p className="text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              {t("settings.ai.cliPrivacyNotice")}
+                            </p>
+                          </div>
                         </div>
-                      </div>
 
-                      {draft.clearApiKey ? (
-                        <div className="px-3.5 py-2.5 rounded-xl bg-light-error-container/40 dark:bg-dark-error-container/30 border border-light-error/30 text-[13px] text-light-error dark:text-dark-error">
-                          {t("settings.ai.clearKeyNotice")}
-                        </div>
-                      ) : (
-                        <div className="relative">
-                          <input
-                            type={showApiKey ? "text" : "password"}
-                            value={draft.apiKey}
-                            onChange={(e) => updateDraft({ apiKey: e.target.value })}
-                            placeholder={
-                              draft.hasExistingKey
-                                ? t("settings.ai.apiKeyPlaceholderSaved")
-                                : draft.mode === "local"
-                                ? t("settings.ai.apiKeyPlaceholderLocal")
-                                : t("settings.ai.apiKeyPlaceholderNew")
-                            }
-                            autoComplete="off"
-                            className={`w-full pr-10 font-mono ${inputClass}`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowApiKey((v) => !v)}
-                            aria-label={
-                              showApiKey
-                                ? t("settings.ai.hideApiKey")
-                                : t("settings.ai.showApiKey")
-                            }
-                            className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
-                          >
-                            {showApiKey ? (
-                              <EyeOff className="w-4 h-4" />
-                            ) : (
-                              <Eye className="w-4 h-4" />
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </section>
-
-                    {/* 2. Base URL */}
-                    <section className="py-6 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
-                          {t("settings.ai.baseUrlLabel")}
-                        </label>
-                        {endpointPreview.verbatim && (
-                          <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-office-blue dark:text-dark-primary text-[11px] font-mono whitespace-nowrap shrink-0">
-                            {t("settings.ai.verbatimBadge")}
-                          </span>
+                        {/* Detected Binary, Version & Auth Metadata */}
+                        {activeCliStatus?.installed && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
+                            <div className="px-3 py-2 rounded-lg bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/60 border border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-0.5 min-w-0">
+                              <span className="text-[11px] text-light-outline dark:text-dark-outline">
+                                {t("settings.ai.cliBinaryPathLabel")}
+                              </span>
+                              <span
+                                title={activeCliStatus.binaryPath || ""}
+                                className="font-mono text-light-on-surface dark:text-dark-on-surface truncate"
+                              >
+                                {activeCliStatus.binaryPath || activeCliCatalog.kind}
+                              </span>
+                            </div>
+                            <div className="px-3 py-2 rounded-lg bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/60 border border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-0.5 min-w-0">
+                              <span className="text-[11px] text-light-outline dark:text-dark-outline">
+                                {t("settings.ai.cliVersionLabel")}
+                              </span>
+                              <span className="font-mono text-light-on-surface dark:text-dark-on-surface truncate">
+                                {activeCliStatus.version || "—"}
+                              </span>
+                            </div>
+                            <div className="px-3 py-2 rounded-lg bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/60 border border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-0.5 min-w-0">
+                              <span className="text-[11px] text-light-outline dark:text-dark-outline">
+                                {t("settings.ai.cliAuthLabel")}
+                              </span>
+                              <span className="font-mono text-light-on-surface dark:text-dark-on-surface truncate">
+                                {activeCliStatus.accountHint ||
+                                  activeCliStatus.authMethod ||
+                                  (activeCliStatus.loggedIn
+                                    ? t("settings.ai.cliStatusLoggedIn")
+                                    : t("settings.ai.cliStatusNeedsLogin"))}
+                              </span>
+                            </div>
+                          </div>
                         )}
-                      </div>
-                      <input
-                        type="text"
-                        required
-                        value={draft.baseUrl}
-                        onChange={(e) => updateDraft({ baseUrl: e.target.value })}
-                        placeholder="https://api.deepseek.com/v1"
-                        className={`font-mono ${inputClass}`}
-                      />
-                      {endpointPreview.chatUrl && (
-                        <div className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-0.5 mt-0.5">
-                          <div className="truncate font-mono">
-                            <span className="opacity-70 mr-1">
-                              {t("settings.ai.actualEndpoint")}
-                            </span>
-                            <span>{endpointPreview.chatUrl}</span>
+
+                        {/* State-Specific Kettu Action Area */}
+                        {!activeCliStatus?.installed ? (
+                          <div className="p-3.5 rounded-xl border border-light-outline-variant/85 dark:border-dark-outline-variant/80 bg-light-surface dark:bg-dark-surface flex flex-col gap-3">
+                            <p className="text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              {t("settings.ai.cliInstallHint")}
+                            </p>
+                            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/75 dark:border-dark-outline-variant/75">
+                              <Terminal className="w-3.5 h-3.5 text-light-outline dark:text-dark-outline shrink-0" />
+                              <code className="flex-1 min-w-0 font-mono text-[12.5px] text-light-on-surface dark:text-dark-on-surface selectable-text truncate">
+                                {activeCliStatus?.installCommand ||
+                                  activeCliCatalog.installCommand}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyCliCommand(
+                                    activeCliStatus?.installCommand ||
+                                      activeCliCatalog.installCommand
+                                  )
+                                }
+                                className="h-7 px-2.5 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1 hover:bg-light-surface-container dark:hover:bg-dark-surface-container whitespace-nowrap shrink-0 transition-colors"
+                              >
+                                {copiedCliCmd ===
+                                (activeCliStatus?.installCommand ||
+                                  activeCliCatalog.installCommand) ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-light-success dark:text-dark-success" />
+                                    <span>{t("common.copied")}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>{t("common.copy")}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            {activeCliStatus?.note && (
+                              <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {activeCliStatus.note}
+                              </p>
+                            )}
+                            <div className="flex items-center gap-2">
+                              <SettingsPillButton
+                                disabled={detectingCli}
+                                onClick={() =>
+                                  void handleDetectCliProviders(activeCliCatalog.kind)
+                                }
+                              >
+                                {detectingCli ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {detectingCli
+                                    ? t("settings.ai.cliDetectingBtn")
+                                    : t("settings.ai.cliRedetectBtn")}
+                                </span>
+                              </SettingsPillButton>
+                            </div>
                           </div>
-                          <div className="text-[12px] opacity-80">
-                            {t("settings.ai.baseUrlHint")}
+                        ) : !activeCliStatus.loggedIn ? (
+                          <div className="p-3.5 rounded-xl border border-amber-500/35 dark:border-amber-400/35 bg-amber-500/[0.05] dark:bg-amber-400/[0.07] flex flex-col gap-3">
+                            <p className="text-[13px] text-light-on-surface dark:text-dark-on-surface">
+                              {t("settings.ai.cliLoginHint")}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <SettingsPillButton
+                                variant="primary"
+                                disabled={launchingCliLogin}
+                                onClick={() =>
+                                  void handleLaunchCliLogin(
+                                    activeCliCatalog.kind,
+                                    draft.baseUrl.startsWith("cli://")
+                                      ? undefined
+                                      : draft.baseUrl,
+                                    draft.proxyUrl.trim() || null,
+                                    buildHeadersRecord(draft.headers) ?? null
+                                  )
+                                }
+                              >
+                                {launchingCliLogin ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {launchingCliLogin
+                                    ? t("settings.ai.cliLaunchingLoginBtn")
+                                    : t("settings.ai.cliLaunchLoginBtn")}
+                                </span>
+                              </SettingsPillButton>
+                              <SettingsPillButton
+                                disabled={detectingCli}
+                                onClick={() =>
+                                  void handleDetectCliProviders(activeCliCatalog.kind)
+                                }
+                              >
+                                {detectingCli ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {detectingCli
+                                    ? t("settings.ai.cliDetectingBtn")
+                                    : t("settings.ai.cliRedetectAfterLoginBtn")}
+                                </span>
+                              </SettingsPillButton>
+                            </div>
+
+                            {cliLoginResult?.message && (
+                              <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {cliLoginResult.message}
+                              </p>
+                            )}
+
+                            {/* Copyable fallback login command */}
+                            <div className="flex flex-col gap-1">
+                              <span className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {t("settings.ai.cliFallbackCmdLabel")}
+                              </span>
+                              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-light-surface/90 dark:bg-dark-surface/90 border border-light-outline-variant/75 dark:border-dark-outline-variant/75">
+                                <Terminal className="w-3.5 h-3.5 text-light-outline dark:text-dark-outline shrink-0" />
+                                <code className="flex-1 min-w-0 font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface selectable-text truncate">
+                                  {cliLoginResult?.command ||
+                                    activeCliStatus.loginCommand ||
+                                    activeCliCatalog.loginCommand}
+                                </code>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyCliCommand(
+                                      cliLoginResult?.command ||
+                                        activeCliStatus.loginCommand ||
+                                        activeCliCatalog.loginCommand
+                                    )
+                                  }
+                                  className="h-6 px-2 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[11.5px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1 hover:bg-light-surface-container dark:hover:bg-dark-surface-container whitespace-nowrap shrink-0 transition-colors"
+                                >
+                                  {copiedCliCmd ===
+                                  (cliLoginResult?.command ||
+                                    activeCliStatus.loginCommand ||
+                                    activeCliCatalog.loginCommand) ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-light-success dark:text-dark-success" />
+                                      <span>{t("common.copied")}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>{t("common.copy")}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </section>
+                        ) : (
+                          <div className="p-3.5 rounded-xl border border-light-success/35 dark:border-dark-success/35 bg-light-success/[0.06] dark:bg-dark-success/[0.09] flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <CheckCircle2 className="w-4 h-4 text-light-success dark:text-dark-success shrink-0" />
+                              <span className="text-[13px] font-medium text-light-success dark:text-dark-success">
+                                {t("settings.ai.cliReadySummary")}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {(!isDraftSavedInDb || !draft.enabled || dirty) && (
+                                <SettingsPillButton
+                                  variant="primary"
+                                  disabled={saving}
+                                  onClick={() => void saveDraftInternal(true)}
+                                >
+                                  {saving ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Save className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{t("settings.ai.cliSaveAndEnableBtn")}</span>
+                                </SettingsPillButton>
+                              )}
+                              <SettingsPillButton
+                                disabled={detectingCli}
+                                onClick={() =>
+                                  void handleDetectCliProviders(activeCliCatalog.kind)
+                                }
+                              >
+                                <RefreshCw
+                                  className={`w-3.5 h-3.5 ${
+                                    detectingCli ? "animate-spin" : ""
+                                  }`}
+                                />
+                                <span>{t("settings.ai.cliRedetectBtn")}</span>
+                              </SettingsPillButton>
+                            </div>
+                          </div>
+                        )}
+                      </section>
+                    ) : (
+                      <>
+                        {/* Local Service Live Status Bar (Local Mode on Desktop) */}
+                        {draft.mode === "local" && !isAndroid && (
+                          <section className="py-5 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80">
+                            {activeLocalDiscovery?.online ? (
+                              <div className="p-3.5 rounded-xl border border-light-success/35 dark:border-dark-success/35 bg-light-success/[0.06] dark:bg-dark-success/[0.09] flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="w-2.5 h-2.5 rounded-full bg-light-success dark:bg-dark-success shrink-0" />
+                                  <div className="min-w-0 flex flex-col">
+                                    <div className="flex items-center flex-wrap gap-2">
+                                      <span className="text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                                        {activeLocalDiscovery.models.length > 0
+                                          ? t("settings.ai.localOnlineStatus", {
+                                              count: activeLocalDiscovery.models.length,
+                                            })
+                                          : t("settings.ai.localOnlineNoModels")}
+                                      </span>
+                                      {activeLocalDiscovery.version && (
+                                        <span className="px-2 py-0.5 rounded-full bg-light-surface/85 dark:bg-dark-surface/85 font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                          v{activeLocalDiscovery.version}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[12px] font-mono text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                      {activeLocalDiscovery.baseUrl}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {activeLocalDiscovery.models.length > 0 && (
+                                    <SettingsPillButton
+                                      variant="primary"
+                                      disabled={saving}
+                                      onClick={() =>
+                                        void handleImportLocalModels(activeLocalDiscovery)
+                                      }
+                                    >
+                                      {saving ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Download className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>{t("settings.ai.localImportBtn")}</span>
+                                    </SettingsPillButton>
+                                  )}
+                                  <SettingsPillButton
+                                    disabled={discoveringLocal}
+                                    onClick={() => void handleScanLocalProviders()}
+                                  >
+                                    <RefreshCw
+                                      className={`w-3.5 h-3.5 ${
+                                        discoveringLocal ? "animate-spin" : ""
+                                      }`}
+                                    />
+                                    <span>{t("settings.ai.scanLocalShort")}</span>
+                                  </SettingsPillButton>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="p-3.5 rounded-xl border border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/65 flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="w-2 h-2 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant shrink-0" />
+                                  <span className="text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                    {t("settings.ai.localOfflineStatus", {
+                                      name: draft.name || draft.id,
+                                    })}
+                                  </span>
+                                </div>
+                                <SettingsPillButton
+                                  disabled={discoveringLocal}
+                                  onClick={() => void handleScanLocalProviders()}
+                                >
+                                  {discoveringLocal ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>
+                                    {discoveringLocal
+                                      ? t("settings.ai.scanningLocal")
+                                      : t("settings.ai.scanLocalBtn")}
+                                  </span>
+                                </SettingsPillButton>
+                              </div>
+                            )}
+                          </section>
+                        )}
+
+                        {/* 1. API Key */}
+                        <section className="py-6 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <label className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                              {t("settings.ai.apiKeyLabel")}
+                            </label>
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              {draft.mode === "local" ? (
+                                <span className="text-[12px] text-light-success dark:text-dark-success whitespace-nowrap">
+                                  {t("settings.ai.localNoKeyHint")}
+                                </span>
+                              ) : draft.hasExistingKey && !draft.clearApiKey ? (
+                                <span className="text-[12px] text-light-success dark:text-dark-success whitespace-nowrap">
+                                  {draft.existingKeyStorage === "memory"
+                                    ? t("settings.ai.keySavedMemory")
+                                    : draft.existingKeyStorage === "android-vault"
+                                    ? t("settings.ai.keySavedAndroidVault")
+                                    : t("settings.ai.keySavedKeyring")}
+                                </span>
+                              ) : null}
+                              {draft.hasExistingKey && draft.mode === "cloud" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDraft({
+                                      clearApiKey: !draft.clearApiKey,
+                                      apiKey: "",
+                                    })
+                                  }
+                                  className={`text-[12px] font-medium hover:underline whitespace-nowrap shrink-0 ${
+                                    draft.clearApiKey
+                                      ? "text-office-blue dark:text-dark-primary"
+                                      : "text-light-error dark:text-dark-error"
+                                  }`}
+                                >
+                                  {draft.clearApiKey
+                                    ? t("settings.ai.undoClearKey")
+                                    : t("settings.ai.clearKey")}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {draft.clearApiKey ? (
+                            <div className="px-3.5 py-2.5 rounded-xl bg-light-error-container/40 dark:bg-dark-error-container/30 border border-light-error/30 text-[13px] text-light-error dark:text-dark-error">
+                              {t("settings.ai.clearKeyNotice")}
+                            </div>
+                          ) : (
+                            <div className="relative">
+                              <input
+                                type={showApiKey ? "text" : "password"}
+                                value={draft.apiKey}
+                                onChange={(e) => updateDraft({ apiKey: e.target.value })}
+                                placeholder={
+                                  draft.hasExistingKey
+                                    ? t("settings.ai.apiKeyPlaceholderSaved")
+                                    : draft.mode === "local"
+                                    ? t("settings.ai.apiKeyPlaceholderLocal")
+                                    : t("settings.ai.apiKeyPlaceholderNew")
+                                }
+                                autoComplete="off"
+                                className={`w-full pr-10 font-mono ${inputClass}`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowApiKey((v) => !v)}
+                                aria-label={
+                                  showApiKey
+                                    ? t("settings.ai.hideApiKey")
+                                    : t("settings.ai.showApiKey")
+                                }
+                                className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                              >
+                                {showApiKey ? (
+                                  <EyeOff className="w-4 h-4" />
+                                ) : (
+                                  <Eye className="w-4 h-4" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </section>
+
+                        {/* 2. Base URL */}
+                        <section className="py-6 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                              {t("settings.ai.baseUrlLabel")}
+                            </label>
+                            {endpointPreview.verbatim && (
+                              <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-office-blue dark:text-dark-primary text-[11px] font-mono whitespace-nowrap shrink-0">
+                                {t("settings.ai.verbatimBadge")}
+                              </span>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            required
+                            value={draft.baseUrl}
+                            onChange={(e) => updateDraft({ baseUrl: e.target.value })}
+                            placeholder="https://api.deepseek.com/v1"
+                            className={`font-mono ${inputClass}`}
+                          />
+                          {endpointPreview.chatUrl && (
+                            <div className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-0.5 mt-0.5">
+                              <div className="truncate font-mono">
+                                <span className="opacity-70 mr-1">
+                                  {t("settings.ai.actualEndpoint")}
+                                </span>
+                                <span>{endpointPreview.chatUrl}</span>
+                              </div>
+                              <div className="text-[12px] opacity-80">
+                                {t("settings.ai.baseUrlHint")}
+                              </div>
+                            </div>
+                          )}
+                        </section>
+                      </>
+                    )}
 
                     {/* 3. Models Management (Bounded scrollable chips so Advanced Settings always reachable) */}
                     <section className="py-6 border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80 flex flex-col gap-3">
@@ -1460,21 +2502,40 @@ export function SettingsView() {
                             {t("settings.ai.modelsHint")}
                           </div>
                         </div>
-                        <SettingsPillButton
-                          disabled={fetchingModels}
-                          onClick={() => void handleFetchModels()}
-                        >
-                          {fetchingModels ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Download className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {fetchingModels
-                              ? t("settings.ai.fetchingModels")
-                              : t("settings.ai.fetchModelsBtn")}
-                          </span>
-                        </SettingsPillButton>
+                        {isCliDraft && activeCliCatalog ? (
+                          <SettingsPillButton
+                            onClick={() => {
+                              const rec =
+                                activeCliStatus?.defaultModels &&
+                                activeCliStatus.defaultModels.length > 0
+                                  ? [...activeCliStatus.defaultModels]
+                                  : [...activeCliCatalog.defaultModels];
+                              updateDraft({
+                                models: rec,
+                                defaultModel: rec[0] || "",
+                              });
+                            }}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>{t("settings.ai.cliResetModelsBtn")}</span>
+                          </SettingsPillButton>
+                        ) : (
+                          <SettingsPillButton
+                            disabled={fetchingModels}
+                            onClick={() => void handleFetchModels()}
+                          >
+                            {fetchingModels ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {fetchingModels
+                                ? t("settings.ai.fetchingModels")
+                                : t("settings.ai.fetchModelsBtn")}
+                            </span>
+                          </SettingsPillButton>
+                        )}
                       </div>
 
                       {fetchError && (
@@ -1560,15 +2621,17 @@ export function SettingsView() {
                           <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
                             {t("settings.ai.connectivityTitle")}
                           </span>
-                          <label className="inline-flex items-center gap-2 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={checkTools}
-                              onChange={(e) => setCheckTools(e.target.checked)}
-                              className="rounded accent-office-blue"
-                            />
-                            <span>{t("settings.ai.checkToolsLabel")}</span>
-                          </label>
+                          {!isCliDraft && (
+                            <label className="inline-flex items-center gap-2 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={checkTools}
+                                onChange={(e) => setCheckTools(e.target.checked)}
+                                className="rounded accent-office-blue"
+                              />
+                              <span>{t("settings.ai.checkToolsLabel")}</span>
+                            </label>
+                          )}
                         </div>
                         <SettingsPillButton
                           disabled={testing}
@@ -1642,53 +2705,100 @@ export function SettingsView() {
                     {/* 5. Collapsible Advanced Network & Protocol Settings */}
                     <div ref={advancedSectionRef}>
                       <SettingsDisclosure
-                        label={t("settings.ai.advancedToggle")}
+                        label={
+                          isCliDraft
+                            ? t("settings.ai.cliAdvancedToggle")
+                            : t("settings.ai.advancedToggle")
+                        }
                         open={advancedOpen}
                         onToggle={handleToggleAdvanced}
                       >
                         <div className="pt-4 flex flex-col gap-4">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          {isCliDraft && activeCliCatalog ? (
                             <div className="flex flex-col gap-1.5">
                               <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                                {t("settings.ai.protocolLabel")}
+                                {t("settings.ai.cliCustomBinaryLabel")}
                               </label>
-                              <select
-                                value={draft.protocol}
-                                onChange={(e) =>
-                                  updateDraft({ protocol: e.target.value as AiProtocol })
+                              <input
+                                type="text"
+                                value={
+                                  draft.baseUrl.startsWith("cli://") ? "" : draft.baseUrl
                                 }
-                                className={inputClass}
-                              >
-                                <option value="openai_compatible">
-                                  {t("settings.ai.protocolOpenai")}
-                                </option>
-                                <option value="anthropic">
-                                  {t("settings.ai.protocolAnthropic")}
-                                </option>
-                                <option value="google">{t("settings.ai.protocolGoogle")}</option>
-                              </select>
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updateDraft({
+                                    baseUrl: raw.trim()
+                                      ? raw
+                                      : activeCliCatalog.defaultBaseUrl,
+                                  });
+                                }}
+                                placeholder={t("settings.ai.cliCustomBinaryPlaceholder", {
+                                  path:
+                                    activeCliStatus?.binaryPath ||
+                                    activeCliCatalog.defaultBaseUrl,
+                                })}
+                                className={`font-mono ${inputClass}`}
+                              />
                             </div>
-                            <div className="flex flex-col gap-1.5">
-                              <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                                {t("settings.ai.modeLabel")}
-                              </label>
-                              <select
-                                value={draft.mode}
-                                onChange={(e) =>
-                                  updateDraft({ mode: e.target.value as "cloud" | "local" })
-                                }
-                                className={inputClass}
-                              >
-                                <option value="cloud">{t("settings.ai.modeCloud")}</option>
-                                <option value="local">{t("settings.ai.modeLocal")}</option>
-                              </select>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                  {t("settings.ai.protocolLabel")}
+                                </label>
+                                <SettingsPillSelect<AiProtocol>
+                                  value={draft.protocol}
+                                  ariaLabel={t("settings.ai.protocolLabel")}
+                                  minWidth={200}
+                                  onChange={(nextProtocol) =>
+                                    updateDraft({ protocol: nextProtocol })
+                                  }
+                                  options={[
+                                    {
+                                      value: "openai_compatible",
+                                      label: t("settings.ai.protocolOpenai"),
+                                    },
+                                    {
+                                      value: "anthropic",
+                                      label: t("settings.ai.protocolAnthropic"),
+                                    },
+                                    {
+                                      value: "google",
+                                      label: t("settings.ai.protocolGoogle"),
+                                    },
+                                  ]}
+                                />
+                              </div>
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                  {t("settings.ai.modeLabel")}
+                                </label>
+                                <SettingsPillSelect<"cloud" | "local">
+                                  value={draft.mode === "local" ? "local" : "cloud"}
+                                  ariaLabel={t("settings.ai.modeLabel")}
+                                  minWidth={200}
+                                  onChange={(nextMode) => updateDraft({ mode: nextMode })}
+                                  options={[
+                                    {
+                                      value: "cloud",
+                                      label: t("settings.ai.modeCloud"),
+                                    },
+                                    {
+                                      value: "local",
+                                      label: t("settings.ai.modeLocal"),
+                                    },
+                                  ]}
+                                />
+                              </div>
                             </div>
-                          </div>
+                          )}
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                             <div className="sm:col-span-2 flex flex-col gap-1.5">
                               <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                                {t("settings.ai.proxyLabel")}
+                                {isCliDraft
+                                  ? t("settings.ai.cliProxyHint")
+                                  : t("settings.ai.proxyLabel")}
                               </label>
                               <input
                                 type="text"
@@ -1715,9 +2825,11 @@ export function SettingsView() {
                           </div>
 
                           <div className="flex flex-col gap-2">
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
                               <span className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                                {t("settings.ai.headersLabel")}
+                                {isCliDraft
+                                  ? t("settings.ai.cliEnvVarsLabel")
+                                  : t("settings.ai.headersLabel")}
                               </span>
                               <button
                                 type="button"
@@ -1729,7 +2841,10 @@ export function SettingsView() {
                                         id: `hdr-${Date.now().toString(36)}-${Math.random()
                                           .toString(36)
                                           .slice(2, 5)}`,
-                                        key: "",
+                                        key:
+                                          isCliDraft && activeCliCatalog
+                                            ? activeCliCatalog.configDirEnvVar
+                                            : "",
                                         value: "",
                                       },
                                     ],
@@ -1738,9 +2853,23 @@ export function SettingsView() {
                                 className="text-[12px] font-medium text-office-blue dark:text-dark-primary hover:underline flex items-center gap-0.5 whitespace-nowrap shrink-0"
                               >
                                 <Plus className="w-3.5 h-3.5" />
-                                <span>{t("settings.ai.addHeaderBtn")}</span>
+                                <span>
+                                  {isCliDraft && activeCliCatalog
+                                    ? t("settings.ai.cliAddEnvVarBtn", {
+                                        envVar: activeCliCatalog.configDirEnvVar,
+                                      })
+                                    : t("settings.ai.addHeaderBtn")}
+                                </span>
                               </button>
                             </div>
+
+                            {isCliDraft && activeCliCatalog && (
+                              <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {t("settings.ai.cliEnvVarsHint", {
+                                  envVar: activeCliCatalog.configDirEnvVar,
+                                })}
+                              </p>
+                            )}
 
                             {draft.headers.length > 0 && (
                               <div className="flex flex-col gap-2">
@@ -1756,7 +2885,11 @@ export function SettingsView() {
                                           ),
                                         })
                                       }
-                                      placeholder="Header Name"
+                                      placeholder={
+                                        isCliDraft && activeCliCatalog
+                                          ? activeCliCatalog.configDirEnvVar
+                                          : "Header Name"
+                                      }
                                       className={`w-2/5 font-mono text-[12.5px] ${inputClass}`}
                                     />
                                     <input
@@ -1769,7 +2902,11 @@ export function SettingsView() {
                                           ),
                                         })
                                       }
-                                      placeholder="Header Value"
+                                      placeholder={
+                                        isCliDraft
+                                          ? "/path/to/profile-dir"
+                                          : "Header Value"
+                                      }
                                       className={`flex-1 font-mono text-[12.5px] ${inputClass}`}
                                     />
                                     <button
@@ -1828,7 +2965,7 @@ export function SettingsView() {
 
             {section === "appearance" && <AppearanceSettingsSection />}
 
-            {section === "shortcuts" && <ShortcutsSettingsSection />}
+            {section === "shortcuts" && <ShortcutsSettingsSection isActive={isActive} />}
 
             {section === "sync" && <SyncSettingsSection />}
 
@@ -2219,26 +3356,38 @@ export function SettingsView() {
                 <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   {t("settings.ai.modalProtocolLabel")}
                 </label>
-                <select
+                <SettingsPillSelect<AiProtocol>
                   value={addForm.protocol}
-                  onChange={(e) =>
-                    setAddForm({ ...addForm, protocol: e.target.value as AiProtocol })
+                  ariaLabel={t("settings.ai.modalProtocolLabel")}
+                  minWidth={160}
+                  onChange={(nextProtocol) =>
+                    setAddForm({ ...addForm, protocol: nextProtocol })
                   }
-                  className={inputClass}
-                >
-                  <option value="openai_compatible">{t("settings.ai.protocolOpenai")}</option>
-                  <option value="anthropic">{t("settings.ai.protocolAnthropic")}</option>
-                  <option value="google">{t("settings.ai.protocolGoogle")}</option>
-                </select>
+                  options={[
+                    {
+                      value: "openai_compatible",
+                      label: t("settings.ai.protocolOpenai"),
+                    },
+                    {
+                      value: "anthropic",
+                      label: t("settings.ai.protocolAnthropic"),
+                    },
+                    {
+                      value: "google",
+                      label: t("settings.ai.protocolGoogle"),
+                    },
+                  ]}
+                />
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   {t("settings.ai.modeLabel")}
                 </label>
-                <select
+                <SettingsPillSelect<"cloud" | "local">
                   value={addForm.mode}
-                  onChange={(e) => {
-                    const mode = e.target.value as "cloud" | "local";
+                  ariaLabel={t("settings.ai.modeLabel")}
+                  minWidth={160}
+                  onChange={(mode) => {
                     setAddForm({
                       ...addForm,
                       mode,
@@ -2248,11 +3397,17 @@ export function SettingsView() {
                           : addForm.baseUrl,
                     });
                   }}
-                  className={inputClass}
-                >
-                  <option value="cloud">{t("settings.ai.modeCloud")}</option>
-                  <option value="local">{t("settings.ai.modeLocalShort")}</option>
-                </select>
+                  options={[
+                    {
+                      value: "cloud",
+                      label: t("settings.ai.modeCloud"),
+                    },
+                    {
+                      value: "local",
+                      label: t("settings.ai.modeLocalShort"),
+                    },
+                  ]}
+                />
               </div>
             </div>
 

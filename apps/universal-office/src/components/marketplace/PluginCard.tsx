@@ -1,10 +1,10 @@
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   BadgeCheck,
-  Download,
   Loader2,
   Power,
-  Sparkles,
+  SlidersHorizontal,
   Star,
   Trash2,
 } from "lucide-react";
@@ -12,9 +12,12 @@ import {
   formatCompactCount,
   normalizeCategory,
 } from "@/components/marketplace/marketplaceConstants";
-import { PluginIcon } from "@/components/shell/PluginIcon";
+import { parseColorToRgbTuple } from "@/components/marketplace/themePresets";
+import { PluginIcon, resolveImageCandidates } from "@/components/shell/PluginIcon";
 import { type ResolvedLocale, useT } from "@/i18n";
+import { isSafeColorLiteral } from "@/runtime/themeLoader";
 import type { CatalogPluginItem } from "@/stores/pluginStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 const CATEGORY_EN_MAP: Record<string, string> = {
   文档办公: "Documents",
@@ -29,6 +32,33 @@ const CATEGORY_EN_MAP: Record<string, string> = {
   会议复盘: "Meetings",
   代码辅助: "Coding",
   通用效率: "General",
+  极简中性: "Minimal",
+  浅色护眼: "Eye-Care Light",
+  深色极客: "Dark",
+  品牌配色: "Brand",
+  高对比度: "High Contrast",
+  季节插画: "Seasonal",
+};
+
+const CATEGORY_DOT_CLASS_MAP: Record<string, string> = {
+  文档办公: "bg-blue-500",
+  财务效率: "bg-emerald-500",
+  效率工具: "bg-amber-500",
+  思维创意: "bg-violet-500",
+  开发辅助: "bg-cyan-500",
+  其他: "bg-slate-400",
+  写作润色: "bg-indigo-500",
+  公文与合同: "bg-rose-500",
+  数据分析: "bg-teal-500",
+  会议复盘: "bg-orange-500",
+  代码辅助: "bg-sky-500",
+  通用效率: "bg-emerald-500",
+  极简中性: "bg-zinc-400",
+  浅色护眼: "bg-emerald-500",
+  深色极客: "bg-indigo-500",
+  品牌配色: "bg-blue-500",
+  高对比度: "bg-amber-500",
+  季节插画: "bg-rose-500",
 };
 
 export function getCategoryLabel(category: string, locale: ResolvedLocale): string {
@@ -37,6 +67,11 @@ export function getCategoryLabel(category: string, locale: ResolvedLocale): stri
     return CATEGORY_EN_MAP[normalized] ?? normalized;
   }
   return normalized;
+}
+
+export function getCategoryDotClass(category: string): string {
+  const normalized = normalizeCategory(category);
+  return CATEGORY_DOT_CLASS_MAP[normalized] ?? "bg-office-blue";
 }
 
 export function getHealthInfo(
@@ -80,6 +115,264 @@ export function getHealthInfo(
   };
 }
 
+const KNOWN_PLUGIN_GRADIENTS: Record<string, string> = {
+  "com.uoffice.notes": "linear-gradient(145deg, #3B82F6 0%, #1D4ED8 100%)",
+  "com.uoffice.ledger": "linear-gradient(145deg, #10B981 0%, #047857 100%)",
+  "com.uoffice.official-doc": "linear-gradient(145deg, #E11D48 0%, #9F1239 100%)",
+  "com.uoffice.pomodoro": "linear-gradient(145deg, #F97316 0%, #C2410C 100%)",
+};
+
+const CURATED_GRADIENTS: readonly string[] = [
+  "linear-gradient(145deg, #2563EB 0%, #1E40AF 100%)", // Cobalt
+  "linear-gradient(145deg, #0D9488 0%, #115E59 100%)", // Deep Teal
+  "linear-gradient(145deg, #4F46E5 0%, #3730A3 100%)", // Indigo
+  "linear-gradient(145deg, #059669 0%, #065F46 100%)", // Emerald
+  "linear-gradient(145deg, #EA580C 0%, #9A3412 100%)", // Warm Terracotta
+  "linear-gradient(145deg, #DB2777 0%, #9D174D 100%)", // Rose
+  "linear-gradient(145deg, #7C3AED 0%, #5B21B6 100%)", // Violet
+  "linear-gradient(145deg, #0284C7 0%, #075985 100%)", // Cerulean
+  "linear-gradient(145deg, #D97706 0%, #92400E 100%)", // Amber
+  "linear-gradient(145deg, #334155 0%, #0F172A 100%)", // Slate Ink
+];
+
+function hashPluginId(id: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function resolveBrandGradient(pluginId: string): string {
+  if (KNOWN_PLUGIN_GRADIENTS[pluginId]) {
+    return KNOWN_PLUGIN_GRADIENTS[pluginId];
+  }
+  const idx = hashPluginId(pluginId) % CURATED_GRADIENTS.length;
+  return CURATED_GRADIENTS[idx];
+}
+
+function isAssetPathCandidate(raw?: string): boolean {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return false;
+  if (/^(https?:|data:image\/|blob:|uplugin:)/i.test(trimmed)) return true;
+  return trimmed.includes("/") || /\.(svg|png|jpe?g|webp)$/i.test(trimmed);
+}
+
+function deriveThemeMiniWindowColors(swatches: string[]): {
+  lightBg: string;
+  darkBg: string;
+  accent: string;
+  secondaryLight: string;
+  secondaryDark: string;
+} {
+  const analyzed = swatches.map((hex) => {
+    const rgb = parseColorToRgbTuple(hex);
+    if (!rgb) {
+      return { hex, lum: 128, chroma: 0 };
+    }
+    const [r, g, b] = rgb;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    return { hex, lum, chroma };
+  });
+
+  const byLumDesc = [...analyzed].sort((a, b) => b.lum - a.lum);
+  const byLumAsc = [...analyzed].sort((a, b) => a.lum - b.lum);
+
+  const lightBg = byLumDesc[0]?.hex ?? "#F8F9FA";
+  const darkest = byLumAsc[0];
+  const darkBg =
+    darkest && darkest.hex !== lightBg && darkest.lum < 145
+      ? darkest.hex
+      : "#1A1D24";
+
+  const accentPool = analyzed.filter(
+    (c) => c.hex !== lightBg && c.hex !== darkBg
+  );
+  const accentSorted = [...(accentPool.length > 0 ? accentPool : analyzed)].sort(
+    (a, b) => b.chroma - a.chroma
+  );
+  const accent = accentSorted[0]?.hex ?? "#2563EB";
+  const secondaryCandidate = accentSorted[1]?.hex;
+
+  return {
+    lightBg,
+    darkBg,
+    accent,
+    secondaryLight:
+      secondaryCandidate && secondaryCandidate !== lightBg
+        ? secondaryCandidate
+        : "rgba(15, 23, 42, 0.16)",
+    secondaryDark:
+      secondaryCandidate && secondaryCandidate !== darkBg
+        ? secondaryCandidate
+        : "rgba(255, 255, 255, 0.24)",
+  };
+}
+
+export interface MarketplaceIconProps {
+  plugin: Pick<
+    CatalogPluginItem,
+    "id" | "icon" | "iconUrl" | "kind" | "previewSwatches" | "manifest"
+  >;
+  size?: "sm" | "md" | "lg";
+  className?: string;
+}
+
+const SIZE_CLASSES: Record<
+  NonNullable<MarketplaceIconProps["size"]>,
+  { box: string; icon: string; pad: string }
+> = {
+  sm: {
+    box: "w-10 h-10 rounded-[11px]",
+    icon: "w-[19px] h-[19px]",
+    pad: "p-[5px]",
+  },
+  md: {
+    box: "w-12 h-12 rounded-[13px]",
+    icon: "w-[22px] h-[22px]",
+    pad: "p-[6px]",
+  },
+  lg: {
+    box: "w-16 h-16 rounded-[16px]",
+    icon: "w-[28px] h-[28px]",
+    pad: "p-[8px]",
+  },
+};
+
+export function MarketplaceIcon({
+  plugin,
+  size = "md",
+  className = "",
+}: MarketplaceIconProps) {
+  const { box, icon: iconSizeClass, pad } = SIZE_CLASSES[size];
+  const hasImageCandidates =
+    resolveImageCandidates(plugin.icon, plugin.iconUrl, plugin.id).length > 0;
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [plugin.id, plugin.icon, plugin.iconUrl]);
+
+  // 1. Theme pack: dual-mode split mini-window Squircle thumbnail
+  if (plugin.kind === "theme") {
+    const rawSwatches =
+      plugin.manifest?.contributes?.themes?.[0]?.previewSwatches ??
+      plugin.previewSwatches;
+    const themeSwatches = Array.isArray(rawSwatches)
+      ? rawSwatches.filter((hex) => isSafeColorLiteral(hex))
+      : [];
+
+    if (themeSwatches.length >= 2) {
+      const palette = deriveThemeMiniWindowColors(themeSwatches);
+      const isLg = size === "lg";
+      return (
+        <div
+          aria-hidden="true"
+          className={`${box} relative overflow-hidden shrink-0 flex ring-1 ring-inset ring-black/10 dark:ring-white/14 shadow-[0_1px_2px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.35)] ${className}`}
+        >
+          {/* Left half: Light mode mini-window */}
+          <div
+            className={`w-1/2 h-full flex flex-col justify-between ${pad}`}
+            style={{ backgroundColor: palette.lightBg }}
+          >
+            <div className="flex items-center gap-[2px]">
+              <span
+                className={`${isLg ? "w-1.5 h-1.5" : "w-1 h-1"} rounded-full`}
+                style={{ backgroundColor: palette.accent }}
+              />
+              <span
+                className={`${isLg ? "h-[3px]" : "h-[2px]"} flex-1 rounded-full`}
+                style={{ backgroundColor: "rgba(15, 23, 42, 0.14)" }}
+              />
+            </div>
+            <div className="flex flex-col gap-[3px]">
+              <span
+                className={`${isLg ? "h-[6px]" : "h-[4.5px]"} w-full rounded-[2px]`}
+                style={{ backgroundColor: palette.accent }}
+              />
+              <span
+                className={`${isLg ? "h-[3.5px]" : "h-[2.5px]"} w-4/5 rounded-full`}
+                style={{ backgroundColor: palette.secondaryLight }}
+              />
+            </div>
+          </div>
+
+          {/* Hairline split */}
+          <div className="w-px h-full bg-black/10 dark:bg-white/10 shrink-0" />
+
+          {/* Right half: Dark mode mini-window */}
+          <div
+            className={`w-1/2 h-full flex flex-col justify-between ${pad}`}
+            style={{ backgroundColor: palette.darkBg }}
+          >
+            <div className="flex items-center gap-[2px]">
+              <span
+                className={`${isLg ? "w-1.5 h-1.5" : "w-1 h-1"} rounded-full`}
+                style={{ backgroundColor: palette.accent }}
+              />
+              <span
+                className={`${isLg ? "h-[3px]" : "h-[2px]"} flex-1 rounded-full`}
+                style={{ backgroundColor: "rgba(255, 255, 255, 0.2)" }}
+              />
+            </div>
+            <div className="flex flex-col gap-[3px]">
+              <span
+                className={`${isLg ? "h-[6px]" : "h-[4.5px]"} w-full rounded-[2px]`}
+                style={{ backgroundColor: palette.accent }}
+              />
+              <span
+                className={`${isLg ? "h-[3.5px]" : "h-[2.5px]"} w-4/5 rounded-full`}
+                style={{ backgroundColor: palette.secondaryDark }}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+  }
+
+  // 2. Custom SVG/PNG icon (local assets/icon.svg or remote iconUrl)
+  if (hasImageCandidates && !imageFailed) {
+    return (
+      <div
+        className={`${box} overflow-hidden shrink-0 flex items-center justify-center bg-light-surface-container-low/90 dark:bg-dark-surface-container-low/90 border border-light-outline-variant/65 dark:border-dark-outline-variant/65 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
+      >
+        <PluginIcon
+          name={plugin.icon}
+          iconUrl={plugin.iconUrl}
+          pluginId={plugin.id}
+          onAllImagesFailed={() => setImageFailed(true)}
+          className="w-full h-full object-contain !rounded-none"
+        />
+      </div>
+    );
+  }
+
+  // 3. Built-in Lucide icon on curated high-saturation brand gradient Squircle
+  const safeLucideName = isAssetPathCandidate(plugin.icon)
+    ? plugin.kind === "skill"
+      ? "sparkles"
+      : plugin.kind === "theme"
+      ? "palette"
+      : "puzzle"
+    : plugin.icon || (plugin.kind === "skill" ? "sparkles" : plugin.kind === "theme" ? "palette" : "puzzle");
+
+  return (
+    <div
+      style={{ background: resolveBrandGradient(plugin.id) }}
+      className={`${box} shrink-0 flex items-center justify-center text-white ring-1 ring-inset ring-black/[0.08] dark:ring-white/[0.12] shadow-[0_1px_3px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,0.28)] ${className}`}
+    >
+      <PluginIcon
+        name={safeLucideName}
+        className={`${iconSizeClass} text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.15)]`}
+        strokeWidth={1.85}
+      />
+    </div>
+  );
+}
+
 export interface PluginCardProps {
   plugin: CatalogPluginItem;
   isDownloading?: boolean;
@@ -91,43 +384,65 @@ export interface PluginListRowProps extends PluginCardProps {
   showInstalledControls?: boolean;
   onToggleEnabled?: (e: React.MouseEvent, plugin: CatalogPluginItem) => void;
   onUninstall?: (e: React.MouseEvent, plugin: CatalogPluginItem) => void;
+  onCustomizeAppearance?: () => void;
 }
 
 function resolveActionButtonMeta(
   plugin: CatalogPluginItem,
   isDownloading: boolean,
+  activeThemePluginId: string | null,
   locale: ResolvedLocale,
   t: (k: any) => string
 ): { label: string; cls: string; title: string } {
   const isSkill = plugin.kind === "skill";
+  const isTheme = plugin.kind === "theme";
+  const isActiveTheme = isTheme && activeThemePluginId === plugin.id;
+
   if (isDownloading) {
     return {
       label: t("marketplace.downloadingBtn"),
-      cls: "bg-office-blue border-office-blue text-white opacity-80",
+      cls: "bg-office-blue/12 dark:bg-dark-primary/20 text-office-blue dark:text-dark-primary",
       title: t("marketplace.downloadingBtn"),
     };
   }
   if (plugin.hasUpdate) {
     return {
       label: `${t("marketplace.updateBtn")} v${plugin.latestVersion}`,
-      cls: "bg-office-blue border-office-blue text-white hover:opacity-90",
+      cls: "bg-office-blue text-white hover:opacity-90",
       title: `${t("marketplace.updateBtn")} v${plugin.latestVersion}`,
     };
   }
   if (!plugin.installed) {
-    const label = isSkill ? t("marketplace.skillAddBtn") : t("marketplace.installBtn");
+    const label = isSkill
+      ? t("marketplace.skillAddBtn")
+      : isTheme
+      ? t("marketplace.themeInstallBtn")
+      : t("marketplace.installBtn");
     return {
       label,
-      cls: "bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:border-office-blue hover:bg-office-blue hover:text-white",
+      cls: "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface hover:bg-office-blue hover:text-white dark:hover:bg-dark-primary dark:hover:text-dark-on-primary",
       title: label,
     };
   }
   if (!plugin.enabled) {
     return {
-      label: t("marketplace.enableBtn"),
-      cls: "bg-office-blue/10 dark:bg-dark-primary/15 border-office-blue/30 dark:border-dark-primary/30 text-office-blue dark:text-dark-primary hover:bg-office-blue/18",
-      title: t("marketplace.enablePluginBtn"),
+      label: isTheme ? t("marketplace.themeApplyBtn") : t("marketplace.enableBtn"),
+      cls: "bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/18",
+      title: isTheme ? t("marketplace.themeApplyBtn") : t("marketplace.enablePluginBtn"),
     };
+  }
+  if (isTheme) {
+    return isActiveTheme
+      ? {
+          label: t("marketplace.themeActiveBtn"),
+          cls: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20",
+          title: t("marketplace.themeActiveBtn"),
+        }
+      : {
+          label: t("marketplace.themeApplyBtn"),
+          cls: "bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/18",
+          title: t("marketplace.themeApplyBtn"),
+        };
   }
   const label = isSkill
     ? t("marketplace.skillAddedBtn")
@@ -136,9 +451,18 @@ function resolveActionButtonMeta(
     : "已安装";
   return {
     label,
-    cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 hover:bg-emerald-500/18",
+    cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/18",
     title: isSkill ? t("marketplace.trySkillBtn") : t("marketplace.openInWorkspace"),
   };
+}
+
+function resolveKindLabel(
+  plugin: CatalogPluginItem,
+  t: (k: any) => string
+): string {
+  if (plugin.kind === "skill") return t("marketplace.skillBadge");
+  if (plugin.kind === "theme") return t("marketplace.themeBadge");
+  return t("marketplace.pluginBadge");
 }
 
 function resolveWarningText(
@@ -164,86 +488,92 @@ export function PluginCard({
   onPrimaryAction,
 }: PluginCardProps) {
   const { t, locale } = useT();
-  const isSkill = p.kind === "skill";
+  const activeThemePluginId = useSettingsStore(
+    (s) => s.preferences.activeThemeRef?.pluginId ?? null
+  );
   const displayName = locale === "en-US" && p.nameEn ? p.nameEn : p.name;
   const authorOrTrust =
     p.trustTier === "official"
       ? t("marketplace.trustOfficial")
       : p.author?.name || t("marketplace.trustCommunity");
-  const catLabel = getCategoryLabel(p.category, locale);
-  const actionMeta = resolveActionButtonMeta(p, isDownloading, locale, t);
+  const kindLabel = resolveKindLabel(p, t);
+  const actionMeta = resolveActionButtonMeta(
+    p,
+    isDownloading,
+    activeThemePluginId,
+    locale,
+    t
+  );
   const health = getHealthInfo(p, t);
   const warningText = resolveWarningText(p, t);
-  const descriptionText = p.description?.trim() || p.tagline?.trim() || "";
+  const summaryText = p.tagline?.trim() || p.description?.trim() || "";
   const isYanked = p.status === "yanked" || p.healthStatus === "yanked";
+  const hasRating = p.ratingAvg != null && p.ratingCount > 0;
+  const hasDownloads = (p.downloads ?? 0) > 0;
 
   return (
     <article
       onClick={() => onSelect(p.id)}
-      className={`p-3.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant hover:border-office-blue/70 hover:shadow-[0_2px_10px_rgba(15,23,42,0.05)] dark:hover:shadow-[0_2px_10px_rgba(0,0,0,0.28)] transition-all cursor-pointer flex flex-col justify-between ${
-        isYanked ? "opacity-85" : ""
+      className={`group flex items-center gap-3.5 px-2.5 py-2.5 -mx-2.5 rounded-[14px] hover:bg-light-surface-container-low/80 dark:hover:bg-dark-surface-container-low/80 transition-colors cursor-pointer ${
+        isYanked ? "opacity-75" : ""
       }`}
     >
-      <div>
-        {/* Row 1: Horizontal Header Lockup */}
-        <div className="flex items-center gap-2.5">
-          <div
-            className={`w-9 h-9 rounded-[10px] border flex items-center justify-center shrink-0 ${
-              isSkill
-                ? "bg-office-blue/[0.07] dark:bg-dark-primary/15 border-office-blue/15 dark:border-dark-primary/25 text-office-blue dark:text-dark-primary"
-                : "bg-light-surface-container-low dark:bg-dark-surface-container-low border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-office-blue dark:text-dark-primary"
-            }`}
-          >
-            <PluginIcon
-              name={p.icon}
-              iconUrl={p.iconUrl}
-              pluginId={p.id}
-              className="w-[18px] h-[18px]"
+      {/* Left: 48x48 Squircle Icon */}
+      <MarketplaceIcon plugin={p} size="md" />
+
+      {/* Middle: 3-line App-Store hierarchy */}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <h3 className="text-[14px] leading-[19px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+            {displayName}
+          </h3>
+          {p.trustTier === "official" && (
+            <BadgeCheck
+              className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0"
+              aria-label={t("marketplace.trustOfficial")}
             />
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1 min-w-0">
-              <h3 className="text-[13.5px] leading-[19px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                {displayName}
-              </h3>
-              {p.trustTier === "official" && (
-                <BadgeCheck
-                  className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0"
-                  aria-label={t("marketplace.trustOfficial")}
-                />
-              )}
-            </div>
-            <div className="text-[11.5px] leading-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5 flex items-center gap-1">
-              <span className="truncate">{authorOrTrust}</span>
-              <span className="opacity-45 shrink-0">·</span>
-              <span className="shrink-0">{catLabel}</span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={isDownloading}
-            title={actionMeta.title}
-            onClick={(e) => onPrimaryAction(e, p)}
-            className={`h-[27px] px-2.5 rounded-full text-[12px] font-medium border whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
-          >
-            {isDownloading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
-            <span>{actionMeta.label}</span>
-          </button>
+          )}
+          {(health.isAlert || p.loadError) && (
+            <span
+              title={warningText ?? health.label}
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                p.loadError ? "bg-red-500" : health.dotClass
+              }`}
+            />
+          )}
         </div>
 
-        {/* Row 2: Generous Full-Width 3-Line Description */}
-        <p className="mt-2.5 text-[12.5px] leading-[18.5px] text-light-on-surface/80 dark:text-dark-on-surface/80 line-clamp-3 min-h-[55.5px]">
-          {descriptionText}
+        <p className="mt-0.5 text-[12.5px] leading-[17.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+          {summaryText}
         </p>
+
+        <div className="mt-1 flex items-center gap-1.5 text-[11.5px] leading-[15px] text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 truncate tabular-nums">
+          <span className="truncate">{authorOrTrust}</span>
+          <span className="opacity-45 shrink-0">·</span>
+          <span className="shrink-0">{kindLabel}</span>
+          {hasRating && (
+            <>
+              <span className="opacity-45 shrink-0">·</span>
+              <span className="inline-flex items-center gap-0.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400 shrink-0" />
+                <span>{p.ratingAvg!.toFixed(1)}</span>
+              </span>
+            </>
+          )}
+          {hasDownloads && (
+            <>
+              <span className="opacity-45 shrink-0">·</span>
+              <span className="shrink-0">{formatCompactCount(p.downloads)}</span>
+            </>
+          )}
+        </div>
 
         {warningText && (
           <div
-            className={`mt-2 px-2 py-1 rounded-md text-[11px] leading-[15px] flex items-center gap-1.5 min-w-0 ${
+            className={`mt-1 flex items-center gap-1 text-[11px] leading-[15px] truncate ${
               p.loadError || isYanked || p.healthStatus === "broken"
-                ? "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"
-                : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20"
+                ? "text-red-600 dark:text-red-400"
+                : "text-amber-600 dark:text-amber-400"
             }`}
           >
             <AlertCircle className="w-3 h-3 shrink-0" />
@@ -252,52 +582,17 @@ export function PluginCard({
         )}
       </div>
 
-      {/* Row 3: Clean Metadata Footer */}
-      <div className="mt-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex items-center justify-between gap-2 text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums">
-            <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
-            <span className={p.ratingAvg != null && p.ratingCount > 0 ? "tabular-nums font-medium text-light-on-surface/85 dark:text-dark-on-surface/85" : ""}>
-              {p.ratingAvg != null && p.ratingCount > 0
-                ? p.ratingAvg.toFixed(1)
-                : t("marketplace.noRatingYet")}
-            </span>
-          </span>
-
-          <span className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums">
-            <Download className="w-3 h-3 opacity-70 shrink-0" />
-            <span>{formatCompactCount(p.downloads)}</span>
-          </span>
-
-          {health.isAlert && (
-            <span className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 font-medium ${health.textClass}`}>
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${health.dotClass}`} />
-              <span>{health.label}</span>
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          {isSkill ? (
-            <span className="px-1.5 py-0.5 rounded bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-0.5">
-              <Sparkles className="w-2.5 h-2.5 shrink-0" />
-              <span>{t("marketplace.skillBadge")}</span>
-            </span>
-          ) : (
-            <>
-              <span className="px-1.5 py-0.5 rounded bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0">
-                {t("marketplace.pluginBadge")}
-              </span>
-              {(p.hasAiSkill || p.hasAiTools) && (
-                <span className="px-1.5 py-0.5 rounded bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-0.5">
-                  <Sparkles className="w-2.5 h-2.5 shrink-0" />
-                  <span>AI</span>
-                </span>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+      {/* Right: Restrained neutral/semantic capsule */}
+      <button
+        type="button"
+        disabled={isDownloading}
+        title={actionMeta.title}
+        onClick={(e) => onPrimaryAction(e, p)}
+        className={`h-[28px] px-3.5 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
+      >
+        {isDownloading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+        <span>{actionMeta.label}</span>
+      </button>
     </article>
   );
 }
@@ -310,43 +605,43 @@ export function PluginListRow({
   onPrimaryAction,
   onToggleEnabled,
   onUninstall,
+  onCustomizeAppearance,
 }: PluginListRowProps) {
   const { t, locale } = useT();
-  const isSkill = p.kind === "skill";
+  const activeThemePluginId = useSettingsStore(
+    (s) => s.preferences.activeThemeRef?.pluginId ?? null
+  );
+  const isTheme = p.kind === "theme";
+  const isActiveTheme = isTheme && activeThemePluginId === p.id;
   const displayName = locale === "en-US" && p.nameEn ? p.nameEn : p.name;
   const catLabel = getCategoryLabel(p.category, locale);
-  const actionMeta = resolveActionButtonMeta(p, isDownloading, locale, t);
+  const kindLabel = resolveKindLabel(p, t);
+  const actionMeta = resolveActionButtonMeta(
+    p,
+    isDownloading,
+    activeThemePluginId,
+    locale,
+    t
+  );
   const health = getHealthInfo(p, t);
-  const descriptionText = p.description?.trim() || p.tagline?.trim() || "";
+  const warningText = resolveWarningText(p, t);
+  const summaryText = p.tagline?.trim() || p.description?.trim() || "";
   const isYanked = p.status === "yanked" || p.healthStatus === "yanked";
 
   return (
     <article
       onClick={() => onSelect(p.id)}
-      className={`px-3.5 py-3 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant hover:border-office-blue/70 hover:shadow-[0_2px_8px_rgba(15,23,42,0.04)] dark:hover:shadow-[0_2px_8px_rgba(0,0,0,0.22)] transition-all flex items-center gap-3.5 cursor-pointer ${
-        isYanked ? "opacity-85" : ""
+      className={`px-3 py-3 border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60 last:border-b-0 hover:bg-light-surface-container-low/75 dark:hover:bg-dark-surface-container-low/75 rounded-xl transition-colors flex items-center gap-3.5 cursor-pointer ${
+        isYanked ? "opacity-75" : ""
       }`}
     >
-      {/* Icon */}
-      <div
-        className={`w-9 h-9 rounded-[10px] border flex items-center justify-center shrink-0 ${
-          isSkill
-            ? "bg-office-blue/[0.07] dark:bg-dark-primary/15 border-office-blue/15 dark:border-dark-primary/25 text-office-blue dark:text-dark-primary"
-            : "bg-light-surface-container-low dark:bg-dark-surface-container-low border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-office-blue dark:text-dark-primary"
-        }`}
-      >
-        <PluginIcon
-          name={p.icon}
-          iconUrl={p.iconUrl}
-          pluginId={p.id}
-          className="w-[18px] h-[18px]"
-        />
-      </div>
+      {/* 40x40 Compact Squircle Icon */}
+      <MarketplaceIcon plugin={p} size="sm" />
 
       {/* Main Content */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-          <h3 className="text-[13.5px] leading-[19px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate max-w-[220px]">
+          <h3 className="text-[13.5px] leading-[19px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate max-w-[240px]">
             {displayName}
           </h3>
           {p.trustTier === "official" && (
@@ -355,66 +650,48 @@ export function PluginListRow({
               aria-label={t("marketplace.trustOfficial")}
             />
           )}
-          <span className="text-[11.5px] leading-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-            {catLabel}
+          <span className="text-[11.5px] leading-[16px] text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 whitespace-nowrap shrink-0">
+            {kindLabel} · {catLabel}
           </span>
-          {isSkill ? (
-            <span className="px-1.5 py-0.5 rounded bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-0.5">
-              <Sparkles className="w-2.5 h-2.5 shrink-0" />
-              <span>{t("marketplace.skillBadge")}</span>
+          {isActiveTheme && (
+            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10.5px] leading-[14px] font-medium whitespace-nowrap shrink-0">
+              {t("marketplace.themeActiveBtn")}
             </span>
-          ) : (
-            <>
-              <span className="px-1.5 py-0.5 rounded bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0">
-                {t("marketplace.pluginBadge")}
-              </span>
-              {(p.hasAiSkill || p.hasAiTools) && (
-                <span className="px-1.5 py-0.5 rounded bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-0.5">
-                  <Sparkles className="w-2.5 h-2.5 shrink-0" />
-                  <span>AI</span>
-                </span>
-              )}
-            </>
           )}
           {p.installed && !p.enabled && (
-            <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] leading-[15px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+            <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] leading-[14px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
               {t("common.disabled")}
             </span>
           )}
           {(health.isAlert || p.loadError) && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[11px] leading-[15px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+              title={warningText ?? health.label}
+              className={`px-1.5 py-0.5 rounded-full text-[10.5px] leading-[14px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
                 p.loadError || isYanked || p.healthStatus === "broken"
                   ? "bg-red-500/10 text-red-600 dark:text-red-400"
                   : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
               }`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${p.loadError ? "bg-red-500" : health.dotClass}`} />
-              <span>{p.loadError ? t("marketplace.loadErrorTitle") : health.label}</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  p.loadError ? "bg-red-500" : health.dotClass
+                }`}
+              />
+              <span>
+                {p.loadError ? t("marketplace.loadErrorTitle") : health.label}
+              </span>
             </span>
           )}
         </div>
-        <p className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate sm:line-clamp-2 sm:whitespace-normal">
-          {descriptionText}
+        <p className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+          {summaryText}
         </p>
       </div>
 
-      {/* Right Stats */}
-      <div className="hidden md:flex items-center gap-3.5 text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0 tabular-nums">
-        <span className="inline-flex items-center gap-1 w-11 justify-end whitespace-nowrap">
-          <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
-          <span>
-            {p.ratingAvg != null && p.ratingCount > 0 ? p.ratingAvg.toFixed(1) : "—"}
-          </span>
-        </span>
-        <span className="inline-flex items-center gap-1 w-14 justify-end whitespace-nowrap">
-          <Download className="w-3 h-3 opacity-70 shrink-0" />
-          <span>{formatCompactCount(p.downloads)}</span>
-        </span>
-        <span className="font-mono text-[11px] w-14 text-right truncate whitespace-nowrap">
-          v{p.version}
-        </span>
-      </div>
+      {/* Subtle Version */}
+      <span className="hidden sm:inline-block font-mono text-[11px] text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 shrink-0 tabular-nums">
+        v{p.version}
+      </span>
 
       {/* Actions */}
       <div className="flex items-center gap-1.5 shrink-0">
@@ -425,7 +702,7 @@ export function PluginListRow({
                 type="button"
                 disabled={isDownloading}
                 onClick={(e) => onPrimaryAction(e, p)}
-                className="h-[27px] px-2.5 rounded-full bg-office-blue border border-office-blue text-white text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-55"
+                className="h-[28px] px-3 rounded-full bg-office-blue text-white text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-55"
               >
                 {isDownloading && <Loader2 className="w-3 h-3 animate-spin" />}
                 <span>
@@ -433,25 +710,55 @@ export function PluginListRow({
                 </span>
               </button>
             )}
+            {isTheme && p.enabled && !isActiveTheme && (
+              <button
+                type="button"
+                onClick={(e) => onPrimaryAction(e, p)}
+                className="h-[28px] px-3 rounded-full bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/18 text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors"
+              >
+                {t("marketplace.themeApplyBtn")}
+              </button>
+            )}
+            {isActiveTheme && onCustomizeAppearance && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCustomizeAppearance();
+                }}
+                className="h-[28px] px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface hover:text-office-blue dark:hover:text-dark-primary text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors"
+              >
+                <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline">
+                  {t("marketplace.customizeAppearanceBtn")}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => onToggleEnabled?.(e, p)}
-              title={p.enabled ? t("marketplace.disablePluginBtn") : t("marketplace.enablePluginBtn")}
-              className={`h-[27px] px-2.5 rounded-full text-[12px] font-medium border whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors ${
+              title={
                 p.enabled
-                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 hover:bg-emerald-500/18"
-                  : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant hover:border-office-blue hover:text-office-blue"
+                  ? t("marketplace.disablePluginBtn")
+                  : t("marketplace.enablePluginBtn")
+              }
+              className={`h-[28px] px-3 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors ${
+                p.enabled
+                  ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  : "bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/18"
               }`}
             >
               <Power className="w-3 h-3 shrink-0" />
-              <span>{p.enabled ? t("marketplace.disableBtn") : t("marketplace.enableBtn")}</span>
+              <span>
+                {p.enabled ? t("marketplace.disableBtn") : t("marketplace.enableBtn")}
+              </span>
             </button>
             <button
               type="button"
               onClick={(e) => onUninstall?.(e, p)}
               aria-label={t("marketplace.uninstallBtn")}
               title={t("marketplace.uninstallBtn")}
-              className="w-[27px] h-[27px] rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-red-500/50 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center shrink-0 transition-colors"
+              className="w-[28px] h-[28px] rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center shrink-0 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -462,7 +769,7 @@ export function PluginListRow({
             disabled={isDownloading}
             title={actionMeta.title}
             onClick={(e) => onPrimaryAction(e, p)}
-            className={`h-[27px] px-3 rounded-full text-[12px] font-medium border whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
+            className={`h-[28px] px-3.5 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
           >
             {isDownloading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
             <span>{actionMeta.label}</span>

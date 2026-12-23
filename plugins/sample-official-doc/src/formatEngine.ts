@@ -1,8 +1,10 @@
 import {
   normalizeDocKind,
+  resolveOfficialFormatStyle,
   type OfficialDocKind,
   type OfficialDocMeta,
   type OfficialDraft,
+  type OfficialFormatStyle,
   type OfficialLayoutPreset,
 } from "./types";
 
@@ -213,13 +215,26 @@ export function normalizeDocNo(raw: string): { docNo: string; issuer?: string } 
   };
 }
 
-function normalizeChineseQuotesAndPunctuation(line: string): string {
-  let out = line;
+const URL_RE =
+  /https?:\/\/(?:[A-Za-z0-9\-._~:/?#[\]@!$&'*+,;=%()]*[A-Za-z0-9\-._~/#[\]@$&'*+=%)])?/g;
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+export function normalizeChineseQuotesAndPunctuation(line: string): string {
+  const masked: string[] = [];
+  const maskToken = (match: string): string => {
+    const idx = masked.length;
+    masked.push(match);
+    return `\uE000MASK${idx}\uE001`;
+  };
+
+  let out = line.replace(URL_RE, maskToken).replace(EMAIL_RE, maskToken);
+
   // Convert paired straight ASCII double quotes containing CJK chars to Chinese curly quotes “...”
   out = out.replace(/"([^"\n]*[\u4e00-\u9fff][^"\n]*)"/g, "“$1”");
-  // Convert ASCII comma/semicolon/question/exclamation immediately following CJK chars
+  // Convert ASCII comma/semicolon/colon/question/exclamation immediately following CJK chars or closing Chinese brackets
   out = out.replace(/([\u4e00-\u9fff》）”」』]),/g, "$1，");
   out = out.replace(/([\u4e00-\u9fff》）”」』]);/g, "$1；");
+  out = out.replace(/([\u4e00-\u9fff》）”」』]):/g, "$1：");
   out = out.replace(/([\u4e00-\u9fff》）”」』])\?/g, "$1？");
   out = out.replace(/([\u4e00-\u9fff》）”」』])!/g, "$1！");
   // Standardize CJK heading level punctuation
@@ -227,7 +242,434 @@ function normalizeChineseQuotesAndPunctuation(line: string): string {
   out = out.replace(/^\(([一二三四五六七八九十百]+)\)\s*/, "（$1）");
   out = out.replace(/^(\d{1,2})[、．]\s*(?!\d)/, "$1.");
   out = out.replace(/^\((\d+)\)\s*/, "（$1）");
+
+  if (masked.length > 0) {
+    out = out.replace(
+      /\uE000MASK(\d+)\uE001/g,
+      (_, idx) => masked[Number(idx)] ?? ""
+    );
+  }
   return out;
+}
+
+const TITLE_FORBIDDEN_END_CHARS = new Set([
+  "的",
+  "和",
+  "与",
+  "及",
+  "或",
+  "并",
+  "对",
+  "把",
+  "将",
+  "在",
+  "向",
+  "由",
+  "从",
+  "为",
+  "之",
+  "于",
+]);
+
+const TITLE_FORBIDDEN_START_CHARS = new Set([
+  "的",
+  "和",
+  "与",
+  "及",
+  "等",
+  "了",
+  "着",
+  "过",
+]);
+
+const TITLE_FORBIDDEN_END_WORDS = [
+  "关于",
+  "以及",
+  "或者",
+  "并且",
+  "对于",
+  "按照",
+  "根据",
+  "通过",
+  "深入",
+  "全面",
+  "进一步",
+  "切实",
+];
+
+const TITLE_COHESIVE_WORDS = [
+  "关于",
+  "工作",
+  "通知",
+  "请示",
+  "报告",
+  "方案",
+  "问题",
+  "事项",
+  "有关",
+  "安全",
+  "检查",
+  "管理",
+  "建设",
+  "发展",
+  "改革",
+  "服务",
+  "实施",
+  "办法",
+  "规定",
+  "条例",
+  "意见",
+  "决定",
+  "通报",
+  "批复",
+  "纪要",
+  "年度",
+  "期间",
+  "会议",
+  "活动",
+  "专项",
+  "整治",
+  "督查",
+  "考核",
+  "推进",
+  "加强",
+  "做好",
+  "开展",
+  "深化",
+  "优化",
+  "提升",
+  "完善",
+  "落实",
+  "贯彻",
+  "学习",
+  "印发",
+  "转发",
+  "批转",
+  "申请",
+  "拨付",
+  "经费",
+  "资金",
+  "项目",
+  "工程",
+  "系统",
+  "平台",
+  "机制",
+  "体系",
+  "制度",
+  "规划",
+  "计划",
+  "总结",
+  "情况",
+  "单位",
+  "部门",
+  "机关",
+  "全市",
+  "全省",
+  "全国",
+  "地区",
+  "政府",
+  "办公厅",
+  "办公室",
+  "委员会",
+  "人民",
+  "中央",
+  "国家",
+  "财政",
+  "档案",
+  "教育",
+  "科技",
+  "信息",
+  "数据",
+  "网络",
+  "应急",
+  "保障",
+  "监督",
+  "治理",
+  "指导",
+  "重点",
+  "主要",
+  "具体",
+  "相关",
+  "若干",
+  "进一步",
+  "行动",
+  "效能",
+  "水平",
+  "能力",
+  "排查",
+  "隐患",
+];
+
+const TITLE_CLAUSE_AFTER_WORDS = [
+  "年度",
+  "期间",
+  "阶段",
+  "会议",
+  "工作",
+  "行动",
+  "活动",
+  "工程",
+  "项目",
+  "任务",
+  "服务",
+  "管理",
+  "建设",
+  "改革",
+  "体系",
+  "机制",
+  "制度",
+  "能力",
+  "水平",
+  "效能",
+  "领域",
+  "安全",
+];
+
+const TITLE_CLAUSE_BEFORE_WORDS = [
+  "开展",
+  "做好",
+  "加强",
+  "推进",
+  "深化",
+  "优化",
+  "提升",
+  "实施",
+  "印发",
+  "转发",
+  "召开",
+  "举办",
+  "组织",
+  "全面",
+  "进一步",
+  "切实",
+  "深入",
+  "有关",
+  "若干",
+  "重点",
+  "专项",
+  "统筹",
+  "完善",
+  "建立",
+  "健全",
+];
+
+const TITLE_TAIL_KIND_RE =
+  /(?:通知|请示|报告|方案|意见|决定|通报|批复|纪要|函|办法|规定|细则|计划|规划|总结)$/;
+
+function buildForbiddenTitleBreaks(title: string): boolean[] {
+  const len = title.length;
+  const forbidden = new Array<boolean>(len).fill(false);
+
+  // Protect paired delimiters: 《...》, “...”, （...）, (...), 「...」, 『...』, 〔...〕, 【...】
+  const pairMap: Record<string, string> = {
+    "《": "》",
+    "“": "”",
+    "（": "）",
+    "(": ")",
+    "「": "」",
+    "『": "』",
+    "〔": "〕",
+    "【": "】",
+  };
+  const stack: Array<{ close: string; start: number }> = [];
+  for (let i = 0; i < len; i++) {
+    const ch = title[i];
+    if (pairMap[ch]) {
+      stack.push({ close: pairMap[ch], start: i });
+    } else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
+      const open = stack.pop()!;
+      for (let k = open.start + 1; k <= i; k++) {
+        forbidden[k] = true;
+      }
+    }
+  }
+
+  for (let i = 1; i < len; i++) {
+    const prev = title[i - 1];
+    const curr = title[i];
+    // Never split consecutive ASCII alphanumerics/digits or digit + date/unit marker
+    if (/[A-Za-z0-9.\-%]/.test(prev) && /[A-Za-z0-9.\-%]/.test(curr)) {
+      forbidden[i] = true;
+    }
+    if (/\d/.test(prev) && /[年月日号期届次级条项%]/.test(curr)) {
+      forbidden[i] = true;
+    }
+    // Never leave opening punctuation at line end or closing punctuation at line start
+    if (/[《“（(〔【「『]/.test(prev)) {
+      forbidden[i] = true;
+    }
+    if (/[》”」）)〕】」』、，：；。！？]/.test(curr)) {
+      forbidden[i] = true;
+    }
+  }
+  return forbidden;
+}
+
+function scoreTitleBreak(
+  title: string,
+  idx: number,
+  targetPos: number
+): number {
+  let score = -Math.abs(idx - targetPos) * 2.0;
+  const left = title.slice(0, idx);
+  const right = title.slice(idx);
+  const prev = title[idx - 1];
+  const curr = title[idx];
+
+  if (TITLE_FORBIDDEN_END_CHARS.has(prev)) {
+    score -= 18;
+  }
+  if (TITLE_FORBIDDEN_END_WORDS.some((w) => left.endsWith(w))) {
+    score -= 14;
+  }
+  if (TITLE_FORBIDDEN_START_CHARS.has(curr)) {
+    score -= 10;
+  }
+
+  // Penalize splitting inside common cohesive Chinese words
+  for (const word of TITLE_COHESIVE_WORDS) {
+    for (let split = 1; split < word.length; split++) {
+      if (left.endsWith(word.slice(0, split)) && right.startsWith(word.slice(split))) {
+        score -= 12;
+        break;
+      }
+    }
+  }
+
+  // Reward natural clause and delimiter boundaries
+  if (/[、，：》”」）)]/.test(prev)) {
+    score += 10;
+  }
+  if (/[《“（(]/.test(curr)) {
+    score += 7;
+  }
+  if (right.startsWith("关于")) {
+    score += 9;
+  }
+  if (TITLE_CLAUSE_AFTER_WORDS.some((w) => left.endsWith(w))) {
+    score += 5;
+  }
+  if (
+    !left.endsWith("关于") &&
+    TITLE_CLAUSE_BEFORE_WORDS.some((w) => right.startsWith(w))
+  ) {
+    score += 5;
+  }
+  if (
+    right.length >= 4 &&
+    right.length <= 10 &&
+    !right.startsWith("的") &&
+    TITLE_TAIL_KIND_RE.test(right)
+  ) {
+    score += 6;
+  }
+
+  return score;
+}
+
+/**
+ * Smart GB/T 9704 trapezoid/diamond official title formatter.
+ * Preserves intentional multi-line breaks; balances long single-line titles (>22 chars)
+ * into 2 lines (or 3 lines if >42 chars) without splitting quotes, book titles, or numbers.
+ */
+export function formatOfficialTitle(rawTitle: string): string {
+  const lines = rawTitle
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return "";
+
+  // Preserve intentional user multi-line breaks
+  if (lines.length >= 2) {
+    const cleaned = [...lines];
+    cleaned[cleaned.length - 1] = cleaned[cleaned.length - 1].replace(/[。．]+$/, "");
+    return cleaned.filter(Boolean).join("\n");
+  }
+
+  const single = lines[0].replace(/[。．]+$/, "");
+  const len = single.length;
+  if (len <= 22) return single;
+
+  const forbidden = buildForbiddenTitleBreaks(single);
+  const minLineLen = 4;
+
+  // 3-line diamond/trapezoid split for very long titles (>42 chars)
+  if (len > 42) {
+    const target1 = Math.round(len * 0.31);
+    const target2 = Math.round(len * 0.67);
+    let bestPair: [number, number] | null = null;
+    let bestScore = -Infinity;
+
+    for (let i = minLineLen; i <= len - minLineLen * 2; i++) {
+      if (forbidden[i]) continue;
+      if (i > 24) continue;
+      for (let j = i + minLineLen; j <= len - minLineLen; j++) {
+        if (forbidden[j]) continue;
+        const l1 = i;
+        const l2 = j - i;
+        const l3 = len - j;
+        if (l2 > 24 || l3 > 24) continue;
+
+        let score =
+          scoreTitleBreak(single, i, target1) +
+          scoreTitleBreak(single, j, target2);
+
+        if (l1 > 22) score -= (l1 - 22) * 5;
+        if (l2 > 22) score -= (l2 - 22) * 5;
+        if (l3 > 22) score -= (l3 - 22) * 5;
+
+        // Reward diamond (short-long-short) or trapezoid (ascending/balanced) rhythm
+        if (l2 >= l1 && l2 >= l3) {
+          score += 5;
+        } else if (l1 <= l2 && l2 <= l3) {
+          score += 4;
+        }
+        const spread = Math.max(l1, l2, l3) - Math.min(l1, l2, l3);
+        if (spread > 6) score -= (spread - 6) * 1.6;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestPair = [i, j];
+        }
+      }
+    }
+
+    if (bestPair) {
+      const [i, j] = bestPair;
+      return `${single.slice(0, i)}\n${single.slice(i, j)}\n${single.slice(j)}`;
+    }
+  }
+
+  // 2-line trapezoid/balanced split (>22 chars)
+  const targetPos = Math.round(len * 0.47);
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+
+  for (let i = minLineLen; i <= len - minLineLen; i++) {
+    if (forbidden[i]) continue;
+    const l1 = i;
+    const l2 = len - i;
+    let score = scoreTitleBreak(single, i, targetPos);
+    if (l1 > 22) score -= (l1 - 22) * 4;
+    if (l2 > 22) score -= (l2 - 22) * 4;
+    const diff = Math.abs(l1 - l2);
+    if (diff > 6) score -= (diff - 6) * 1.5;
+    // Slight preference for trapezoid (second line equal or slightly longer than first)
+    if (l2 >= l1 && l2 - l1 <= 6) {
+      score += 4;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx !== -1) {
+    return `${single.slice(0, bestIdx)}\n${single.slice(bestIdx)}`;
+  }
+
+  return single;
 }
 
 export function detectKindFromContent(draft: OfficialDraft): OfficialDocKind {
@@ -277,7 +719,15 @@ export interface OfficialFormatResult {
 }
 
 export interface FormattedParagraphSegment {
-  type: "h1" | "h2" | "h3" | "attachment" | "body";
+  type:
+    | "h1"
+    | "h2"
+    | "h3"
+    | "h4"
+    | "attachment"
+    | "attachment-item"
+    | "table"
+    | "body";
   lead?: string;
   rest: string;
   raw: string;
@@ -285,23 +735,75 @@ export interface FormattedParagraphSegment {
 
 const H1_RE = /^(\u3000{0,2}[一二三四五六七八九十百]+、)(.*)$/;
 const H2_RE = /^(\u3000{0,2}（[一二三四五六七八九十百]+）)(.*)$/;
-const H3_RE = /^(\u3000{0,2}\d+\.)(.*)$/;
+const H3_RE = /^(\u3000{0,2}\d{1,2}\.)(?!\d)(.*)$/;
+const H4_RE = /^(\u3000{0,2}（\d{1,2}）)(.*)$/;
 const ATTACH_RE = /^\u3000{0,2}附件[：:]/;
+const ATTACH_ITEM_RE = /^\u3000{0,2}\d{1,2}[.．]/;
+
+function isTableRowLine(line: string): boolean {
+  return line.includes(" | ") || line.includes("　|　");
+}
+
+/**
+ * Find the first `。` that is outside 《...》, （...）, and “...” spans
+ * so inline headings containing quoted sentences or book titles do not split prematurely.
+ */
+function findTopLevelPeriodIndex(line: string): number {
+  let bookDepth = 0;
+  let parenDepth = 0;
+  let quoteDepth = 0;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "《") {
+      bookDepth++;
+    } else if (ch === "》") {
+      if (bookDepth > 0) bookDepth--;
+    } else if (ch === "（") {
+      parenDepth++;
+    } else if (ch === "）") {
+      if (parenDepth > 0) parenDepth--;
+    } else if (ch === "“") {
+      quoteDepth++;
+    } else if (ch === "”") {
+      if (quoteDepth > 0) quoteDepth--;
+    } else if (
+      ch === "。" &&
+      bookDepth === 0 &&
+      parenDepth === 0 &&
+      quoteDepth === 0
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
 
 /**
  * Parse a single body paragraph into GB/T 9704 semantic typography spans
  * for both WYSIWYG A4 preview and standard .docx export.
  */
-export function classifyOfficialParagraph(rawLine: string): FormattedParagraphSegment {
+export function classifyOfficialParagraph(
+  rawLine: string,
+  inAttachmentBlock = false
+): FormattedParagraphSegment {
+  if (isTableRowLine(rawLine)) {
+    return { type: "table", rest: rawLine, raw: rawLine };
+  }
+
   if (ATTACH_RE.test(rawLine)) {
     return { type: "attachment", rest: rawLine, raw: rawLine };
   }
 
+  if (inAttachmentBlock && ATTACH_ITEM_RE.test(rawLine)) {
+    return { type: "attachment-item", rest: rawLine, raw: rawLine };
+  }
+
   const splitInlineHeading = (
     line: string,
-    type: "h1" | "h2" | "h3"
+    type: "h1" | "h2" | "h3" | "h4"
   ): FormattedParagraphSegment => {
-    const periodIdx = line.indexOf("。");
+    const periodIdx = findTopLevelPeriodIndex(line);
     if (periodIdx !== -1 && periodIdx < line.length - 1) {
       return {
         type,
@@ -316,7 +818,36 @@ export function classifyOfficialParagraph(rawLine: string): FormattedParagraphSe
   if (H1_RE.test(rawLine)) return splitInlineHeading(rawLine, "h1");
   if (H2_RE.test(rawLine)) return splitInlineHeading(rawLine, "h2");
   if (H3_RE.test(rawLine)) return splitInlineHeading(rawLine, "h3");
+  if (H4_RE.test(rawLine)) return splitInlineHeading(rawLine, "h4");
   return { type: "body", rest: rawLine, raw: rawLine };
+}
+
+/**
+ * Classify all lines of an official document body with stateful attachment-block tracking
+ * for WYSIWYG A4 preview and .docx export.
+ */
+export function classifyOfficialLines(text: string): FormattedParagraphSegment[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const segments: FormattedParagraphSegment[] = [];
+  let inAttachmentBlock = false;
+
+  for (const rawLine of lines) {
+    if (!rawLine.trim()) {
+      inAttachmentBlock = false;
+      segments.push({ type: "body", rest: rawLine, raw: rawLine });
+      continue;
+    }
+
+    const seg = classifyOfficialParagraph(rawLine, inAttachmentBlock);
+    if (seg.type === "attachment" || seg.type === "attachment-item") {
+      inAttachmentBlock = true;
+    } else {
+      inAttachmentBlock = false;
+    }
+    segments.push(seg);
+  }
+
+  return segments;
 }
 
 /**
@@ -326,7 +857,8 @@ export function classifyOfficialParagraph(rawLine: string): FormattedParagraphSe
  */
 export function applyOfficialDocFormat(
   draft: OfficialDraft,
-  explicitPreset?: OfficialLayoutPreset
+  explicitPreset?: OfficialLayoutPreset,
+  formatStylePatch?: Partial<OfficialFormatStyle>
 ): OfficialFormatResult {
   const changes: string[] = [];
   const detectedKind =
@@ -335,6 +867,14 @@ export function applyOfficialDocFormat(
     explicitPreset ?? inferLayoutPresetForKind(detectedKind, draft.meta.redHeaderEnabled);
 
   const meta: OfficialDocMeta = { ...draft.meta, layoutPreset: preset };
+  if (formatStylePatch) {
+    meta.formatStyle = resolveOfficialFormatStyle({
+      formatStyle: {
+        ...draft.meta.formatStyle,
+        ...formatStylePatch,
+      },
+    });
+  }
   const presetInfo = getLayoutPresetDescriptor(preset);
 
   if (detectedKind !== draft.kind) {
@@ -344,13 +884,8 @@ export function applyOfficialDocFormat(
   // Enable/disable red header according to preset
   meta.redHeaderEnabled = preset !== "plain";
 
-  // 1. Clean title (strip accidental trailing period and excess outer spaces)
-  let title = draft.title
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .join("\n")
-    .replace(/[。．]+$/, "");
+  // 1. Clean and balance title (strip trailing period, balance long single-line titles)
+  const title = formatOfficialTitle(draft.title);
   if (title !== draft.title) {
     changes.push("规范公文标题");
   }
@@ -515,45 +1050,111 @@ export function applyOfficialDocFormat(
   let indentFixedCount = 0;
   let punctFixedCount = 0;
   const formattedLines: string[] = [];
+  let inAttachmentBlock = false;
+  let prevKind: "none" | "prose" | "table" | "attachment" | "attachment-item" =
+    "none";
+
+  const ensureBlankLineSeparator = () => {
+    if (
+      formattedLines.length > 0 &&
+      formattedLines[formattedLines.length - 1] !== ""
+    ) {
+      formattedLines.push("");
+    }
+  };
 
   for (const line of bodyLines) {
     const trimmed = line.trim();
-    if (!trimmed) continue; // GB/T 9704 uses fixed 28pt line height without empty spacer paragraphs between body paragraphs
+    if (!trimmed) {
+      // Blank line terminates an attachment block; empty spacers between ordinary prose are collapsed
+      inAttachmentBlock = false;
+      if (prevKind === "table") {
+        ensureBlankLineSeparator();
+        prevKind = "prose";
+      }
+      continue;
+    }
 
-    const punctFixed = normalizeChineseQuotesAndPunctuation(trimmed);
-    if (punctFixed !== trimmed) punctFixedCount++;
+    let punctFixed = normalizeChineseQuotesAndPunctuation(trimmed);
+    let linePunctChanged = punctFixed !== trimmed;
 
-    // Attachment line: left indent 2 chars, no trailing period
+    // Preserve table rows (containing "|") unindented with single blank line before & after the table block
+    if (isTableRowLine(punctFixed)) {
+      inAttachmentBlock = false;
+      if (prevKind !== "none" && prevKind !== "table") {
+        ensureBlankLineSeparator();
+      }
+      if (linePunctChanged) punctFixedCount++;
+      formattedLines.push(punctFixed);
+      prevKind = "table";
+      continue;
+    }
+
+    // Leaving a table block: ensure a single blank line after the table group
+    if (prevKind === "table") {
+      ensureBlankLineSeparator();
+    }
+
+    // Attachment line: left indent 2 chars, no trailing period, preceded by one blank line
     if (/^附件[：:]/.test(punctFixed)) {
       const cleanAttach = punctFixed
         .replace(/^附件[:：]\s*/, "附件：")
         .replace(/[。．]+$/, "");
-      // Insert one blank line before attachment block per GB/T 9704
-      if (formattedLines.length > 0 && formattedLines[formattedLines.length - 1] !== "") {
-        formattedLines.push("");
-      }
+      if (cleanAttach !== punctFixed) linePunctChanged = true;
+      if (linePunctChanged) punctFixedCount++;
+
+      ensureBlankLineSeparator();
       const indented = `\u3000\u3000${cleanAttach}`;
       if (indented !== line) indentFixedCount++;
       formattedLines.push(indented);
+      inAttachmentBlock = true;
+      prevKind = "attachment";
       continue;
     }
 
-    // Preserve table rows (containing "|") unindented
-    if (punctFixed.includes(" | ") || punctFixed.includes("　|　")) {
-      formattedLines.push(punctFixed);
+    // Consecutive multi-item attachment entries right after `附件：` (e.g. `2.xxx`, `3.xxx`)
+    if (inAttachmentBlock && /^\d{1,2}[.．]/.test(punctFixed)) {
+      const cleanItem = punctFixed
+        .replace(/^(\d{1,2})[.．]\s*/, "$1.")
+        .replace(/[。．]+$/, "");
+      if (cleanItem !== punctFixed) linePunctChanged = true;
+      if (linePunctChanged) punctFixedCount++;
+
+      const indented = `\u3000\u3000${cleanItem}`;
+      if (indented !== line) indentFixedCount++;
+      formattedLines.push(indented);
+      prevKind = "attachment-item";
       continue;
     }
+
+    inAttachmentBlock = false;
 
     // Standard flush-left labels (e.g. colophon/recipient leftovers)
     if (FLUSH_LEFT_RE.test(punctFixed) && !/^附件/.test(punctFixed)) {
+      if (linePunctChanged) punctFixedCount++;
       formattedLines.push(punctFixed);
+      prevKind = "prose";
       continue;
     }
+
+    // Clean accidental trailing `。` on standalone short h1 (`一、...`) and h2 (`（一）...`) headings
+    if (
+      (H1_RE.test(punctFixed) || H2_RE.test(punctFixed)) &&
+      punctFixed.length <= 32 &&
+      punctFixed.endsWith("。") &&
+      findTopLevelPeriodIndex(punctFixed) === punctFixed.length - 1
+    ) {
+      punctFixed = punctFixed.slice(0, -1);
+      linePunctChanged = true;
+    }
+
+    if (linePunctChanged) punctFixedCount++;
 
     // All standard body paragraphs & level 1-4 headings: 2-char CJK first-line indent
     const indented = `\u3000\u3000${punctFixed}`;
     if (indented !== line) indentFixedCount++;
     formattedLines.push(indented);
+    prevKind = "prose";
   }
 
   if (indentFixedCount > 0) {

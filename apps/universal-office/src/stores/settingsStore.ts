@@ -1,5 +1,10 @@
 import { create } from "zustand";
-import type { Disposable, ThemeMode } from "@uoffice/plugin-sdk";
+import type {
+  Disposable,
+  ThemeArtworkDecorationSlot,
+  ThemeArtworkFit,
+  ThemeMode,
+} from "@uoffice/plugin-sdk";
 import {
   resolveLocale,
   setActiveLocale,
@@ -7,6 +12,14 @@ import {
   type LocalePreference,
   type ResolvedLocale,
 } from "@/i18n";
+import {
+  applyCompiledThemeToDom,
+  sanitizeCompiledThemeArtwork,
+  sanitizeCompiledThemeVars,
+  type ActiveThemeRef,
+  type CompiledThemeArtwork,
+  type CompiledThemeVars,
+} from "@/runtime/themeLoader";
 import { useAiStore } from "@/stores/aiStore";
 import {
   detectClientPlatform,
@@ -16,10 +29,13 @@ import {
   type AiProviderConfig,
   type AiProviderView,
   type AutostartState,
+  type CliLoginLaunchResult,
+  type CliProviderStatus,
   type CloseBehavior,
   type DataDirChangeResult,
   type FetchModelsRequest,
   type FetchModelsResult,
+  type LocalProviderDiscovery,
   type SystemFontInfo,
   type SystemInfo,
   type TestConnectionRequest,
@@ -39,12 +55,34 @@ export type AiSendShortcut = "enter" | "ctrl_enter";
 export type UiZoomLevel = 90 | 100 | 110 | 120;
 export type MobileReadingFont = "sans" | "serif";
 
+export interface PreviewThemeArtworkOverride {
+  mode: ThemeMode;
+  backgroundUrl?: string;
+  backgroundFit?: ThemeArtworkFit;
+  backgroundOpacity?: number;
+  surfaceGlassOpacity?: number;
+  surfaceBlurPx?: number;
+  decorations?: Array<{
+    slot: ThemeArtworkDecorationSlot;
+    url: string;
+    widthPx?: number;
+    opacity?: number;
+    offsetX?: number;
+    offsetY?: number;
+  }>;
+}
+
 export interface AppPreferences {
   version: 1;
   locale: LocalePreference;
   themePreference: ThemePreference;
   lightPalette: LightPalette;
   accentColor: AccentColor;
+  activeThemeRef: ActiveThemeRef | null;
+  keepCustomAccent: boolean;
+  bootThemeVars: CompiledThemeVars | null;
+  bootThemeArtwork: CompiledThemeArtwork | null;
+  showThemeArtwork: boolean;
   mobileReadingFont: MobileReadingFont;
   uiFontFamily: string;
   codeFontFamily: string;
@@ -79,6 +117,11 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   themePreference: "system",
   lightPalette: "paper",
   accentColor: "blue",
+  activeThemeRef: null,
+  keepCustomAccent: false,
+  bootThemeVars: null,
+  bootThemeArtwork: null,
+  showThemeArtwork: true,
   mobileReadingFont: "sans",
   uiFontFamily: "system",
   codeFontFamily: "system",
@@ -363,6 +406,63 @@ function sanitizePreferences(
       ? (obj.accentColor as AccentColor)
       : base.accentColor;
 
+  const rawThemeRef = obj.activeThemeRef as { pluginId?: unknown; themeId?: unknown } | null | undefined;
+  const activeThemeRef: ActiveThemeRef | null =
+    rawThemeRef &&
+    typeof rawThemeRef === "object" &&
+    typeof rawThemeRef.pluginId === "string" &&
+    rawThemeRef.pluginId.trim().length > 0 &&
+    rawThemeRef.pluginId.trim().length <= 128 &&
+    typeof rawThemeRef.themeId === "string" &&
+    rawThemeRef.themeId.trim().length > 0 &&
+    rawThemeRef.themeId.trim().length <= 128
+      ? {
+          pluginId: rawThemeRef.pluginId.trim(),
+          themeId: rawThemeRef.themeId.trim(),
+        }
+      : obj.activeThemeRef === null
+      ? null
+      : base.activeThemeRef;
+
+  const keepCustomAccent =
+    typeof obj.keepCustomAccent === "boolean"
+      ? obj.keepCustomAccent
+      : base.keepCustomAccent;
+
+  const themeRefChanged =
+    (activeThemeRef?.pluginId ?? null) !== (base.activeThemeRef?.pluginId ?? null) ||
+    (activeThemeRef?.themeId ?? null) !== (base.activeThemeRef?.themeId ?? null);
+
+  const bootThemeVars: CompiledThemeVars | null = !activeThemeRef
+    ? null
+    : obj.bootThemeVars === null
+    ? null
+    : obj.bootThemeVars !== undefined
+    ? sanitizeCompiledThemeVars(obj.bootThemeVars)
+    : themeRefChanged
+    ? null
+    : base.bootThemeVars;
+
+  const rawBootArtwork: CompiledThemeArtwork | null = !activeThemeRef
+    ? null
+    : obj.bootThemeArtwork === null
+    ? null
+    : obj.bootThemeArtwork !== undefined
+    ? sanitizeCompiledThemeArtwork(obj.bootThemeArtwork)
+    : themeRefChanged
+    ? null
+    : base.bootThemeArtwork;
+
+  const bootThemeArtwork: CompiledThemeArtwork | null =
+    rawBootArtwork && activeThemeRef && rawBootArtwork.pluginId === activeThemeRef.pluginId
+      ? rawBootArtwork
+      : null;
+
+  const showThemeArtwork =
+    typeof obj.showThemeArtwork === "boolean"
+      ? obj.showThemeArtwork
+      : base.showThemeArtwork;
+
   const mobileReadingFont =
     typeof obj.mobileReadingFont === "string" &&
     VALID_MOBILE_FONTS.has(obj.mobileReadingFont as MobileReadingFont)
@@ -490,6 +590,11 @@ function sanitizePreferences(
     themePreference,
     lightPalette,
     accentColor,
+    activeThemeRef,
+    keepCustomAccent,
+    bootThemeVars,
+    bootThemeArtwork,
+    showThemeArtwork,
     mobileReadingFont,
     uiFontFamily,
     codeFontFamily,
@@ -585,6 +690,28 @@ function applyPreferencesToDom(
   root.setAttribute("data-uo-light-palette", prefs.lightPalette);
   root.setAttribute("data-uo-accent", prefs.accentColor);
   root.dataset.uoMobileFont = prefs.mobileReadingFont;
+  const activeArtworkCfg =
+    prefs.activeThemeRef && prefs.showThemeArtwork
+      ? prefs.bootThemeArtwork?.[resolvedTheme]
+      : undefined;
+  const hasActiveArtwork = Boolean(activeArtworkCfg?.backgroundImage);
+  applyCompiledThemeToDom(
+    prefs.activeThemeRef ? prefs.bootThemeVars : null,
+    resolvedTheme,
+    prefs.keepCustomAccent,
+    hasActiveArtwork
+  );
+  if (!root.classList.contains("uo-overlay-mode")) {
+    const blurPx = hasActiveArtwork
+      ? typeof activeArtworkCfg?.surfaceBlurPx === "number" &&
+        Number.isFinite(activeArtworkCfg.surfaceBlurPx)
+        ? Math.max(0, Math.min(24, activeArtworkCfg.surfaceBlurPx))
+        : 8
+      : 0;
+    root.style.setProperty("--uo-artwork-blur", `${blurPx}px`);
+  } else {
+    root.style.setProperty("--uo-artwork-blur", "0px");
+  }
 
   // Reduce motion
   root.classList.toggle("uo-reduce-motion", Boolean(prefs.reduceMotion));
@@ -689,7 +816,7 @@ export interface ModelOption {
   isDefault: boolean;
   modelId: string;
   label: string;
-  mode: "cloud" | "local";
+  mode: "cloud" | "local" | "cli";
   hasApiKey: boolean;
 }
 
@@ -704,9 +831,14 @@ export interface SettingsState {
   loadingSystemFonts: boolean;
   providers: AiProviderView[];
   loadingProviders: boolean;
+  localDiscoveries: LocalProviderDiscovery[];
+  discoveringLocal: boolean;
+  cliStatuses: CliProviderStatus[];
+  detectingCli: boolean;
   requireWriteConfirmation: boolean;
   allowOfflineDemoMode: boolean;
   systemInfo: SystemInfo;
+  previewArtworkOverride: PreviewThemeArtworkOverride | null;
 
   init: () => Promise<void>;
   updatePreferences: (patch: Partial<AppPreferences>) => void;
@@ -718,6 +850,14 @@ export interface SettingsState {
   setThemePreference: (pref: ThemePreference) => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  applyCustomTheme: (
+    ref: ActiveThemeRef,
+    compiled: CompiledThemeVars,
+    compiledArtwork?: CompiledThemeArtwork | null
+  ) => void;
+  clearCustomTheme: () => void;
+  setPreviewArtworkOverride: (override: PreviewThemeArtworkOverride | null) => void;
+  restoreThemeDom: () => void;
   setMobileReadingFont: (font: MobileReadingFont) => void;
   subscribeTheme: (cb: (theme: ThemeMode) => void) => Disposable;
   setLocalePreference: (pref: LocalePreference) => void;
@@ -746,6 +886,14 @@ export interface SettingsState {
   deleteProvider: (providerId: string) => Promise<void>;
   fetchProviderModels: (req: FetchModelsRequest) => Promise<FetchModelsResult>;
   testProviderConnection: (req: TestConnectionRequest) => Promise<TestConnectionResult>;
+  discoverLocalProviders: () => Promise<LocalProviderDiscovery[]>;
+  detectCliProviders: () => Promise<CliProviderStatus[]>;
+  launchCliLogin: (
+    cliKind: "claude" | "codex" | "gemini",
+    customBinary?: string | null,
+    proxyUrl?: string | null,
+    headers?: Record<string, string> | null
+  ) => Promise<CliLoginLaunchResult>;
   getModelOptions: () => ModelOption[];
   refreshSystemInfo: () => Promise<SystemInfo>;
   openDataDir: () => Promise<void>;
@@ -766,8 +914,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   loadingSystemFonts: false,
   providers: [],
   loadingProviders: false,
+  localDiscoveries: [],
+  discoveringLocal: false,
+  cliStatuses: [],
+  detectingCli: false,
   requireWriteConfirmation: loadInitialBool(WRITE_CONFIRM_LS_KEY, true),
   allowOfflineDemoMode: loadInitialBool(ALLOW_OFFLINE_DEMO_LS_KEY, false),
+  previewArtworkOverride: null,
   systemInfo: {
     appVersion: "0.1.0",
     platform: detectClientPlatform(),
@@ -886,6 +1039,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       themePreference: DEFAULT_APP_PREFERENCES.themePreference,
       lightPalette: DEFAULT_APP_PREFERENCES.lightPalette,
       accentColor: DEFAULT_APP_PREFERENCES.accentColor,
+      activeThemeRef: null,
+      keepCustomAccent: false,
+      bootThemeVars: null,
+      bootThemeArtwork: null,
+      showThemeArtwork: DEFAULT_APP_PREFERENCES.showThemeArtwork,
       mobileReadingFont: DEFAULT_APP_PREFERENCES.mobileReadingFont,
       uiFontFamily: DEFAULT_APP_PREFERENCES.uiFontFamily,
       codeFontFamily: DEFAULT_APP_PREFERENCES.codeFontFamily,
@@ -912,7 +1070,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   exportPreferencesJson() {
     const safePrefs = sanitizePreferences(get().preferences, DEFAULT_APP_PREFERENCES);
-    return JSON.stringify(safePrefs, null, 2);
+    const {
+      bootThemeVars: _omittedVars,
+      bootThemeArtwork: _omittedArtwork,
+      ...exportable
+    } = safePrefs;
+    return JSON.stringify(exportable, null, 2);
   },
 
   importPreferencesJson(rawJson) {
@@ -921,14 +1084,25 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         return { ok: false, error: "JSON root must be an object" };
       }
-      const keys = Object.keys(parsed as Record<string, unknown>);
+      const parsedObj = parsed as Record<string, unknown>;
+      const keys = Object.keys(parsedObj);
       const hasKnownField = keys.some(
         (k) => k !== "version" && RECOGNIZED_PREF_KEYS.has(k)
       );
       if (!hasKnownField) {
         return { ok: false, error: "No recognized preference fields found" };
       }
-      const sanitized = sanitizePreferences(parsed, get().preferences);
+      // Never trust raw compiled CSS vars or artwork metadata from an imported preferences JSON file
+      const {
+        bootThemeVars: _untrustedVars,
+        bootThemeArtwork: _untrustedArtwork,
+        ...rest
+      } = parsedObj;
+      const sanitized = sanitizePreferences(rest, get().preferences);
+      if (Object.prototype.hasOwnProperty.call(rest, "activeThemeRef")) {
+        sanitized.bootThemeVars = null;
+        sanitized.bootThemeArtwork = null;
+      }
       get().updatePreferences(sanitized);
       return { ok: true };
     } catch (err) {
@@ -937,6 +1111,72 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  },
+
+  applyCustomTheme(ref, compiled, compiledArtwork = null) {
+    get().updatePreferences({
+      activeThemeRef: ref,
+      bootThemeVars: compiled,
+      bootThemeArtwork: compiledArtwork ?? null,
+    });
+  },
+
+  clearCustomTheme() {
+    get().updatePreferences({
+      activeThemeRef: null,
+      bootThemeVars: null,
+      bootThemeArtwork: null,
+    });
+  },
+
+  setPreviewArtworkOverride(override) {
+    set({ previewArtworkOverride: override });
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (root.classList.contains("uo-overlay-mode")) {
+      root.removeAttribute("data-uo-has-artwork");
+      root.style.setProperty("--uo-artwork-blur", "0px");
+      return;
+    }
+    if (override) {
+      const hasBg = Boolean(override.backgroundUrl);
+      if (hasBg) {
+        root.setAttribute("data-uo-has-artwork", "true");
+        const blurPx =
+          typeof override.surfaceBlurPx === "number" &&
+          Number.isFinite(override.surfaceBlurPx)
+            ? Math.max(0, Math.min(24, override.surfaceBlurPx))
+            : 8;
+        root.style.setProperty("--uo-artwork-blur", `${blurPx}px`);
+      } else {
+        root.removeAttribute("data-uo-has-artwork");
+        root.style.setProperty("--uo-artwork-blur", "0px");
+      }
+    } else {
+      const { preferences, theme } = get();
+      const activeCfg =
+        preferences.activeThemeRef && preferences.showThemeArtwork
+          ? preferences.bootThemeArtwork?.[theme]
+          : undefined;
+      const hasPersistedBg = Boolean(activeCfg?.backgroundImage);
+      if (hasPersistedBg) {
+        root.setAttribute("data-uo-has-artwork", "true");
+        const blurPx =
+          typeof activeCfg?.surfaceBlurPx === "number" &&
+          Number.isFinite(activeCfg.surfaceBlurPx)
+            ? Math.max(0, Math.min(24, activeCfg.surfaceBlurPx))
+            : 8;
+        root.style.setProperty("--uo-artwork-blur", `${blurPx}px`);
+      } else {
+        root.removeAttribute("data-uo-has-artwork");
+        root.style.setProperty("--uo-artwork-blur", "0px");
+      }
+    }
+  },
+
+  restoreThemeDom() {
+    const { preferences, theme, resolvedLocale } = get();
+    applyPreferencesToDom(preferences, theme, resolvedLocale);
   },
 
   setThemePreference(pref) {
@@ -1145,19 +1385,55 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     return tauriBridge.aiProviderTestConnection(req);
   },
 
+  async discoverLocalProviders() {
+    set({ discoveringLocal: true });
+    try {
+      const list = await tauriBridge.aiDiscoverLocalProviders();
+      set({ localDiscoveries: list, discoveringLocal: false });
+      return list;
+    } catch (err) {
+      set({ discoveringLocal: false });
+      throw err;
+    }
+  },
+
+  async detectCliProviders() {
+    set({ detectingCli: true });
+    try {
+      const list = await tauriBridge.aiDetectCliProviders();
+      set({ cliStatuses: list, detectingCli: false });
+      return list;
+    } catch (err) {
+      set({ detectingCli: false });
+      throw err;
+    }
+  },
+
+  async launchCliLogin(cliKind, customBinary, proxyUrl, headers) {
+    return tauriBridge.aiCliLaunchLogin(
+      cliKind,
+      customBinary?.trim() || undefined,
+      proxyUrl?.trim() || null,
+      headers ?? null
+    );
+  },
+
   getModelOptions() {
     const { providers, allowOfflineDemoMode } = get();
     const opts: ModelOption[] = [];
     for (const p of providers) {
       if (!p.enabled) continue;
-      const mode: "cloud" | "local" =
+      const mode: "cloud" | "local" | "cli" =
         p.mode ??
-        (p.id === "ollama" ||
-        p.baseUrl.includes("localhost") ||
-        p.baseUrl.includes("127.0.0.1")
+        (p.protocol.startsWith("cli_")
+          ? "cli"
+          : p.id === "ollama" ||
+            p.baseUrl.includes("localhost") ||
+            p.baseUrl.includes("127.0.0.1")
           ? "local"
           : "cloud");
-      const isReady = mode === "local" || p.hasApiKey;
+      const isReady =
+        mode === "local" || mode === "cli" || p.protocol.startsWith("cli_") || p.hasApiKey;
       if (!isReady && !allowOfflineDemoMode) continue;
       const models = (p.models.length > 0 ? p.models : [p.defaultModel])
         .map((m) => m.trim())

@@ -4,7 +4,7 @@ export type Platform = "windows" | "macos" | "android";
 export type LayoutMode = "desktop" | "mobile";
 export type ThemeMode = "light" | "dark";
 export type LocaleCode = "zh-CN" | "en-US";
-export type PluginKind = "plugin" | "skill";
+export type PluginKind = "plugin" | "skill" | "theme";
 
 export const PLUGIN_CATEGORIES = [
   "文档办公",
@@ -24,8 +24,18 @@ export const SKILL_CATEGORIES = [
   "通用效率",
 ] as const;
 
+export const THEME_CATEGORIES = [
+  "极简中性",
+  "浅色护眼",
+  "深色极客",
+  "品牌配色",
+  "高对比度",
+  "季节插画",
+] as const;
+
 export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
 export type SkillCategory = (typeof SKILL_CATEGORIES)[number];
+export type ThemeCategory = (typeof THEME_CATEGORIES)[number];
 
 export interface PluginManifestView {
   id: string;
@@ -63,14 +73,95 @@ export interface PluginManifestSkill {
   description?: string;
 }
 
+export interface PluginManifestTheme {
+  id: string;
+  label: string;
+  labelEn?: string;
+  modes: {
+    light?: string;
+    dark?: string;
+  };
+  previewSwatches?: string[];
+}
+
+export interface ThemePaletteColors {
+  bgApp: string;
+  bgSurface: string;
+  bgSubtle: string;
+  bgMuted: string;
+  bgHigh?: string;
+  bgHighest?: string;
+  border: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  accent: string;
+  accentSoft?: string;
+  accentContainer?: string;
+  onAccentContainer?: string;
+  success?: string;
+  warning?: string;
+  error?: string;
+}
+
+export type ThemeArtworkFit = "cover" | "contain" | "tile";
+
+export type ThemeArtworkDecorationSlot =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right"
+  | "brand-badge";
+
+export interface ThemeArtworkDecoration {
+  slot: ThemeArtworkDecorationSlot;
+  /** Local package asset path strictly under assets/ (svg/png/webp/jpg/jpeg). */
+  image: string;
+  /** Logical width in CSS pixels (16..420). */
+  widthPx?: number;
+  /** Opacity (0.05..1, default 1). */
+  opacity?: number;
+  /** Horizontal offset in CSS pixels (-64..64, default 0). */
+  offsetX?: number;
+  /** Vertical offset in CSS pixels (-64..64, default 0). */
+  offsetY?: number;
+}
+
+export interface ThemeArtworkConfig {
+  /** Local package background artwork path strictly under assets/ (svg/png/webp/jpg/jpeg). */
+  backgroundImage?: string;
+  /** How the background artwork scales ("cover" | "contain" | "tile", default "cover"). */
+  backgroundFit?: ThemeArtworkFit;
+  /** Background artwork opacity (0..1, default 0.9). */
+  backgroundOpacity?: number;
+  /** Translucent glass surface opacity for major panels (0.5..1, default 0.82 when backgroundImage is set). */
+  surfaceGlassOpacity?: number;
+  /** Backdrop blur radius in CSS pixels (0..24, default 8). */
+  surfaceBlurPx?: number;
+  /** Optional decorative corner / brand-badge overlays (max 6, pointer-events: none). */
+  decorations?: ThemeArtworkDecoration[];
+}
+
+export interface ThemePaletteFile {
+  $schema?: string;
+  mode: ThemeMode;
+  colors: ThemePaletteColors;
+  artwork?: ThemeArtworkConfig;
+}
+
 export interface PluginManifest {
   schemaVersion: 1;
   kind?: PluginKind;
   id: string;
   name: string;
+  nameEn?: string;
   version: string;
   minHostVersion: string;
+  tagline?: string;
   description: string;
+  changelog?: string;
   icon?: string;
   category?: string;
   sizeLabel?: string;
@@ -90,6 +181,7 @@ export interface PluginManifest {
     radialCommands?: string[];
     fonts?: PluginManifestFont[];
     skills?: PluginManifestSkill[];
+    themes?: PluginManifestTheme[];
   };
   permissions: string[];
 }
@@ -186,6 +278,52 @@ export interface FilesAPI {
   openWithDefaultApp?(path: string): Promise<void>;
 }
 
+export interface OverlayWindowOptions {
+  /** Plugin-scoped window ID (1-32 chars: a-z, A-Z, 0-9, '.', '_', '-'). */
+  id: string;
+  /** View ID exported in the plugin's module.views map. */
+  viewId: string;
+  title?: string;
+  /** Logical width in CSS pixels (clamped to monitor work area). */
+  width: number;
+  /** Logical height in CSS pixels (clamped to monitor work area). */
+  height: number;
+  /** Optional logical X coordinate (defaults to top-center). */
+  x?: number;
+  /** Optional logical Y coordinate (defaults to top work-area + 16px). */
+  y?: number;
+  /** Keep overlay above regular windows (default: true). */
+  alwaysOnTop?: boolean;
+  /** Ignore pointer events on the whole window until toggled off (default: false). */
+  clickThrough?: boolean;
+  /** Hide overlay from taskbar / window switcher (default: true). */
+  skipTaskbar?: boolean;
+  /** Focus the overlay window on open (default: false to avoid stealing typing focus). */
+  focusable?: boolean;
+  /** Optional serializable props passed into the overlay view. */
+  params?: Record<string, unknown>;
+}
+
+export interface OverlayWindowBounds {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface OverlayAPI {
+  readonly supported: boolean;
+  open(options: OverlayWindowOptions): Promise<{ windowId: string }>;
+  close(id: string): Promise<void>;
+  closeAll(): Promise<void>;
+  list(): Promise<string[]>;
+  setClickThrough(id: string, enabled: boolean): Promise<void>;
+  setAlwaysOnTop(id: string, enabled: boolean): Promise<void>;
+  setBounds(id: string, bounds: OverlayWindowBounds): Promise<void>;
+  startDragging(id: string): Promise<void>;
+  updateParams?(id: string, params: Record<string, unknown>): Promise<void>;
+}
+
 export interface UIAPI {
   toast(message: string, variant?: "info" | "success" | "warning" | "error"): void;
   confirm(options: {
@@ -200,6 +338,7 @@ export interface UIAPI {
   onThemeChange(cb: (theme: ThemeMode) => void): Disposable;
   getLocale?(): LocaleCode;
   onLocaleChange?(cb: (locale: LocaleCode) => void): Disposable;
+  readonly overlay?: OverlayAPI;
 }
 
 export interface AgentToolDefinition<

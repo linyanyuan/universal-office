@@ -1,0 +1,31 @@
+{
+  "$schema": "https://universal-office.dev/schemas/plugin-manifest.v1.json",
+  "schemaVersion": 1,
+  "kind": "theme",
+  "id": "com.uoffice.theme.bamboo-paper",
+  "name": "竹笺护眼",
+  "version": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "description": "低饱和青竹墨色办公主题，兼顾日间温润护眼阅读与夜间沉静低眩光写作。",
+  "icon": "assets/icon.svg",
+  "category": "浅色护眼",
+  "author": {
+    "name": "Universal Office"
+  },
+  "platforms": ["windows", "macos", "android"],
+  "contributes": {
+    "themes": [
+      {
+        "id": "bamboo-paper",
+        "label": "竹笺护眼",
+        "labelEn": "Bamboo Paper",
+        "modes": {
+          "light": "theme/light.json",
+          "dark": "theme/dark.json"
+        },
+        "previewSwatches": ["#F3F5F0", "#FAFBF8", "#2B6B58", "#1F2925"]
+      }
+    ]
+  },
+  "permissions": []
+}

@@ -8,6 +8,7 @@ export type PermissionCategory =
   | "ai"
   | "network"
   | "cross-plugin"
+  | "window"
   | "other";
 
 export interface HumanPermissionInfo {
@@ -167,6 +168,19 @@ export function describePermission(
     };
   }
 
+  if (raw === "ui:overlay-window") {
+    return {
+      raw,
+      title: isEn ? "Create Transparent Always-on-Top Desktop Overlays" : "创建透明置顶桌面浮窗",
+      detail: isEn
+        ? "Allows opening frameless transparent floating windows above other apps on desktop (Windows/macOS). Can be closed anytime from the system tray."
+        : "允许在桌面创建无边框、透明、置顶的悬浮小窗（仅桌面端生效）。你可随时通过系统托盘一键关闭全部浮窗。",
+      risk: "high",
+      riskLabel: isEn ? "Desktop Window" : "高风险 · 浮窗",
+      category: "window",
+    };
+  }
+
   if (raw.startsWith("net:http:") || raw.startsWith("net:https:")) {
     const domain = raw.replace(/^net:https?:/, "").trim() || raw;
     return {
@@ -256,7 +270,7 @@ export function getPermissionBadgeClasses(info: HumanPermissionInfo): string {
   ) {
     return "bg-light-success/12 dark:bg-dark-success/15 text-light-success dark:text-dark-success border-light-success/25 dark:border-dark-success/25";
   }
-  if (info.category === "network" || info.category === "cross-plugin") {
+  if (info.category === "network" || info.category === "cross-plugin" || info.category === "window") {
     return "bg-light-warning/12 dark:bg-dark-warning/15 text-light-warning dark:text-dark-warning border-light-warning/30 dark:border-dark-warning/30";
   }
   if (info.category === "files" || info.category === "ai") {

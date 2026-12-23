@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LucideProps } from "lucide-react";
 import {
   BarChart3,
@@ -25,6 +25,7 @@ import {
   ListTodo,
   Music,
   NotebookPen,
+  Palette,
   PenTool,
   Puzzle,
   ScanText,
@@ -41,6 +42,7 @@ import { isTauriRuntime } from "@/services/tauriBridge";
 
 const ICON_MAP: Record<string, React.ComponentType<LucideProps>> = {
   "notebook-pen": NotebookPen,
+  palette: Palette,
   "file-text": FileText,
   wallet: Wallet,
   "file-check-2": FileCheck2,
@@ -81,6 +83,7 @@ export interface PluginIconProps extends LucideProps {
   name: string;
   iconUrl?: string;
   pluginId?: string;
+  onAllImagesFailed?: () => void;
 }
 
 function resolveDevAssetUrl(pluginId: string | undefined, relPath: string): string | null {
@@ -119,7 +122,7 @@ function resolveAssetPath(
   return null;
 }
 
-function resolveImageCandidates(
+export function resolveImageCandidates(
   name: string,
   iconUrl?: string,
   pluginId?: string
@@ -145,16 +148,25 @@ export function PluginIcon({
   name,
   iconUrl,
   pluginId,
+  onAllImagesFailed,
   className,
   ...props
 }: PluginIconProps) {
   const candidates = resolveImageCandidates(name, iconUrl, pluginId);
   const candidatesKey = candidates.join("|");
   const [candidateIndex, setCandidateIndex] = useState(0);
+  const onAllImagesFailedRef = useRef(onAllImagesFailed);
+  onAllImagesFailedRef.current = onAllImagesFailed;
 
   useEffect(() => {
     setCandidateIndex(0);
   }, [candidatesKey]);
+
+  useEffect(() => {
+    if (candidates.length > 0 && candidateIndex >= candidates.length) {
+      onAllImagesFailedRef.current?.();
+    }
+  }, [candidates.length, candidateIndex]);
 
   const src = candidates[candidateIndex] ?? null;
 

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
@@ -13,15 +14,18 @@ import {
   Package,
   Rocket,
   ShieldCheck,
-  Star,
+  Sparkles,
   X,
   XCircle,
 } from "lucide-react";
+import { buildAiIconDesignPrompt } from "@/components/marketplace/aiPluginPromptBuilder";
 import {
   PLUGIN_CATEGORIES,
   SKILL_CATEGORIES,
+  THEME_CATEGORIES,
   normalizeCategory,
 } from "@/components/marketplace/marketplaceConstants";
+import { MarketplaceIcon } from "@/components/marketplace/PluginCard";
 import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useT } from "@/i18n";
 import {
@@ -49,12 +53,14 @@ const LEGACY_PUBLISH_GATEWAY_URLS = new Set([
 type PublishChannel = "gateway" | "github";
 
 export interface PublishPluginModalProps {
+  isActive?: boolean;
   open: boolean;
   onClose: () => void;
   initialPrepared?: PreparedPublishPackage | null;
 }
 
 export function PublishPluginModal({
+  isActive = true,
   open,
   onClose,
   initialPrepared = null,
@@ -94,11 +100,16 @@ export function PublishPluginModal({
   const [publishing, setPublishing] = useState(false);
   const [publishPhase, setPublishPhase] = useState(0);
   const [submitResult, setSubmitResult] = useState<PublishSubmitResult | null>(null);
+  const [copiedIconPrompt, setCopiedIconPrompt] = useState(false);
+  const copiedIconTimerRef = useRef<number | null>(null);
 
   const hydrateFormFromPrepared = (pkg: PreparedPublishPackage) => {
     const isSkill = pkg.kind === "skill";
+    const isTheme = pkg.kind === "theme";
     const categoryPool: readonly string[] = isSkill
       ? SKILL_CATEGORIES
+      : isTheme
+      ? THEME_CATEGORIES
       : PLUGIN_CATEGORIES;
     const normalizedCat = normalizeCategory(pkg.category, pkg.kind);
     const resolvedCategory = categoryPool.includes(normalizedCat)
@@ -115,7 +126,7 @@ export function PublishPluginModal({
     setTagsInput(
       [
         resolvedCategory,
-        isSkill ? "AI Skill" : pkg.hasAiTools ? "AI 工具" : "",
+        isSkill ? "AI Skill" : isTheme ? "Theme" : pkg.hasAiTools ? "AI 工具" : "",
       ]
         .filter(Boolean)
         .join(", ")
@@ -147,6 +158,11 @@ export function PublishPluginModal({
     setPublishing(false);
     setPublishPhase(0);
     setSubmitResult(null);
+    setCopiedIconPrompt(false);
+    if (copiedIconTimerRef.current !== null) {
+      window.clearTimeout(copiedIconTimerRef.current);
+      copiedIconTimerRef.current = null;
+    }
   };
 
   // Hydrate pre-built package on open and clear all sensitive/form state on close
@@ -209,15 +225,33 @@ export function PublishPluginModal({
     };
   }, [open]);
 
-  // Close on Escape when not actively publishing
+  // Clean up pending copy-feedback timer on unmount
   useEffect(() => {
-    if (!open || publishing) return;
+    return () => {
+      if (copiedIconTimerRef.current !== null) {
+        window.clearTimeout(copiedIconTimerRef.current);
+        copiedIconTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Close on Escape when not actively publishing; block Escape passthrough while publishing
+  useEffect(() => {
+    if (!isActive || !open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!publishing) {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, publishing, onClose]);
+  }, [isActive, open, publishing, onClose]);
 
   const parsedTags = useMemo(
     () =>
@@ -230,7 +264,68 @@ export function PublishPluginModal({
   );
 
   const isSkillPackage = prepared?.kind === "skill";
-  const activeCategories = isSkillPackage ? SKILL_CATEGORIES : PLUGIN_CATEGORIES;
+  const isThemePackage = prepared?.kind === "theme";
+  const activeCategories = isSkillPackage
+    ? SKILL_CATEGORIES
+    : isThemePackage
+    ? THEME_CATEGORIES
+    : PLUGIN_CATEGORIES;
+
+  const preparedThemeSwatches = useMemo(() => {
+    const manifestThemes = (
+      prepared?.manifest as {
+        contributes?: { themes?: Array<{ previewSwatches?: unknown }> };
+      } | null
+    )?.contributes?.themes;
+    const raw = Array.isArray(manifestThemes)
+      ? manifestThemes[0]?.previewSwatches
+      : undefined;
+    return Array.isArray(raw)
+      ? raw.filter((v): v is string => typeof v === "string")
+      : undefined;
+  }, [prepared]);
+
+  const missingCustomIcon = Boolean(
+    prepared && !prepared.iconAssetRelPath && !prepared.iconDataUrl
+  );
+  const trimmedTagline = tagline.trim();
+  const taglineNeedsPolish = !trimmedTagline || trimmedTagline.length > 32;
+  const changelogMissing = !changelog.trim();
+  const hasVisualSuggestions =
+    missingCustomIcon || taglineNeedsPolish || changelogMissing;
+
+  const handleCopyPublishIconPrompt = async () => {
+    if (!prepared) return;
+    const promptText = buildAiIconDesignPrompt({
+      name: name.trim() || prepared.name,
+      description:
+        description.trim() || trimmedTagline || prepared.description || "",
+      kind: prepared.kind ?? "plugin",
+      locale,
+    });
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setCopiedIconPrompt(true);
+      if (copiedIconTimerRef.current !== null) {
+        window.clearTimeout(copiedIconTimerRef.current);
+      }
+      copiedIconTimerRef.current = window.setTimeout(() => {
+        setCopiedIconPrompt(false);
+        copiedIconTimerRef.current = null;
+      }, 1800);
+      addToast(
+        isEn
+          ? "AI icon design prompt copied! Paste it into any AI to create assets/icon.svg."
+          : "已复制 AI 图标设计提示词，可贴给任意 AI 生成 48×48 assets/icon.svg",
+        "success"
+      );
+    } catch {
+      addToast(
+        isEn ? "Failed to copy prompt." : "复制提示词失败，请重试",
+        "error"
+      );
+    }
+  };
 
   if (!open) return null;
 
@@ -387,8 +482,8 @@ export function PublishPluginModal({
       setPublishPhase(totalPhases);
       setSubmitResult(res);
       setStep(4);
+      void usePluginStore.getState().refreshManagedPlugins();
       if (channel === "gateway") {
-        void usePluginStore.getState().refreshManagedPlugins();
         void usePluginStore.getState().fetchSubmissionStatuses();
       }
       addToast(t("marketplace.publishSuccessToast"), "success");
@@ -612,9 +707,13 @@ export function PublishPluginModal({
                               ? isEn
                                 ? "Pure AI Skill · No-code"
                                 : "纯 AI 技能 · 免代码"
+                              : isThemePackage
+                              ? isEn
+                                ? "Theme Pack · No-code"
+                                : "外观主题 · 免代码"
                               : isEn
-                                ? "Feature Plugin"
-                                : "功能插件"}
+                                ? "App"
+                                : "应用"}
                           </span>
                         </div>
                         <div className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[380px]">
@@ -829,74 +928,186 @@ export function PublishPluginModal({
                 </div>
               </div>
 
-              {/* Right Live Preview Card */}
+              {/* Right Live Kettu Frameless Marketplace Row Preview & Visual Polish Hints */}
               <div className="lg:col-span-5 flex flex-col justify-between gap-3">
-                <div className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-                  <div className="flex items-center justify-between text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    <span className="font-medium">{t("marketplace.publishLivePreviewTitle")}</span>
-                    <span>{t("marketplace.publishLivePreviewHint")}</span>
-                  </div>
+                <div className="flex flex-col gap-3">
+                  <div className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2 text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <span className="font-medium">
+                        {isEn
+                          ? "Marketplace Row Live Preview"
+                          : "扩展市场列表行实时预览"}
+                      </span>
+                      <span className="truncate">
+                        {t("marketplace.publishLivePreviewHint")}
+                      </span>
+                    </div>
 
-                  {/* v3 Refined Card Layout Preview */}
-                  <article className="p-4 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_1px_2px_rgba(15,23,42,0.05)] flex flex-col gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
-                        <PluginIcon
-                          name={prepared.icon}
-                          iconUrl={prepared.iconDataUrl ?? undefined}
-                          className="w-5 h-5"
+                    {/* Kettu Frameless Two-Column List Row Preview */}
+                    <article className="px-3.5 py-3 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex items-center gap-3">
+                      {!isThemePackage && prepared.iconDataUrl ? (
+                        <div className="w-12 h-12 rounded-[13px] overflow-hidden shrink-0 flex items-center justify-center bg-light-surface-container-low/90 dark:bg-dark-surface-container-low/90 border border-light-outline-variant/65 dark:border-dark-outline-variant/65 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                          <img
+                            src={prepared.iconDataUrl}
+                            alt=""
+                            draggable={false}
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <MarketplaceIcon
+                          plugin={{
+                            id: prepared.pluginId,
+                            icon: prepared.iconDataUrl ?? prepared.icon,
+                            iconUrl: prepared.iconDataUrl ?? undefined,
+                            kind: prepared.kind ?? "plugin",
+                            previewSwatches: preparedThemeSwatches,
+                          }}
+                          size="md"
                         />
-                      </div>
+                      )}
+
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <span className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                             {name.trim() || prepared.name}
                           </span>
+                          <span className="font-mono text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                            v{prepared.version}
+                          </span>
                         </div>
-                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                          <span className="px-1.5 py-0.5 rounded-full border border-office-blue/30 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10px] font-medium whitespace-nowrap">
-                            {t("marketplace.trustCommunity")}
-                          </span>
-                          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                            {category} · v{prepared.version}
-                          </span>
+                        <p className="text-[12.5px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                          {trimmedTagline ||
+                            description.trim() ||
+                            t("marketplace.publishFieldTaglinePlaceholder")}
+                        </p>
+                        <div className="text-[11px] text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 truncate mt-1">
+                          @{authorName.trim() || t("marketplace.trustCommunity")} ·{" "}
+                          {category} ·{" "}
+                          {isSkillPackage
+                            ? isEn
+                              ? "AI Skill"
+                              : "AI 技能"
+                            : isThemePackage
+                            ? isEn
+                              ? "Theme"
+                              : "外观主题"
+                            : isEn
+                            ? "App"
+                            : "应用"}
                         </div>
                       </div>
+
+                      <span className="h-7 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-center shrink-0 whitespace-nowrap select-none">
+                        {isSkillPackage
+                          ? t("marketplace.skillAddBtn")
+                          : isThemePackage
+                          ? t("marketplace.themeInstallBtn")
+                          : t("marketplace.installBtn")}
+                      </span>
+                    </article>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant px-0.5">
+                      <span className="truncate font-mono">
+                        {prepared.pluginId}
+                      </span>
+                      <span className="font-mono shrink-0">
+                        {formatBytesCompact(prepared.sizeBytes)}
+                      </span>
                     </div>
+                  </div>
 
-                    <p className="text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-3 min-h-[57px]">
-                      {description.trim() ||
-                        tagline.trim() ||
-                        t("marketplace.publishFieldTaglinePlaceholder")}
-                    </p>
-
-                    <div className="pt-2.5 border-t border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex items-center justify-between gap-2 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span className="inline-flex items-center gap-0.5 shrink-0">
-                          <Star className="w-3 h-3 opacity-60" />
-                          <span>{t("marketplace.noRatingYet")}</span>
-                        </span>
-                        <span className="opacity-40">·</span>
-                        <span className="font-mono shrink-0">↓ 0</span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isSkillPackage ? (
-                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[10px] font-medium whitespace-nowrap">
-                            {isEn ? "SKILL.md" : "纯 SKILL.md"}
-                          </span>
-                        ) : prepared.hasAiTools || prepared.hasAiSkills ? (
-                          <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10px] font-medium whitespace-nowrap">
-                            AI
-                          </span>
+                  {/* Non-blocking Listing Visual Suggestions */}
+                  <div
+                    className={`p-3 rounded-xl border text-[12px] flex flex-col gap-2 ${
+                      hasVisualSuggestions
+                        ? "border-amber-500/30 bg-amber-500/[0.06] dark:bg-amber-400/[0.08]"
+                        : "border-emerald-500/25 bg-emerald-500/[0.06] dark:bg-emerald-400/[0.08]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-medium text-light-on-surface dark:text-dark-on-surface">
+                        {hasVisualSuggestions ? (
+                          <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                         ) : (
-                          <span className="font-mono text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            {formatBytesCompact(prepared.sizeBytes)}
-                          </span>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         )}
+                        <span>
+                          {isEn ? "Listing Appearance Tips" : "上架外观建议"}
+                        </span>
                       </div>
+                      <span className="text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {hasVisualSuggestions
+                          ? isEn
+                            ? "Optional · non-blocking"
+                            : "温和提醒 · 不阻断提交"
+                          : isEn
+                          ? "Looking great"
+                          : "已就绪"}
+                      </span>
                     </div>
-                  </article>
+
+                    {!hasVisualSuggestions ? (
+                      <p className="text-[11.5px] leading-[17px] text-emerald-800 dark:text-emerald-300">
+                        {isEn
+                          ? "Custom icon, concise one-line tagline, and release notes are all ready for the marketplace."
+                          : "专属图标、精炼一句话简介与版本说明均已完备，在市场列表中展示清晰美观。"}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2 text-[11.5px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {missingCustomIcon && (
+                          <li className="flex flex-col gap-1.5">
+                            <div className="flex items-start gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                              <span>
+                                {isEn
+                                  ? "No exclusive icon bundled yet. Consider designing a 48×48 assets/icon.svg with AI to improve visual recognition."
+                                  : "当前未附带专属图标，建议用 AI 设计一枚 48×48 的 assets/icon.svg 提升市场辨识度。"}
+                              </span>
+                            </div>
+                            <div className="pl-5">
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyPublishIconPrompt()}
+                                className="h-7 px-2.5 rounded-lg border border-amber-500/35 bg-light-surface dark:bg-dark-surface text-[11.5px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                              >
+                                {copiedIconPrompt ? (
+                                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                ) : (
+                                  <Copy className="w-3 h-3 shrink-0" />
+                                )}
+                                <span>
+                                  {isEn
+                                    ? "Copy AI Icon Design Prompt"
+                                    : "复制 AI 图标设计提示词"}
+                                </span>
+                              </button>
+                            </div>
+                          </li>
+                        )}
+                        {taglineNeedsPolish && (
+                          <li className="flex items-start gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <span>
+                              {isEn
+                                ? "Recommended: write a crisp 10–24 character one-line tagline for the two-column marketplace list."
+                                : "建议填写 10–24 字的一句话简介，在市场双列列表里展示最清晰。"}
+                            </span>
+                          </li>
+                        )}
+                        {changelogMissing && (
+                          <li className="flex items-start gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <span>
+                              {isEn
+                                ? "Recommended: add brief release notes so the detail page looks complete."
+                                : "建议补充本次版本说明，详情页展示更完整。"}
+                            </span>
+                          </li>
+                        )}
+                      </ul>
+                    )}
+                  </div>
                 </div>
 
                 <div className="p-3 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-start gap-2">

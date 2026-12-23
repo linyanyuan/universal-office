@@ -411,7 +411,10 @@ html[data-uo-layout="mobile"] * {
   .uo-find-bar,
   .uo-bubble-bar,
   .uo-table-float-bar,
-  .uo-table-edge-rail {
+  .uo-table-edge-rail,
+  .uo-theme-artwork-bg,
+  .uo-theme-artwork-decos,
+  .uo-theme-brand-badge {
     display: none !important;
   }
 
@@ -426,4 +429,29 @@ html[data-uo-layout="mobile"] * {
     background: #ffffff !important;
     color: #0f172a !important;
   }
+}
+
+/* Declarative Theme Pack Artwork Layering & Chrome Glass */
+html:root:not(.uo-overlay-mode)[data-uo-custom-theme],
+html:root:not(.uo-overlay-mode)[data-uo-custom-theme] body,
+html:root:not(.uo-overlay-mode)[data-uo-custom-theme] #root {
+  background-color: var(--uo-bg-app-solid, var(--uo-bg-app));
+}
+
+html[data-uo-has-artwork="true"] .uo-app-shell {
+  background-color: transparent !important;
+}
+
+html[data-uo-has-artwork="true"] header,
+html[data-uo-has-artwork="true"] footer {
+  backdrop-filter: blur(var(--uo-artwork-blur, 8px));
+  -webkit-backdrop-filter: blur(var(--uo-artwork-blur, 8px));
+}
+
+html.uo-overlay-mode,
+html.uo-overlay-mode body,
+html.uo-overlay-mode #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden;
 }

@@ -1,4 +1,4 @@
-import type { HostContext } from "@uoffice/plugin-sdk";
+import type { Disposable, HostContext } from "@uoffice/plugin-sdk";
 import { normalizeCategoryKey, normalizeSourceKey } from "./i18n";
 import { inferCategory } from "./parser";
 import {
@@ -95,6 +95,7 @@ function migrateV1ToV2(v1: LegacyV1State): LedgerState {
   const extraExpenseCats = new Set<string>(tpl.expenseCategories);
   const extraIncomeCats = new Set<string>(tpl.incomeCategories);
   let latestMonth = getCurrentMonthKey();
+  const now = Date.now();
 
   const migratedTxs: LedgerTransaction[] = (v1.transactions ?? [])
     .filter((tx) => tx && typeof tx.title === "string" && Number.isFinite(tx.amount))
@@ -106,7 +107,7 @@ function migrateV1ToV2(v1: LegacyV1State): LedgerState {
         latestMonth = tx.date.slice(0, 7);
       }
       return {
-        id: tx.id || `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: tx.id || `tx-${now}-${Math.random().toString(36).slice(2, 6)}`,
         bookId,
         date: tx.date || getTodayIso(),
         title: tx.title,
@@ -115,6 +116,8 @@ function migrateV1ToV2(v1: LegacyV1State): LedgerState {
         amount: Number(Math.abs(tx.amount).toFixed(2)),
         source: normalizeSourceKey(tx.source || "手动录入") || "手动录入",
         reimburseStatus: "none",
+        createdAt: now,
+        updatedAt: now,
       };
     });
 
@@ -150,7 +153,8 @@ function migrateV1ToV2(v1: LegacyV1State): LedgerState {
       monthlyTotal: budget,
       byCategory: {},
     },
-    createdAt: Date.now(),
+    createdAt: now,
+    updatedAt: now,
   };
 
   return {
@@ -169,6 +173,7 @@ class LedgerStore {
   private ctx: HostContext | null = null;
   private loadPromise: Promise<void> | null = null;
   private contextEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncDisposable: Disposable | null = null;
 
   getSnapshot = (): LedgerState => this.state;
 
@@ -204,7 +209,74 @@ class LedgerStore {
     }
   }
 
+  private bindSyncListener(ctx: HostContext): void {
+    if (this.ctx === ctx && this.syncDisposable) return;
+    this.syncDisposable?.dispose();
+    this.syncDisposable = ctx.events.on("sync:completed", (payload) => {
+      const data = payload as
+        | { changedPluginIds?: string[]; localChanged?: boolean }
+        | null
+        | undefined;
+      const shouldReload =
+        data?.changedPluginIds?.includes("com.uoffice.ledger") ||
+        Boolean(data?.localChanged && !data?.changedPluginIds);
+      if (shouldReload) {
+        void this.reloadFromStorage();
+      }
+    });
+  }
+
+  dispose(): void {
+    this.syncDisposable?.dispose();
+    this.syncDisposable = null;
+    if (this.contextEmitTimer) {
+      clearTimeout(this.contextEmitTimer);
+      this.contextEmitTimer = null;
+    }
+    this.ctx = null;
+  }
+
+  async reloadFromStorage(): Promise<void> {
+    if (!this.ctx) return;
+    if (this.loadPromise) {
+      await this.loadPromise;
+    }
+    const ctx = this.ctx;
+    if (!ctx) return;
+    try {
+      const savedV2 = await ctx.storage.kv.get<Omit<LedgerState, "initialized">>(KV_KEY_V2);
+      if (this.ctx !== ctx) return;
+      if (!savedV2 || !Array.isArray(savedV2.books) || !Array.isArray(savedV2.transactions)) {
+        return;
+      }
+      const nextActiveBookId = savedV2.books.some((b) => b.id === this.state.activeBookId)
+        ? this.state.activeBookId
+        : savedV2.books.some((b) => b.id === savedV2.activeBookId)
+          ? savedV2.activeBookId
+          : (savedV2.books[0]?.id ?? "");
+      const nextActiveMonth =
+        typeof this.state.activeMonth === "string" && /^\d{4}-\d{2}$/.test(this.state.activeMonth)
+          ? this.state.activeMonth
+          : typeof savedV2.activeMonth === "string" && /^\d{4}-\d{2}$/.test(savedV2.activeMonth)
+            ? savedV2.activeMonth
+            : getCurrentMonthKey();
+
+      this.state = {
+        version: 2,
+        books: savedV2.books,
+        transactions: savedV2.transactions,
+        activeBookId: nextActiveBookId,
+        activeMonth: nextActiveMonth,
+        initialized: true,
+      };
+      this.emit();
+    } catch {
+      // Ignore transient reload error
+    }
+  }
+
   async init(ctx: HostContext): Promise<void> {
+    this.bindSyncListener(ctx);
     this.ctx = ctx;
     if (this.state.initialized) return;
     if (this.loadPromise) return this.loadPromise;
@@ -294,8 +366,9 @@ class LedgerStore {
     monthlyBudget?: number;
   }): LedgerBook {
     const tpl = getBookTemplate(input.templateId ?? "personal");
+    const now = Date.now();
     const book: LedgerBook = {
-      id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      id: `book-${now}-${Math.random().toString(36).slice(2, 5)}`,
       name: input.name.trim() || "新账本",
       icon: input.icon ?? tpl.icon,
       color: input.color ?? tpl.color,
@@ -324,7 +397,8 @@ class LedgerStore {
             : tpl.defaultBudget,
         byCategory: {},
       },
-      createdAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
     };
 
     this.state = {
@@ -344,8 +418,9 @@ class LedgerStore {
   ): boolean {
     const idx = this.state.books.findIndex((b) => b.id === bookId);
     if (idx < 0) return false;
+    const now = Date.now();
     const nextBooks = [...this.state.books];
-    nextBooks[idx] = { ...nextBooks[idx], ...patch };
+    nextBooks[idx] = { ...nextBooks[idx], ...patch, updatedAt: now };
     this.state = { ...this.state, books: nextBooks };
     this.emit();
     void this.persist();
@@ -358,6 +433,7 @@ class LedgerStore {
     if (idx < 0) return false;
     const book = this.state.books[idx];
     const nextEnabled = !book.modules[mod];
+    const now = Date.now();
     const nextBooks = [...this.state.books];
     nextBooks[idx] = {
       ...book,
@@ -365,6 +441,7 @@ class LedgerStore {
         ...book.modules,
         [mod]: nextEnabled,
       },
+      updatedAt: now,
     };
     this.state = { ...this.state, books: nextBooks };
     this.emit();
@@ -381,6 +458,7 @@ class LedgerStore {
     const list = type === "income" ? book.categories.income : book.categories.expense;
     if (list.includes(trimmed)) return false;
 
+    const now = Date.now();
     const nextBooks = [...this.state.books];
     nextBooks[idx] = {
       ...book,
@@ -388,6 +466,7 @@ class LedgerStore {
         ...book.categories,
         [type]: [...list, trimmed],
       },
+      updatedAt: now,
     };
     this.state = { ...this.state, books: nextBooks };
     this.emit();
@@ -402,6 +481,7 @@ class LedgerStore {
     const list = type === "income" ? book.categories.income : book.categories.expense;
     if (list.length <= 1 || !list.includes(categoryName)) return false;
 
+    const now = Date.now();
     const nextBooks = [...this.state.books];
     nextBooks[idx] = {
       ...book,
@@ -409,6 +489,7 @@ class LedgerStore {
         ...book.categories,
         [type]: list.filter((c) => c !== categoryName),
       },
+      updatedAt: now,
     };
     this.state = { ...this.state, books: nextBooks };
     this.emit();
@@ -444,6 +525,7 @@ class LedgerStore {
     const idx = this.state.books.findIndex((b) => b.id === bookId);
     if (idx < 0) return;
     const book = this.state.books[idx];
+    const now = Date.now();
     const nextBooks = [...this.state.books];
     nextBooks[idx] = {
       ...book,
@@ -451,6 +533,7 @@ class LedgerStore {
         ...book.budget,
         monthlyTotal: Math.round(budget),
       },
+      updatedAt: now,
     };
     this.state = { ...this.state, books: nextBooks };
     this.emit();
@@ -467,6 +550,7 @@ class LedgerStore {
     } else {
       nextByCat[category] = Math.round(limit);
     }
+    const now = Date.now();
     const nextBooks = [...this.state.books];
     nextBooks[idx] = {
       ...book,
@@ -474,6 +558,7 @@ class LedgerStore {
         ...book.budget,
         byCategory: nextByCat,
       },
+      updatedAt: now,
     };
     this.state = { ...this.state, books: nextBooks };
     this.emit();
@@ -530,8 +615,9 @@ class LedgerStore {
           ? "none"
           : (item.reimburseStatus ?? "none");
 
+      const now = Date.now();
       created.push({
-        id: `tx-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        id: `tx-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
         bookId: book.id,
         date: item.date?.trim() || today,
         title: item.title.trim(),
@@ -543,7 +629,8 @@ class LedgerStore {
         memo: item.memo?.trim() || undefined,
         noteRef: item.noteRef,
         receipt: item.receipt,
-        createdAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
       });
     }
 
@@ -576,6 +663,7 @@ class LedgerStore {
         ? Number(patch.amount.toFixed(2))
         : prev.amount;
 
+    const now = Date.now();
     const nextTxs = [...this.state.transactions];
     nextTxs[idx] = {
       ...prev,
@@ -583,6 +671,7 @@ class LedgerStore {
       type: nextType,
       amount: nextAmount,
       reimburseStatus: nextType === "income" ? "none" : (patch.reimburseStatus ?? prev.reimburseStatus),
+      updatedAt: now,
     };
     this.state = { ...this.state, transactions: nextTxs };
     this.emit();
@@ -609,11 +698,12 @@ class LedgerStore {
   batchUpdateReimburseStatus(ids: string[], status: ReimburseStatus): number {
     if (ids.length === 0) return 0;
     const set = new Set(ids);
+    const now = Date.now();
     let updated = 0;
     const nextTxs = this.state.transactions.map((tx) => {
       if (!set.has(tx.id) || tx.type !== "expense") return tx;
       updated++;
-      return { ...tx, reimburseStatus: status };
+      return { ...tx, reimburseStatus: status, updatedAt: now };
     });
     if (updated === 0) return 0;
     this.state = { ...this.state, transactions: nextTxs };

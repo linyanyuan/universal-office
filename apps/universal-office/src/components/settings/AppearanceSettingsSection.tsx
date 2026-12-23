@@ -1,9 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Loader2, RefreshCw, Search, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Image as ImageIcon,
+  Loader2,
+  Palette,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useIsAndroid } from "@/hooks/useLayoutMode";
 import { useT } from "@/i18n";
-import type { SystemFontInfo } from "@/services/tauriBridge";
+import { isSafeColorLiteral } from "@/runtime/themeLoader";
+import { tauriBridge, type SystemFontInfo } from "@/services/tauriBridge";
+import { extractErrorMessage, usePluginStore } from "@/stores/pluginStore";
 import {
   CODE_FONT_PRESETS,
   REPLY_FONT_PRESETS,
@@ -47,6 +60,99 @@ const ZOOM_OPTIONS: UiZoomLevel[] = [90, 100, 110, 120];
 const UI_FONT_SIZES = [13, 14, 15, 16] as const;
 const REPLY_FONT_SIZES = [12, 13, 14, 15, 16] as const;
 const CODE_FONT_SIZES = [11, 12, 13, 14, 15] as const;
+
+export interface MarketplaceDeepLinkTarget {
+  nav: "themes" | "dev" | "installed";
+  devMode?: "plugin" | "skill" | "theme";
+  detailPluginId?: string;
+}
+
+function ThemeSwatchThumbnail({
+  swatches,
+  active,
+  hasArtwork = false,
+  artworkLabel,
+  loading = false,
+}: {
+  swatches: string[];
+  active: boolean;
+  hasArtwork?: boolean;
+  artworkLabel?: string;
+  loading?: boolean;
+}) {
+  const bgApp = swatches[0] ?? "#F3F4F6";
+  const bgSurface = swatches[1] ?? "#FFFFFF";
+  const accent = swatches[2] ?? "#2563EB";
+  const textPrimary = swatches[3] ?? "#1F2937";
+
+  return (
+    <span
+      className="relative w-full h-[54px] rounded-[8px] overflow-hidden border border-black/10 dark:border-white/10 flex select-none"
+      aria-hidden="true"
+    >
+      {/* Zone 1: App Sidebar / Navigation Rail */}
+      <span
+        className="w-[27%] h-full p-[6px] flex flex-col gap-[4px] border-r border-black/10"
+        style={{ backgroundColor: bgApp }}
+      >
+        <span
+          className="h-[4px] w-[72%] rounded-full"
+          style={{ backgroundColor: accent, opacity: 0.9 }}
+        />
+        <span
+          className="h-[3px] w-full rounded-full"
+          style={{ backgroundColor: textPrimary, opacity: 0.25 }}
+        />
+        <span
+          className="h-[3px] w-[80%] rounded-full"
+          style={{ backgroundColor: textPrimary, opacity: 0.18 }}
+        />
+      </span>
+
+      {/* Zone 2 & 3: Main Surface + Accent Action Pill */}
+      <span
+        className="flex-1 h-full p-[6px] flex flex-col gap-[4px]"
+        style={{ backgroundColor: bgSurface }}
+      >
+        <span
+          className="h-[4.5px] w-[58%] rounded-full"
+          style={{ backgroundColor: textPrimary, opacity: 0.78 }}
+        />
+        <span
+          className="h-[3px] w-[86%] rounded-full"
+          style={{ backgroundColor: textPrimary, opacity: 0.22 }}
+        />
+        <span
+          className="h-[3px] w-[66%] rounded-full"
+          style={{ backgroundColor: textPrimary, opacity: 0.16 }}
+        />
+        <span
+          className="mt-auto h-[6px] w-[22px] rounded-full self-end"
+          style={{ backgroundColor: accent }}
+        />
+      </span>
+
+      {/* Artwork indicator badge */}
+      {hasArtwork && (
+        <span className="absolute bottom-1 left-1 px-1.5 py-[1px] rounded-full bg-black/60 text-white text-[9.5px] leading-[14px] font-medium inline-flex items-center gap-0.5 backdrop-blur-[2px] whitespace-nowrap shrink-0">
+          <ImageIcon className="w-2.5 h-2.5 shrink-0" />
+          {artworkLabel && <span>{artworkLabel}</span>}
+        </span>
+      )}
+
+      {/* Active check or applying spinner */}
+      {loading ? (
+        <span className="absolute inset-0 bg-black/20 flex items-center justify-center">
+          <Loader2 className="w-4 h-4 text-white animate-spin" />
+        </span>
+      ) : active ? (
+        <span className="absolute top-1 right-1 w-[18px] h-[18px] rounded-full bg-office-blue dark:bg-dark-primary text-white shadow-sm flex items-center justify-center">
+          <Check className="w-3 h-3" strokeWidth={2.5} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 function ThemeMiniPreview({ mode }: { mode: ThemePreference }) {
   if (mode === "light") {
@@ -114,10 +220,16 @@ function ThemeMiniPreview({ mode }: { mode: ThemePreference }) {
 interface AccentPickerProps {
   value: AccentColor;
   onChange: (next: AccentColor) => void;
+  disabled?: boolean;
   ariaLabel: string;
 }
 
-function AccentPicker({ value, onChange, ariaLabel }: AccentPickerProps) {
+function AccentPicker({
+  value,
+  onChange,
+  disabled = false,
+  ariaLabel,
+}: AccentPickerProps) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number }>({
@@ -185,16 +297,23 @@ function AccentPicker({ value, onChange, ariaLabel }: AccentPickerProps) {
     };
   }, [open, updatePosition]);
 
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }, [disabled, open]);
+
   return (
     <>
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="h-[34px] min-w-[148px] px-3.5 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C] focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2.5 whitespace-nowrap transition-colors shrink-0"
+        className="h-[34px] min-w-[148px] px-3.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/60 dark:hover:border-dark-primary/60 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2.5 whitespace-nowrap transition-colors shrink-0 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:border-light-outline-variant dark:disabled:hover:border-dark-outline-variant"
       >
         <span className="inline-flex items-center gap-2 min-w-0">
           <span
@@ -430,7 +549,7 @@ function FontPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="h-[34px] w-[216px] pl-3.5 pr-3 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C] focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2 whitespace-nowrap transition-colors shrink-0"
+        className="h-[34px] w-[216px] pl-3.5 pr-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/60 dark:hover:border-dark-primary/60 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2 whitespace-nowrap transition-colors shrink-0"
       >
         <span className="truncate" style={{ fontFamily: selectedFontStack }}>
           {selectedLabel}
@@ -611,9 +730,168 @@ export function AppearanceSettingsSection() {
   const resetAppearancePreferences = useSettingsStore(
     (s) => s.resetAppearancePreferences
   );
+  const clearCustomTheme = useSettingsStore((s) => s.clearCustomTheme);
+  const plugins = usePluginStore((s) => s.plugins);
+  const applyThemeExtension = usePluginStore((s) => s.applyThemeExtension);
+  const installedThemes = useMemo(
+    () =>
+      plugins
+        .filter((p) => p.installed && p.enabled && p.kind === "theme")
+        .flatMap((p) =>
+          (p.manifest?.contributes?.themes ?? []).map((th) => ({
+            pluginId: p.id,
+            themeId: th.id,
+            label: locale === "en-US" && th.labelEn ? th.labelEn : th.label,
+            modes: th.modes,
+            swatches: (
+              th.previewSwatches ?? ["#F3F4F6", "#FFFFFF", "#2563EB", "#111827"]
+            ).filter((hex) => isSafeColorLiteral(hex)),
+          }))
+        ),
+    [plugins, locale]
+  );
+  const activeThemeItem = useMemo(() => {
+    const ref = preferences.activeThemeRef;
+    if (!ref) return null;
+    return (
+      installedThemes.find(
+        (th) => th.pluginId === ref.pluginId && th.themeId === ref.themeId
+      ) ?? null
+    );
+  }, [installedThemes, preferences.activeThemeRef]);
 
+  const hasActiveExternalTheme = Boolean(preferences.activeThemeRef);
+  const hasActiveThemeArtwork = Boolean(
+    preferences.activeThemeRef &&
+      (preferences.bootThemeArtwork?.light?.backgroundImage ||
+        preferences.bootThemeArtwork?.dark?.backgroundImage ||
+        (preferences.bootThemeArtwork?.light?.decorations?.length ?? 0) > 0 ||
+        (preferences.bootThemeArtwork?.dark?.decorations?.length ?? 0) > 0)
+  );
+
+  const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const addToast = useWorkspaceStore((s) => s.addToast);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [applyingThemeKey, setApplyingThemeKey] = useState<string | null>(null);
+  const [themeArtworkMap, setThemeArtworkMap] = useState<Record<string, boolean>>({});
+
+  const openMarketplaceTarget = useCallback(
+    (target: MarketplaceDeepLinkTarget) => {
+      if (typeof window !== "undefined") {
+        (
+          window as Window & {
+            __uofficePendingMarketplaceTarget?: MarketplaceDeepLinkTarget;
+          }
+        ).__uofficePendingMarketplaceTarget = target;
+      }
+      openSystemView("marketplace");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("uoffice:open-marketplace-target", { detail: target })
+        );
+      }
+    },
+    [openSystemView]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const themesToCheck = installedThemes.filter(
+      (th) => th.modes?.light || th.modes?.dark
+    );
+    if (themesToCheck.length === 0) return;
+
+    const paletteHasArtwork = (raw: string): boolean => {
+      if (!raw) return false;
+      try {
+        const parsed = JSON.parse(raw) as {
+          artwork?: { backgroundImage?: unknown; decorations?: unknown[] };
+        };
+        const art = parsed?.artwork;
+        if (!art || typeof art !== "object") return false;
+        const hasBg =
+          typeof art.backgroundImage === "string" &&
+          art.backgroundImage.trim().length > 0;
+        const hasDeco =
+          Array.isArray(art.decorations) && art.decorations.length > 0;
+        return hasBg || hasDeco;
+      } catch {
+        return false;
+      }
+    };
+
+    void Promise.all(
+      themesToCheck.map(async (th) => {
+        const key = `${th.pluginId}:${th.themeId}`;
+        const paths = [th.modes?.light, th.modes?.dark].filter(
+          (p): p is string => typeof p === "string" && p.length > 0
+        );
+        for (const relPath of paths) {
+          try {
+            const raw = await tauriBridge.pluginReadThemePalette(
+              th.pluginId,
+              relPath
+            );
+            if (paletteHasArtwork(raw)) {
+              return [key, true] as const;
+            }
+          } catch {
+            // Ignore probe failure for individual palette files
+          }
+        }
+        return [key, false] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      setThemeArtworkMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [k, v] of entries) {
+          if (next[k] !== v) {
+            next[k] = v;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [installedThemes]);
+
+  const activeAccentHex = useMemo(
+    () =>
+      ACCENT_OPTIONS.find((opt) => opt.value === preferences.accentColor)
+        ?.swatchHex ?? ACCENT_OPTIONS[0].swatchHex,
+    [preferences.accentColor]
+  );
+
+  const defaultThemeSwatches = useMemo(() => {
+    if (resolvedTheme === "dark") {
+      return ["#16171C", "#1E2028", activeAccentHex, "#E4E5EA"];
+    }
+    if (preferences.lightPalette === "eyecare") {
+      return ["#F3EFE6", "#FAF7F0", activeAccentHex, "#2C2925"];
+    }
+    return ["#F5F5F6", "#FFFFFF", activeAccentHex, "#1F2329"];
+  }, [resolvedTheme, preferences.lightPalette, activeAccentHex]);
+
+  const handleApplyThemeCard = useCallback(
+    async (pluginId: string, themeId: string) => {
+      const key = `${pluginId}:${themeId}`;
+      setApplyingThemeKey(key);
+      try {
+        await applyThemeExtension(pluginId, themeId);
+      } catch (err) {
+        addToast(extractErrorMessage(err), "error");
+      } finally {
+        setApplyingThemeKey((prev) => (prev === key ? null : prev));
+      }
+    },
+    [applyThemeExtension, addToast]
+  );
 
   useEffect(() => {
     void loadSystemFonts();
@@ -702,6 +980,163 @@ export function AppearanceSettingsSection() {
       {/* 1. Visual Style */}
       <SettingsGroupHeading title={t("settings.appearance.themeSection")} first />
       <div>
+        {/* Theme Gallery (System Default + Installed Theme Packs + Marketplace/Studio CTA) */}
+        <div className="py-[18px] border-b border-light-outline-variant/85 dark:border-dark-outline-variant/80">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center flex-wrap gap-2 text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                <span>{t("settings.appearance.customThemesLabel")}</span>
+                {hasActiveExternalTheme && (
+                  <span className="px-2 py-0.5 rounded-full bg-office-blue/10 dark:bg-dark-primary/15 text-[11px] font-medium text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                    {activeThemeItem?.label ?? preferences.activeThemeRef?.themeId}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {activeThemeItem
+                  ? t("settings.appearance.customThemeActiveHint", {
+                      name: activeThemeItem.label,
+                    })
+                  : preferences.activeThemeRef
+                  ? `${preferences.activeThemeRef.pluginId} (${preferences.activeThemeRef.themeId})`
+                  : t("settings.appearance.themeGalleryDesc")}
+              </p>
+            </div>
+            {hasActiveExternalTheme && !activeThemeItem && (
+              <button
+                type="button"
+                onClick={() => clearCustomTheme()}
+                className="h-7 px-2.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue/60 dark:hover:border-dark-primary/60 whitespace-nowrap shrink-0 transition-colors"
+              >
+                {t("settings.appearance.customThemeResetBtn")}
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+            {/* System Default Card */}
+            <button
+              type="button"
+              aria-pressed={!hasActiveExternalTheme}
+              onClick={() => clearCustomTheme()}
+              className={`group text-left rounded-[12px] p-2 border transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-office-blue/40 flex flex-col gap-2 ${
+                !hasActiveExternalTheme
+                  ? "border-office-blue dark:border-dark-primary ring-2 ring-office-blue/20 dark:ring-dark-primary/25 bg-light-secondary-container/45 dark:bg-dark-secondary-container/45"
+                  : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/55 dark:hover:border-dark-primary/55"
+              }`}
+            >
+              <ThemeSwatchThumbnail
+                swatches={defaultThemeSwatches}
+                active={!hasActiveExternalTheme}
+              />
+              <div className="px-0.5 flex items-center justify-between gap-1 min-w-0">
+                <span
+                  className={`text-[12.5px] leading-[18px] truncate ${
+                    !hasActiveExternalTheme
+                      ? "font-semibold text-office-blue dark:text-dark-primary"
+                      : "font-medium text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  {t("settings.appearance.customThemeDefault")}
+                </span>
+              </div>
+            </button>
+
+            {/* Installed Theme Pack Cards */}
+            {installedThemes.map((th) => {
+              const themeKey = `${th.pluginId}:${th.themeId}`;
+              const active =
+                preferences.activeThemeRef?.pluginId === th.pluginId &&
+                preferences.activeThemeRef?.themeId === th.themeId;
+              const cardHasArtwork = active
+                ? hasActiveThemeArtwork
+                : Boolean(themeArtworkMap[themeKey]);
+              const isApplying = applyingThemeKey === themeKey;
+
+              return (
+                <div
+                  key={themeKey}
+                  className={`group relative rounded-[12px] p-2 border transition-all flex flex-col gap-2 ${
+                    active
+                      ? "border-office-blue dark:border-dark-primary ring-2 ring-office-blue/20 dark:ring-dark-primary/25 bg-light-secondary-container/45 dark:bg-dark-secondary-container/45"
+                      : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/55 dark:hover:border-dark-primary/55"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    disabled={isApplying}
+                    onClick={() => void handleApplyThemeCard(th.pluginId, th.themeId)}
+                    className="w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-office-blue/40 rounded-[8px] flex flex-col gap-2"
+                  >
+                    <ThemeSwatchThumbnail
+                      swatches={th.swatches}
+                      active={active}
+                      hasArtwork={cardHasArtwork}
+                      artworkLabel={t("settings.appearance.themeArtworkBadge")}
+                      loading={isApplying}
+                    />
+                    <span
+                      className={`px-0.5 pr-6 text-[12.5px] leading-[18px] truncate block ${
+                        active
+                          ? "font-semibold text-office-blue dark:text-dark-primary"
+                          : "font-medium text-light-on-surface dark:text-dark-on-surface"
+                      }`}
+                    >
+                      {th.label}
+                    </span>
+                  </button>
+
+                  {/* Lightweight Manage Theme Action (deep-links to Extensions detail drawer) */}
+                  <button
+                    type="button"
+                    title={t("settings.appearance.manageThemeAction")}
+                    aria-label={`${t("settings.appearance.manageThemeAction")}: ${th.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openMarketplaceTarget({
+                        nav: "themes",
+                        detailPluginId: th.pluginId,
+                      });
+                    }}
+                    className={`absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-opacity whitespace-nowrap shrink-0 ${
+                      active || isAndroid
+                        ? "opacity-90"
+                        : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {/* Dashed Marketplace & Theme Studio Entry Card */}
+            <div className="rounded-[12px] p-2 border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/45 dark:bg-dark-surface-container-low/35 hover:border-office-blue/55 dark:hover:border-dark-primary/55 transition-colors flex flex-col justify-between gap-1.5 min-h-[96px]">
+              <button
+                type="button"
+                onClick={() => openMarketplaceTarget({ nav: "themes" })}
+                className="flex-1 w-full rounded-[8px] px-2 py-1.5 flex flex-col items-center justify-center gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/60 transition-colors"
+              >
+                <Palette className="w-4 h-4 shrink-0" />
+                <span className="text-[12px] font-medium whitespace-nowrap shrink-0">
+                  {t("settings.appearance.getMoreThemes")}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openMarketplaceTarget({ nav: "dev", devMode: "theme" })
+                }
+                className="w-full h-[24px] px-2 rounded-[6px] border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 inline-flex items-center justify-center gap-1 text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary transition-colors whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>{t("settings.appearance.openThemeStudio")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* Color Mode */}
         <SettingsRow
           title={t("settings.appearance.colorModeLabel")}
@@ -723,14 +1158,14 @@ export function AppearanceSettingsSection() {
                   <span
                     className={`w-[78px] h-[54px] rounded-[10px] overflow-hidden border transition-all duration-150 block ${
                       active
-                        ? "border-office-blue ring-[3px] ring-office-blue/20"
-                        : "border-[#E2E2E2] dark:border-dark-outline-variant hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C]"
+                        ? "border-office-blue dark:border-dark-primary ring-[3px] ring-office-blue/20 dark:ring-dark-primary/25"
+                        : "border-light-outline-variant dark:border-dark-outline-variant hover:border-office-blue/55 dark:hover:border-dark-primary/55"
                     }`}
                   >
                     <ThemeMiniPreview mode={value} />
                   </span>
                   <span
-                    className={`mt-1.5 text-[11px] leading-none transition-colors ${
+                    className={`mt-1.5 text-[11px] leading-none transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? "text-light-on-surface dark:text-dark-on-surface font-medium"
                         : "text-light-on-surface-variant dark:text-dark-on-surface-variant group-hover:text-light-on-surface dark:group-hover:text-dark-on-surface"
@@ -747,11 +1182,19 @@ export function AppearanceSettingsSection() {
         {/* Light Surface Palette */}
         <SettingsRow
           title={t("settings.appearance.lightPaletteLabel")}
-          description={t("settings.appearance.lightPaletteDesc")}
+          description={
+            hasActiveExternalTheme
+              ? t("settings.appearance.lightPaletteControlledDesc")
+              : t("settings.appearance.lightPaletteDesc")
+          }
           badge={
-            resolvedTheme === "dark" ? (
-              <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
-                {locale === "en-US" ? "Applies in light mode" : "浅色模式下生效"}
+            hasActiveExternalTheme ? (
+              <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-[11px] font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                {t("settings.appearance.controlledByThemeBadge")}
+              </span>
+            ) : resolvedTheme === "dark" ? (
+              <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                {t("settings.appearance.lightModeOnlyBadge")}
               </span>
             ) : undefined
           }
@@ -760,22 +1203,71 @@ export function AppearanceSettingsSection() {
             value={preferences.lightPalette}
             onChange={(lightPalette) => updatePreferences({ lightPalette })}
             options={lightPaletteOptions}
+            disabled={hasActiveExternalTheme}
             ariaLabel={t("settings.appearance.lightPaletteLabel")}
             minWidth={144}
           />
         </SettingsRow>
 
-        {/* Accent Color */}
+        {/* Accent Color (coupled with external theme accent override when a theme pack is active) */}
         <SettingsRow
           title={t("settings.appearance.accentLabel")}
-          description={t("settings.appearance.accentDesc")}
+          description={
+            hasActiveExternalTheme
+              ? preferences.keepCustomAccent
+                ? t("settings.appearance.accentOverrideDesc")
+                : t("settings.appearance.accentControlledHint")
+              : t("settings.appearance.accentDesc")
+          }
+          badge={
+            hasActiveExternalTheme ? (
+              preferences.keepCustomAccent ? (
+                <span className="px-2 py-0.5 rounded-full bg-office-blue/10 dark:bg-dark-primary/15 text-[11px] font-medium text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                  {t("settings.appearance.accentOverrideActiveBadge")}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-[11px] font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                  {t("settings.appearance.controlledByThemeBadge")}
+                </span>
+              )
+            ) : undefined
+          }
         >
+          {hasActiveExternalTheme && (
+            <label className="inline-flex items-center gap-2 mr-1 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0 cursor-pointer select-none">
+              <span>{t("settings.appearance.overrideThemeAccent")}</span>
+              <SettingsToggle
+                checked={preferences.keepCustomAccent}
+                onChange={(keepCustomAccent) =>
+                  updatePreferences({ keepCustomAccent })
+                }
+                ariaLabel={t("settings.appearance.overrideThemeAccent")}
+              />
+            </label>
+          )}
           <AccentPicker
             value={preferences.accentColor}
             onChange={(accentColor) => updatePreferences({ accentColor })}
+            disabled={hasActiveExternalTheme && !preferences.keepCustomAccent}
             ariaLabel={t("settings.appearance.accentLabel")}
           />
         </SettingsRow>
+
+        {/* Theme Artwork Toggle — only shown when active theme actually ships artwork */}
+        {hasActiveThemeArtwork && (
+          <SettingsRow
+            title={t("settings.appearance.showArtworkLabel")}
+            description={t("settings.appearance.showArtworkDesc")}
+          >
+            <SettingsToggle
+              checked={preferences.showThemeArtwork}
+              onChange={(showThemeArtwork) =>
+                updatePreferences({ showThemeArtwork })
+              }
+              ariaLabel={t("settings.appearance.showArtworkLabel")}
+            />
+          </SettingsRow>
+        )}
       </div>
 
       {/* 2. Application Fonts (Strict 3 software slots, family + size directly accessible) */}

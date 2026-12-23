@@ -1,0 +1,50 @@
+{
+  "id": "com.uoffice.theme.fintech-indigo",
+  "kind": "theme",
+  "name": "电光靛蓝",
+  "nameEn": "FinTech Indigo",
+  "tagline": "深海墨蓝正文与电光靛紫主色交织，赋予财务账本、周报与多插件协同以现代金融级秩序感",
+  "description": "以清冽微蓝云白画布承载深海靛青文字，用高辨识度电光靛蓝点亮核心动作与关键数据指标；夜间切换为深蓝丝绒暗色表面，在表格对账、商业方案与日常协同中展现利落专业的品牌质感。纯声明式主题包，零脚本、零权限。",
+  "category": "品牌配色",
+  "tags": [
+    "品牌配色",
+    "电光靛蓝",
+    "金融秩序",
+    "商务专业",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#F6F9FC",
+    "#FFFFFF",
+    "#533AFD",
+    "#0D253D"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.fintech-indigo/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：推出日间「云白深海靛」与夜间「深蓝丝绒」双模式品牌配色\n- 精准平衡数据状态色与主高亮容器可读性，全面适配内置与社区扩展",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 1881,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.fintech-indigo-1.0.0.uop",
+  "sha256": "39820cd1c5f2280e66800036270d4b79b4aceb0ca271436828b79c0fc71df6de",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

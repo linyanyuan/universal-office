@@ -22,6 +22,8 @@ const MENU_SHOW_ID: &str = "tray-show";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const MENU_SETTINGS_ID: &str = "tray-settings";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MENU_CLOSE_OVERLAYS_ID: &str = "tray-close-overlays";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const MENU_QUIT_ID: &str = "tray-quit";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const EVENT_TRAY_OPEN_SETTINGS: &str = "uoffice:tray-open-settings";
@@ -36,6 +38,7 @@ struct TrayBehaviorConfig {
 struct TrayMenuHandles {
     show_item: MenuItem<tauri::Wry>,
     settings_item: MenuItem<tauri::Wry>,
+    close_overlays_item: MenuItem<tauri::Wry>,
     quit_item: MenuItem<tauri::Wry>,
 }
 
@@ -127,6 +130,19 @@ impl TrayController {
                     return;
                 }
             };
+        let close_overlays_item = match MenuItem::with_id(
+            app,
+            MENU_CLOSE_OVERLAYS_ID,
+            "关闭全部桌面浮窗",
+            true,
+            None::<&str>,
+        ) {
+            Ok(item) => item,
+            Err(err) => {
+                tracing::warn!("Failed to create tray close overlays item: {}", err);
+                return;
+            }
+        };
         let separator = match PredefinedMenuItem::separator(app) {
             Ok(sep) => sep,
             Err(err) => {
@@ -145,6 +161,7 @@ impl TrayController {
         let menu = match MenuBuilder::new(app)
             .item(&show_item)
             .item(&settings_item)
+            .item(&close_overlays_item)
             .item(&separator)
             .item(&quit_item)
             .build()
@@ -171,7 +188,11 @@ impl TrayController {
                         tracing::warn!("Failed to emit tray open settings event: {}", err);
                     }
                 }
+                MENU_CLOSE_OVERLAYS_ID => {
+                    crate::overlay::close_all_overlays(app_handle);
+                }
                 MENU_QUIT_ID => {
+                    crate::overlay::close_all_overlays(app_handle);
                     force_quit_flag.store(true, Ordering::SeqCst);
                     app_handle.exit(0);
                 }
@@ -202,6 +223,7 @@ impl TrayController {
                     *guard = Some(TrayMenuHandles {
                         show_item,
                         settings_item,
+                        close_overlays_item,
                         quit_item,
                     });
                 }
@@ -224,31 +246,37 @@ impl TrayController {
         settings_label: &str,
         quit_label: &str,
     ) -> AppResult<()> {
-        let guard = self
-            .menu_handles
-            .lock()
-            .map_err(|_| AppError::Internal("Tray menu lock poisoned".into()))?;
-        let Some(handles) = guard.as_ref() else {
-            return Ok(());
+        let (show_item, settings_item, close_overlays_item, quit_item) = {
+            let guard = self
+                .menu_handles
+                .lock()
+                .map_err(|_| AppError::Internal("Tray menu lock poisoned".into()))?;
+            let Some(handles) = guard.as_ref() else {
+                return Ok(());
+            };
+            (
+                handles.show_item.clone(),
+                handles.settings_item.clone(),
+                handles.close_overlays_item.clone(),
+                handles.quit_item.clone(),
+            )
         };
 
         if !show_label.trim().is_empty() {
-            handles
-                .show_item
+            show_item
                 .set_text(show_label)
                 .map_err(|e| AppError::Internal(format!("Failed to update show tray label: {e}")))?;
         }
         if !settings_label.trim().is_empty() {
-            handles
-                .settings_item
+            settings_item
                 .set_text(settings_label)
                 .map_err(|e| {
                     AppError::Internal(format!("Failed to update settings tray label: {e}"))
                 })?;
         }
+        let _ = &close_overlays_item;
         if !quit_label.trim().is_empty() {
-            handles
-                .quit_item
+            quit_item
                 .set_text(quit_label)
                 .map_err(|e| AppError::Internal(format!("Failed to update quit tray label: {e}")))?;
         }

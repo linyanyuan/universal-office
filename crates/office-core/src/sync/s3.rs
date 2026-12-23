@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -65,17 +65,9 @@ impl S3Adapter {
             config.region.trim().to_string()
         };
 
-        let prefix = config
-            .prefix
-            .trim()
-            .replace('\\', "/")
-            .trim_matches('/')
-            .to_string();
+        let prefix = validate_clean_rel_path(&config.prefix)?;
 
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
-            .build()?;
+        let client = crate::llm_proxy::build_http_client(Some(60), None)?;
 
         Ok(Self {
             client,
@@ -89,14 +81,14 @@ impl S3Adapter {
         })
     }
 
-    fn object_key(&self, rel_path: &str) -> String {
-        let clean = rel_path.trim().replace('\\', "/").trim_matches('/').to_string();
+    fn object_key(&self, rel_path: &str) -> AppResult<String> {
+        let clean = validate_clean_rel_path(rel_path)?;
         if self.prefix.is_empty() {
-            clean
+            Ok(clean)
         } else if clean.is_empty() {
-            self.prefix.clone()
+            Ok(self.prefix.clone())
         } else {
-            format!("{}/{clean}", self.prefix)
+            Ok(format!("{}/{clean}", self.prefix))
         }
     }
 
@@ -227,7 +219,7 @@ impl S3Adapter {
     }
 
     pub async fn head_object(&self, rel_path: &str) -> AppResult<Option<String>> {
-        let key = self.object_key(rel_path);
+        let key = self.object_key(rel_path)?;
         let resp = self
             .send_signed(reqwest::Method::HEAD, Some(&key), &[], &[])
             .await?;
@@ -248,7 +240,7 @@ impl S3Adapter {
     }
 
     pub async fn get_bytes(&self, rel_path: &str) -> AppResult<Option<Vec<u8>>> {
-        let key = self.object_key(rel_path);
+        let key = self.object_key(rel_path)?;
         let resp = self
             .send_signed(reqwest::Method::GET, Some(&key), &[], &[])
             .await?;
@@ -267,7 +259,7 @@ impl S3Adapter {
     }
 
     pub async fn put_bytes(&self, rel_path: &str, data: &[u8]) -> AppResult<Option<String>> {
-        let key = self.object_key(rel_path);
+        let key = self.object_key(rel_path)?;
         let resp = self
             .send_signed(reqwest::Method::PUT, Some(&key), &[], data)
             .await?;
@@ -284,7 +276,7 @@ impl S3Adapter {
     }
 
     pub async fn delete(&self, rel_path: &str) -> AppResult<()> {
-        let key = self.object_key(rel_path);
+        let key = self.object_key(rel_path)?;
         let resp = self
             .send_signed(reqwest::Method::DELETE, Some(&key), &[], &[])
             .await?;
@@ -294,6 +286,23 @@ impl S3Adapter {
         }
         Err(map_s3_status(status, &format!("删除对象 {rel_path}")))
     }
+}
+
+fn validate_clean_rel_path(path: &str) -> AppResult<String> {
+    if path.contains('\0') || path.contains('\\') {
+        return Err(AppError::Validation(format!(
+            "S3 对象路径包含非法字符: {path}"
+        )));
+    }
+    let clean = path.trim().trim_matches('/');
+    for seg in clean.split('/').filter(|s| !s.is_empty()) {
+        if seg == ".." {
+            return Err(AppError::Validation(format!(
+                "S3 对象路径禁止包含上级目录遍历 (..): {path}"
+            )));
+        }
+    }
+    Ok(clean.to_string())
 }
 
 /// Pure-Rust AWS SigV4 request signer (deterministic for given `amz_date` in `YYYYMMDDTHHMMSSZ` format).
@@ -483,5 +492,38 @@ mod tests {
         assert_eq!(host2, "notes-bucket.s3.us-east-1.amazonaws.com");
         assert_eq!(uri2, "/uoffice/meta/manifest.json");
         assert_eq!(url2, "https://notes-bucket.s3.us-east-1.amazonaws.com/uoffice/meta/manifest.json");
+    }
+
+    #[test]
+    fn s3_object_key_rejects_traversal_and_invalid_chars() {
+        let cfg = S3SyncConfig {
+            endpoint: "http://127.0.0.1:9000".into(),
+            region: "us-east-1".into(),
+            bucket: "notes-bucket".into(),
+            access_key_id: "minioadmin".into(),
+            prefix: "uoffice".into(),
+            force_path_style: true,
+        };
+        let adapter = S3Adapter::new(&cfg, "miniosecret".into()).unwrap();
+        assert_eq!(
+            adapter.object_key("/meta/manifest.json").unwrap(),
+            "uoffice/meta/manifest.json"
+        );
+        assert!(matches!(
+            adapter.object_key("../secret.json"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            adapter.object_key("plugins/../../etc/passwd"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            adapter.object_key("meta\\manifest.json"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            adapter.object_key("meta/mani\0fest.json"),
+            Err(AppError::Validation(_))
+        ));
     }
 }

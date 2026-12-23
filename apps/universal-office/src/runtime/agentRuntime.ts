@@ -20,7 +20,7 @@ import {
   type RegisteredPluginTool,
   type RegisteredSkill,
 } from "@/runtime/pluginRuntime";
-import { SYSTEM_PROMPT_PRESETS } from "@/runtime/providerPresets";
+import { isCliProtocol, SYSTEM_PROMPT_PRESETS } from "@/runtime/providerPresets";
 import { createTauriLlmStreamFn } from "@/runtime/tauriLlmTransport";
 import { isTauriRuntime, tauriBridge, type AiProviderView } from "@/services/tauriBridge";
 import {
@@ -131,6 +131,19 @@ function isVisionUnsupportedError(message: string): boolean {
     lower.includes("unsupported content type") ||
     lower.includes("content must be a string") ||
     (lower.includes("400") && (lower.includes("image") || lower.includes("invalid_request")))
+  );
+}
+
+function isProviderReady(p: AiProviderView | undefined): boolean {
+  if (!p || !p.enabled) return false;
+  return Boolean(
+    p.hasApiKey ||
+      p.mode === "local" ||
+      p.mode === "cli" ||
+      isCliProtocol(p.protocol) ||
+      p.id === "ollama" ||
+      p.baseUrl.includes("localhost") ||
+      p.baseUrl.includes("127.0.0.1")
   );
 }
 
@@ -1287,7 +1300,8 @@ class AgentRuntime {
     contextFlags: { attachActiveContext: boolean; forceVaultSearch: boolean },
     activeContext: ActiveContextSummary | null,
     chatSettings: AiChatSettings,
-    safeAttached: ResolvedAttachedContext[]
+    safeAttached: ResolvedAttachedContext[],
+    isCliMode = false
   ): string {
     const preset =
       SYSTEM_PROMPT_PRESETS.find((p) => p.id === chatSettings.systemPresetId) ??
@@ -1317,7 +1331,9 @@ class AgentRuntime {
         "当前未附着活跃页面上下文（自由对话）；除非用户通过 @ 或本地附件显式提供内容，否则不要假设用户正在编辑特定文档。";
     }
 
-    const vaultSearchSection = contextFlags.forceVaultSearch
+    const vaultSearchSection = isCliMode
+      ? "【本机 CLI 只读文本模式】当前运行在免密钥订阅 CLI 无头只读模式，不支持自动调用跨插件写入或检索工具；请直接基于上方活跃页面上下文、显式挂载技能及附件内容作答。若用户需要直接写入笔记、账本或公文，请提醒其切换至 API 模型模式。"
+      : contextFlags.forceVaultSearch
       ? "【全库检索已开启】请优先调用 host__search_vault 工具跨笔记、账本、公文等所有启用插件检索本地知识库，再结合检索结果作答。"
       : "若用户询问历史笔记、账本记录或跨插件信息，可按需主动调用 host__search_vault 检索全库。";
 
@@ -1373,14 +1389,17 @@ class AgentRuntime {
       ? `\n\n## 用户附加指令\n${chatSettings.customSystemPrompt.trim()}`
       : "";
 
-    const sections: string[] = [
-      preset.prompt,
-      [
-        "## 可用插件技能索引（渐进式披露）",
-        "在执行专业领域任务前，若下方技能相关且尚未在显式挂载技能中提供，请先调用 `host__read_skill` 读取完整规范：",
-        skillIndexLines,
-      ].join("\n"),
-    ];
+    const sections: string[] = [preset.prompt];
+
+    if (!isCliMode) {
+      sections.push(
+        [
+          "## 可用插件技能索引（渐进式披露）",
+          "在执行专业领域任务前，若下方技能相关且尚未在显式挂载技能中提供，请先调用 `host__read_skill` 读取完整规范：",
+          skillIndexLines,
+        ].join("\n")
+      );
+    }
 
     if (explicitSkillsSection) {
       sections.push(explicitSkillsSection);
@@ -1618,13 +1637,6 @@ class AgentRuntime {
     const val = useAiStore.getState().selectedModelValue;
     const [providerId, modelId] = val.split("::");
     const providers = useSettingsStore.getState().providers;
-    const isProviderReady = (p: AiProviderView): boolean =>
-      p.enabled &&
-      (p.hasApiKey ||
-        p.mode === "local" ||
-        p.id === "ollama" ||
-        p.baseUrl.includes("localhost") ||
-        p.baseUrl.includes("127.0.0.1"));
 
     const exact = providers.find((p) => p.id === providerId);
     const provider =
@@ -1673,16 +1685,7 @@ class AgentRuntime {
 
     aiStore.setIsStreaming(true);
 
-    const isLocalProvider = Boolean(
-      provider &&
-        (provider.mode === "local" ||
-          provider.id === "ollama" ||
-          provider.baseUrl.includes("localhost") ||
-          provider.baseUrl.includes("127.0.0.1"))
-    );
-    const canUseLiveLlm = Boolean(
-      provider && provider.enabled && (provider.hasApiKey || isLocalProvider)
-    );
+    const canUseLiveLlm = isProviderReady(provider);
 
     const turnStartedAt = performance.now();
 
@@ -1717,7 +1720,7 @@ class AgentRuntime {
           ? "当前尚未配置可用的 AI 模型商。请前往「系统设置 → AI 模型配置」添加并启用模型商。"
           : !provider.enabled
           ? `当前选中的模型商「${provider.name}」已停用。请前往「系统设置 → AI 模型配置」重新启用或切换其他模型。`
-          : `尚未配置「${provider.name}」的 API Key。请前往「系统设置 → AI 模型配置」填写密钥，或切换至本地 Ollama / LM Studio 模型。`;
+          : `尚未配置「${provider.name}」的 API Key。请前往「系统设置 → AI 模型配置」填写密钥，或切换至本地 Ollama / LM Studio 模型或本机订阅 CLI。`;
 
         useAiStore.getState().updateMessage(sessionId, assistantMsgId, (m) => ({
           ...m,
@@ -1846,13 +1849,17 @@ class AgentRuntime {
         this.attachSkillBadge(sessionId, assistantMsgId, item.skillBadge);
       }
     }
+    const isCliMode = provider.mode === "cli" || isCliProtocol(provider.protocol);
     const systemPrompt = this.buildSystemPrompt(
       { attachActiveContext, forceVaultSearch },
       activeContext,
       chatSettings,
-      safeAttached
+      safeAttached,
+      isCliMode
     );
-    const { tools, llmNameToOriginal } = this.buildAgentTools(sessionId, assistantMsgId);
+    const { tools, llmNameToOriginal } = isCliMode
+      ? { tools: [] as AgentTool<any>[], llmNameToOriginal: new Map<string, string>() }
+      : this.buildAgentTools(sessionId, assistantMsgId);
     const resolveOriginalToolName = (llmName: string): string =>
       llmNameToOriginal.get(llmName) ?? llmName;
 
@@ -2207,7 +2214,7 @@ class AgentRuntime {
         }
       } else {
         setReply(
-          `已解析出 ${items.length} 笔明细，但当前未启用「记账本 Ledger」插件。请前往插件市场启用后再写入。`
+          `已解析出 ${items.length} 笔明细，但当前未启用「记账本 Ledger」应用。请前往扩展市场启用后再写入。`
         );
       }
       return;
@@ -2452,29 +2459,25 @@ class AgentRuntime {
     const settingsStore = useSettingsStore.getState();
     const { provider, modelId, label } = this.resolveSelectedModel();
 
-    const isLocalProvider = Boolean(
-      provider &&
-        (provider.mode === "local" ||
-          provider.id === "ollama" ||
-          provider.baseUrl.includes("localhost") ||
-          provider.baseUrl.includes("127.0.0.1"))
-    );
-    const canUseLiveLlm = Boolean(
-      provider && provider.enabled && (provider.hasApiKey || isLocalProvider)
-    );
+    const canUseLiveLlm = isProviderReady(provider);
 
     if (!canUseLiveLlm || !provider) {
       if (settingsStore.allowOfflineDemoMode) {
         return this.runInlineDemoGenerate(request, label);
       }
       throw new Error(
-        "尚未配置当前模型的 API Key，请先在「系统设置 → AI 模型配置」填写密钥。"
+        "尚未配置当前模型的 API Key，请先在「系统设置 → AI 模型配置」填写密钥，或启用本地模型 / 本机订阅 CLI。"
       );
     }
 
     if (request.kind === "image") {
       if (!request.image?.dataUrl?.trim()) {
         throw new Error("未检测到可识别的图片内容，请先选择或插入有效图片。");
+      }
+      if (provider.mode === "cli" || isCliProtocol(provider.protocol)) {
+        throw new Error(
+          "当前本机 CLI 无头纯文本桥接暂不支持直接传图，请切换多模态 API 模型（如 GPT-4.1 / Claude / Gemini API）或改用文字描述。"
+        );
       }
       if (isKnownTextOnlyModel(modelId)) {
         throw new Error(buildVisionUnsupportedMessage(modelId));
@@ -2728,16 +2731,7 @@ class AgentRuntime {
     const transcript = buildCompactionTranscript(session.messages, isEn);
 
     const { provider, label } = this.resolveSelectedModel();
-    const isLocalProvider = Boolean(
-      provider &&
-        (provider.mode === "local" ||
-          provider.id === "ollama" ||
-          provider.baseUrl.includes("localhost") ||
-          provider.baseUrl.includes("127.0.0.1"))
-    );
-    const canUseLiveLlm = Boolean(
-      provider && provider.enabled && (provider.hasApiKey || isLocalProvider)
-    );
+    const canUseLiveLlm = isProviderReady(provider);
 
     let summaryBody = "";
     let usedLlm = false;

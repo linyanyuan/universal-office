@@ -1,0 +1,50 @@
+{
+  "id": "com.uoffice.theme.monochrome-edge",
+  "kind": "theme",
+  "name": "极锋黑白",
+  "nameEn": "Monochrome Edge",
+  "tagline": "当代美术馆级纯粹黑白对比与锐利边界，日间纯黑焦点、夜间真黑电蓝，强光与演示皆清晰",
+  "description": "舍弃多余色相装饰，以极高对比度纯黑白灰阶与清晰边线雕刻界面结构：日间以纯黑控件呈现建筑级克制锋芒，夜间采用真黑 OLED 基底配高可读电光蓝焦点，兼顾强光投影、大屏展示与无障碍清晰度。纯声明式主题包，零脚本、零权限。",
+  "category": "高对比度",
+  "tags": [
+    "高对比度",
+    "纯粹黑白",
+    "无障碍",
+    "大屏清晰",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#FFFFFF",
+    "#171717",
+    "#0070F3",
+    "#000000"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.monochrome-edge/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：推出日间「画廊纯白墨黑」与夜间「OLED 真黑电蓝」双模式高对比主题\n- 强化文字与边框边界清晰度，适应强光办公与视觉无障碍需求",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 1811,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.monochrome-edge-1.0.0.uop",
+  "sha256": "4aefb0c2bacd062479878ee0f672056aeae4968a8d99a27f691d20a723ee4266",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

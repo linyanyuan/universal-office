@@ -410,9 +410,9 @@ sequenceDiagram
 
 ## 7. 插件市场分发协议（轻量化无锁设计）
 
-> 详细三阶段部署架构、国内外加速策略（GitHub Releases + R2/OSS CDN）、PR 自动化审核流与后续改造清单见独立规划文档：[plugin-marketplace-deployment.md](./plugin-marketplace-deployment.md)。
+> 双通道一键投稿流程（Cloudflare Worker 免登录网关 + GitHub PAT 自动 Fork 提 PR）、镜像加速、D1 统计与治理及后续演进清单见独立文档：[plugin-marketplace-deployment.md](./plugin-marketplace-deployment.md)。
 
-市场索引采用静态 JSON（前期可直接托管在 GitHub Releases / Cloudflare R2 / 自建静态目录，后期无缝接后端）：
+市场索引默认通过 `https://market.universaloffice.cc/mirror/dist/registry.json` 拉取（备用 GitHub raw 地址，支持多源切换与离线缓存）：
 
 ```json
 {

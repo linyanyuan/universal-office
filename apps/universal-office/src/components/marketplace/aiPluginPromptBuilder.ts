@@ -7,7 +7,8 @@ export type AiPluginCapabilityId =
   | "ai"
   | "notesRead"
   | "files"
-  | "network";
+  | "network"
+  | "overlay";
 
 export interface AiPluginPromptInput {
   name: string;
@@ -16,6 +17,106 @@ export interface AiPluginPromptInput {
   category: PluginCategory;
   capabilities: AiPluginCapabilityId[];
   networkDomain?: string;
+}
+
+export interface ThemeStarterPromptInput {
+  name?: string;
+  nameEn?: string;
+  pluginId?: string;
+  description?: string;
+  category?: string;
+}
+
+export interface AiIconDesignPromptInput {
+  name: string;
+  description?: string;
+  kind: "plugin" | "skill" | "theme";
+  locale?: "zh-CN" | "en-US";
+}
+
+export function buildAiIconDesignPrompt(
+  input: AiIconDesignPromptInput
+): string {
+  const isEn = input.locale === "en-US";
+  const kind = input.kind;
+  const fallbackName =
+    kind === "skill"
+      ? isEn
+        ? "AI Productivity Skill"
+        : "我的 AI 技能"
+      : kind === "theme"
+      ? isEn
+        ? "Custom Workspace Theme"
+        : "我的外观主题"
+      : isEn
+      ? "Workspace App"
+      : "我的效率应用";
+  const cleanName = input.name.trim() || fallbackName;
+  const cleanDesc =
+    input.description?.trim() ||
+    (kind === "skill"
+      ? isEn
+        ? "A focused AI workflow skill that transforms, summarizes, or reviews user content."
+        : "一个帮助用户高效提炼、结构化处理或审查内容的 AI 办公技能。"
+      : kind === "theme"
+      ? isEn
+        ? "A balanced desktop and mobile color theme with harmonious contrast."
+        : "一套兼顾浅色与深色阅读层次、克制护眼的界面外观主题。"
+      : isEn
+      ? "A clean, local-first office utility inside Universal Office."
+      : "一个简洁实用的本地优先办公应用工具。");
+
+  if (isEn) {
+    const kindLabel =
+      kind === "skill" ? "AI Skill" : kind === "theme" ? "Theme Pack" : "App";
+    const styleGuidance =
+      kind === "theme"
+        ? `- Use a full-canvas rounded Squircle backdrop (\`<rect width="48" height="48" rx="12" .../>\`) or balanced layered geometric color-swatch emblem expressing the theme's signature hues, keeping an \`8px\` safe margin around the central foreground motif (within \`[8, 40]\`).`
+        : `- Use a modern desktop App-Store style full-canvas rounded Squircle backdrop (\`<rect width="48" height="48" rx="12" .../>\`) with a tasteful solid color or subtle diagonal \`<linearGradient>\`, paired with a centered high-contrast geometric foreground motif (keep an \`8px\` safe padding on all four sides, staying inside \`[8, 40]\`).`;
+
+    return `You are a senior desktop icon designer creating an exclusive vector icon for a Universal Office ${kindLabel}.
+
+## Extension Context
+- Type: ${kindLabel}
+- Name: ${cleanName}
+- Purpose: ${cleanDesc}
+
+## Visual Design Requirements
+- Canvas: \`48×48\` pure static SVG (\`xmlns="http://www.w3.org/2000/svg"\`, \`viewBox="0 0 48 48"\`).
+- Semantic originality: Choose a distinctive, tasteful brand color palette and a clean, iconic geometric symbol derived directly from "${cleanName}" and its purpose. Do NOT use generic puzzle pieces or default sparkle stars.
+${styleGuidance}
+- Multi-size legibility: Keep shapes bold and uncluttered (2–5 clean paths/primitives) so the icon looks crisp both at \`48px\` in the Extensions Marketplace and downscaled to \`18px\` in the sidebar/tabs.
+
+## Strict Host Security & Output Rules
+- Output ONLY the raw \`<svg ...>...</svg>\` markup (no markdown fences, no commentary).
+- Pure static SVG only: FORBID \`<script>\`, \`<foreignObject>\`, \`<animate>\`, \`<set>\`, \`xlink:href\`, inline event handlers (\`on*\`), \`javascript:\`, \`vbscript:\`, \`data:text/html\`, \`<!DOCTYPE>\`, \`<!ENTITY>\`, \`@import\`, external \`url(...)\`, \`http(s)://\` links (except the standard SVG \`xmlns\`), and external fonts.
+- Keep total file size under \`10 KB\`.`;
+  }
+
+  const kindLabel =
+    kind === "skill" ? "AI 技能" : kind === "theme" ? "外观主题" : "应用";
+  const styleGuidance =
+    kind === "theme"
+      ? `- 推荐使用现代桌面 App-Store 风格圆角 Squircle 满画布底板（\`<rect width="48" height="48" rx="12" .../>\`），在中心区域（四周预留 \`8px\` 安全边距，主体位于 \`[8, 40]\` 内）用简洁几何色块或叠层图形表达主题核心配色与氛围。`
+      : `- 推荐使用现代桌面 App-Store 风格圆角 Squircle 满画布底板（\`<rect width="48" height="48" rx="12" .../>\`，可用克制的高级纯色或柔和 \`<linearGradient>\`），搭配居中高对比度前景象征图形（四周预留 \`8px\` 安全边距，主体位于 \`[8, 40]\` 内）。`;
+
+  return `你是一名顶级桌面软件与品牌图标设计师，请为 Universal Office（万能办公）的以下${kindLabel}设计一枚专属矢量图标。
+
+## 扩展信息
+- 类型：${kindLabel}
+- 名称：${cleanName}
+- 用途简介：${cleanDesc}
+
+## 视觉设计要求
+- 画布规格：\`48×48\` 纯静态矢量 SVG，必须声明 \`xmlns="http://www.w3.org/2000/svg"\` 与 \`viewBox="0 0 48 48"\`。
+- 语义原创辨识度：根据「${cleanName}」的语义与用途，自主构思高辨识度的品牌主色配色与简洁几何象征图形；**严禁套用千篇一律的泛用拼图或默认星星**。
+${styleGuidance}
+- 多尺寸清晰锐利：控制在 2~5 个干净几何元素，避免过细碎线条，确保在扩展市场 \`48px\` 列表行展示饱满精致，缩放到侧栏 \`18px\` 时依然清晰可辨。
+
+## 严格安全与输出规范
+- **仅输出纯 \`<svg ...>...</svg>\` 源码**，不要附带任何解释文字或 Markdown 代码块围栏。
+- 严格遵守宿主安全 SVG 规范：严禁包含 \`<script>\`、\`<foreignObject>\`、\`<animate>\`/\`<set>\`、\`xlink:href\`、任何 \`on*\` 事件属性、\`javascript:\`/\`vbscript:\`/\`data:text/html\`、\`<!DOCTYPE>\`/\`<!ENTITY>\`、\`@import\`、外部 \`url(...)\`、任何外链 \`http(s)://\`（标准 SVG \`xmlns\` 声明除外）以及外部字体引用。
+- 体积控制在 \`10 KB\` 以内。`;
 }
 
 export function suggestPluginId(name: string): string {
@@ -34,6 +135,15 @@ export function suggestSkillPluginId(name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 28);
   return `com.community.skill.${ascii || "my-skill"}`;
+}
+
+export function suggestThemePluginId(name: string): string {
+  const ascii = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return `com.community.theme.${ascii || "my-theme"}`;
 }
 
 export function buildSkillMarkdownTemplate(
@@ -95,7 +205,13 @@ export function resolvePermissionsFromCapabilities(
       .replace(/^https?:\/\//i, "")
       .split("/")[0]
       .trim();
-    perms.add(`net:http:${cleanHost || "api.example.com"}`);
+    // Never silently inject placeholder domains like "api.example.com"
+    if (cleanHost && cleanHost.toLowerCase() !== "api.example.com") {
+      perms.add(`net:http:${cleanHost}`);
+    }
+  }
+  if (capabilities.includes("overlay")) {
+    perms.add("ui:overlay-window");
   }
   return Array.from(perms);
 }
@@ -132,11 +248,15 @@ export function buildAiPluginPrompt(input: AiPluginPromptInput): string {
 - \`skills/guide/SKILL.md\`：顶部必须包含 YAML Frontmatter（\`name\` 与 \`description\`），向内置 AI 助手说明何时及如何调用本插件工具。
 - \`vite.config.ts\`：保留模板内置的 \`globalThis.__UOFFICE_SHARED__\` 桥接插件，将 \`react\`、\`react-dom\`、\`react/jsx-runtime\`、\`@uoffice/plugin-sdk\` 映射为宿主共享实例，输出 ESM 到 \`ui/index.js\`。
 
-## 3. 插件专属图标设计规范（强烈推荐为插件设计独立 Logo）
-- 请根据插件主题「${name}」，在 \`assets/icon.svg\` 设计一枚**透明底、极简现代的 \`48×48\` 矢量线框/几何图标**（不要千篇一律套用默认星星或拼图）：
-  - 画布使用 \`viewBox="0 0 48 48"\`，**不要在 SVG 底层画不透明浅色背景方框**（宿主左侧活动栏、标签页与插件市场卡片本身已自带圆角底容器，再画底框会造成“方框套方框”且在暗色模式下发白突兀）；
-  - 前景使用 2~3 条清晰简洁的几何线条（描边建议 \`stroke-width="3.4"\` 左右，确保缩放到侧栏 \`18×18\` 与标签页 \`14×14\` 时依然清晰可辨），选用在浅色与深色背景下均有良好对比度的主题色（如 \`#2563EB\` / \`#0D9488\` / \`#D97706\`），严禁引用外链图片或外部字体，体积控制在 10 KB 以内。
-- 若暂不需要自定义 SVG，也可填写宿主内置 Lucide 图标名：\`timer | clock | calendar | check-square | list-todo | kanban | git-branch | table | database | calculator | bar-chart-3 | wallet | file-text | notebook-pen | pen-tool | bookmark | globe | code-2 | scan-text | music | film | compass | wrench | sparkles\`。
+## 3. 插件专属图标与上架元数据设计规范（强烈推荐打造高颜值上架卡片）
+- **专属图标（\`assets/icon.svg\`）**：请根据插件名称「${name}」与功能需求，自由构思高辨识度品牌色彩与简洁几何象征图形（**不要千篇一律套用泛用拼图或默认星星**），按现代桌面 App-Store 风格设计一枚 \`48×48\` 纯静态安全 SVG：
+  - 画布必须声明 \`xmlns="http://www.w3.org/2000/svg"\` 与 \`viewBox="0 0 48 48"\`；
+  - 推荐使用圆角 Squircle 满画布底板（\`<rect width="48" height="48" rx="12" .../>\`，可配克制纯色或柔和 \`<linearGradient>\`）+ 居中高对比前景主体，四周预留 \`8px\` 安全边距（主体位于 \`[8, 40]\` 内），兼顾扩展市场 \`48px\` 展示质感与侧栏 \`18px\` 清晰锐利；
+  - 严格遵守宿主安全 SVG 规范：严禁 \`<script>\`、\`<foreignObject>\`、\`<animate>\`/\`<set>\`、\`xlink:href\`、\`on*\` 事件属性、外链 \`url()\` / \`http(s)://\` 与外部字体，体积控制在 10 KB 以内。
+  - 若暂不需要自定义 SVG，也可填写宿主内置 Lucide 图标名：\`timer | clock | calendar | check-square | list-todo | kanban | git-branch | table | database | calculator | bar-chart-3 | wallet | file-text | notebook-pen | pen-tool | bookmark | globe | code-2 | scan-text | music | film | compass | wrench | sparkles\`。
+- **上架元数据同步提供**：请同时在交付说明与 \`manifest.json\` 中准备好：
+  - 精炼 **1 行 \`tagline\`（≤ 24 字）**：突出核心价值，供扩展市场无框双列列表行清晰展示；
+  - 结构化 **\`description\`**（2~4 句功能亮点）与 **\`changelog\`**（本次版本变更要点）：供扩展全页详情页完整呈现。
 
 ## 4. HostContext 核心 API 速查（仅可使用以下能力）
 \`\`\`ts
@@ -150,9 +270,10 @@ ctx.ui.toast(msg, "info" | "success" | "warning" | "error")
 ctx.ui.confirm({ title, description, destructive })
 ctx.ui.registerCommand(id, handler) / openAiSidebar(prompt) / openView(pluginId, viewId)
 ctx.ui.getTheme() / onThemeChange(cb) / getLocale?.() / onLocaleChange?.(cb)
+ctx.ui.overlay?.{ supported, open({ id, viewId, width, height, x?, y?, alwaysOnTop?, clickThrough?, skipTaskbar?, focusable?, params? }), close(id), closeAll(), list(), setClickThrough(id, bool), setAlwaysOnTop(id, bool), setBounds(id, bounds), startDragging(id), updateParams?(id, params) } // 需权限 ui:overlay-window，仅桌面端支持
 ctx.ai.registerTool({ name, description, parameters, riskLevel: "read" | "write" | "destructive", describeAction?, execute(args, signal) })
 ctx.ai.registerContextProvider({ id, getSummary })
-ctx.ai.inlineGenerate?.({ kind: "text" | "table" | "image", instruction, content, signal, onDelta })
+ctx.ai.inlineGenerate?.({ kind: "text" | "table" | "image", instruction, content?, image?, tableSelection?, docTitle?, signal?, onDelta?: (delta, fullText) => void })
 ctx.events.emit(event, payload) / on(event, listener)
 ctx.net.fetch(url, { method, headers, body })         // 需在 permissions 声明 net:http:<domain>
 ctx.crossPlugin.call(targetPluginId, method, payload) / expose(method, handler)
@@ -160,23 +281,28 @@ ctx.crossPlugin.call(targetPluginId, method, payload) / expose(method, handler)
 
 ## 5. 必须严守的跨端与安全红线
 1. **零 Node.js 与原生依赖**：严禁引入 \`fs\`、\`path\`、\`os\`、\`child_process\`、\`crypto\`、\`http\`、\`sqlite3\`、\`sharp\` 等模块；持久化/文件/网络一律走 \`ctx.*\` 或浏览器 Web API / WASM。
-2. **禁止 HTML5 原生 \`draggable\`**：Windows WebView2 会拦截 HTML5 拖拽导致无响应；列表排序或拖拽必须用 Pointer Events（\`onPointerDown/Move/Up\`）。
-3. **浮层菜单必须使用 \`createPortal(node, document.body)\`**：宿主工作区设置了 \`overflow: hidden\`，局部绝对定位弹窗会被裁切。
-4. **全面使用 \`--uo-*\` 语义主题变量**：严禁硬编码 \`#fff\` / \`#000\`，使用 \`--uo-bg-app\`、\`--uo-bg-surface\`、\`--uo-bg-subtle\`、\`--uo-border\`、\`--uo-text-primary\`、\`--uo-text-secondary\`、\`--uo-accent\`、\`--uo-success\`、\`--uo-warning\`、\`--uo-error\`，确保浅色/深色自动适配。
-5. **AI 写操作必须提供 \`describeAction\`**：所有 \`riskLevel: "write" | "destructive"\` 工具必须返回 \`{ title, summary, items }\`，经用户确认后才落盘。
-6. **彻底清理副作用**：\`activate(ctx)\` 返回的所有 \`Disposable\` 必须在 \`deactivate()\` 中全部 \`.dispose()\`。
-7. **兼顾桌面与手机**：根据 \`layoutMode === "mobile"\` 做好窄屏单列自适应，核心交互不依赖悬停（hover）。
-
-8. **快捷键与快捷圆盘统一交由宿主托管**：
+2. **根容器必须显式撑满宽高（防白屏/裁切）**：\`MainView\` 最外层根容器必须设置 \`width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0; box-sizing: border-box;\`；**若根容器使用 CSS 容器查询（\`container-type: inline-size\` / \`container: ... / inline-size\`），务必同时声明 \`width: 100%; flex: 1;\`**，否则在弹性布局下固有宽度会坍缩为 \`0px\` 导致白屏。
+3. **禁止 HTML5 原生 \`draggable\`，桌面外部拖入须兼容原生事件**：Windows WebView2 会拦截 HTML5 拖拽导致无响应——应用内排序/拖拽必须用 Pointer Events（\`onPointerDown/Move/Up\`）；外部文件拖入在桌面端会被 Tauri 原生截获，**务必以 \`ctx.files.pickFile(...)\` 作为主入口**（如需支持桌面拖入，可额外监听 \`ctx.events.on("host:native-file-drag", ...)\` 并配合 \`ctx.files.readDroppedImage\` / \`ctx.files.readDroppedTextFile\`）。
+4. **浮层菜单必须使用 \`createPortal(node, document.body)\`**：宿主工作区设置了 \`overflow: hidden\`，局部绝对定位弹窗会被裁切。
+5. **全面使用真实存在的 \`--uo-*\` 语义主题变量与可选中正文**：严禁硬编码 \`#fff\` / \`#000\`，仅使用宿主实际定义的变量：\`--uo-bg-app\`、\`--uo-bg-surface\`、\`--uo-bg-subtle\`、\`--uo-bg-muted\`、\`--uo-bg-elevated\`、\`--uo-border\`、\`--uo-text-primary\`、\`--uo-text-secondary\`、\`--uo-text-muted\`、\`--uo-accent\`、\`--uo-accent-soft\`、\`--uo-success\`、\`--uo-warning\`、\`--uo-error\`、\`--uo-font-ui\`、\`--uo-font-mono\`（**不要编造不存在的 \`--uo-border-subtle\` / \`--uo-bg-hover\`**）；宿主默认全局 \`user-select: none\`，正文/结果/代码区域请显式加 \`user-select: text\`。
+6. **AI 写操作必须提供 \`describeAction\`**：所有 \`riskLevel: "write" | "destructive"\` 工具必须返回 \`{ title, summary, items }\`，经用户确认后才落盘。
+7. **彻底清理副作用**：\`activate(ctx)\` 返回的所有 \`Disposable\` 必须在 \`deactivate()\` 中全部 \`.dispose()\`。
+8. **兼顾桌面与手机**：根据 \`layoutMode === "mobile"\` 做好窄屏单列自适应，核心交互不依赖悬停（hover）。
+9. **快捷键与快捷圆盘统一交由宿主托管**：
    - 为高频操作在 \`manifest.json\` 的 \`contributes.commands\` 声明 \`{ id, title, shortcut?, icon?, category? }\`（可选在 \`contributes.radialCommands\` 列出 4~6 个默认圆盘槽位 ID），并在 \`activate(ctx)\` 中通过 \`ctx.ui.registerCommand(id, handler)\` 注册执行逻辑。
    - 宿主会自动把声明的命令接入 **「系统设置 → 快捷键与快捷圆盘」**（支持用户自定义改键与冲突检测）、\`Ctrl+K\` 命令面板以及上下文快捷圆盘。
    - **严禁插件在 \`window\` 上私自监听全局快捷键**（局部编辑器内的 \`Ctrl+S\`/\`Ctrl+Z\` 必须限定在插件根容器内且不拦截输入框）；默认 \`shortcut\` 须用跨平台 \`Mod\` 写法（如 \`Mod+Shift+E\`），**禁止占用系统与宿主保留键**（\`Alt+Space\`、\`Ctrl+Space\`、\`Alt+F4\`、\`Alt+Q\`、\`Mod+K\`、\`Mod+,\`）。
+10. **桌面透明置顶浮窗严禁使用 \`window.documentPictureInPicture\` 或 \`window.open\`**：
+    - Tauri WebView2 不支持浏览器文档画中画 API；如需桌面悬浮窗（如卡片绳子、迷你计时器），须声明 \`ui:overlay-window\` 权限、在 \`views\` 中单独导出透明背景视图（根容器 \`background: transparent\`），并通过 \`ctx.ui.overlay?.open(...)\` 拉起，跨窗口数据同步走 \`ctx.storage\` + \`ctx.events\`；务必判断 \`ctx.ui.overlay?.supported\` 对浏览器/Android 做优雅降级。
+11. **最小权限与正式 ID 自查（交付前必做）**：
+    - 打包前核对 \`manifest.json\` 的 \`permissions\`，**删除代码中未实际使用的权限**，严禁残留 \`net:http:api.example.com\` 等示例占位符域名（额外高权限会导致安装警告并在市场审核时转人工复核）；若 \`manifest.id\` 仍为默认占位符 \`com.community.my-plugin\`，正式发布前务必改为专属反向域名 ID。
 
 ## 6. 交付与验证步骤
 1. 实现上述全部源码文件并保持 TypeScript 严格模式 0 报错；
 2. 运行 \`npm install && npm run typecheck && npm run build\` 产出 \`ui/index.js\` 与 \`ui/style.css\`；
 3. 运行 \`npm run pack\` 校验并生成 \`<pluginId>-<version>.uop\` 安装包和 SHA-256；
-4. 告诉我如何运行 \`npm run dev\`（监听编译到 \`ui/\`），然后在 Universal Office「插件中心 → 开发者中心 → 选择本地插件目录」直接挂载目录自动热重载调试，确认无误后再点「打包发布」或拖入 \`.uop\`。
+4. **开发期热重载**：运行 \`npm run dev\`（监听编译到 \`ui/\`），在 Universal Office「扩展市场 → 开发者中心 → 本地调试与成包测试 → 源码目录热重载」中选择插件目录挂载，保存代码即自动热刷新；
+5. **发版前 \`.uop\` 验收**：运行 \`npm run pack\` 生成 \`<pluginId>-<version>.uop\` 与 SHA-256 后，切到「扩展市场 → 开发者中心 → 本地调试与成包测试 → 测试 \`.uop\` 安装包」，拖入或选择该 \`.uop\` 走真实体检与安装链路实测，确认无误后直接点「验收通过 · 直接发布」。
 `;
 }
 
@@ -299,28 +425,72 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
 
   export interface PluginManifest {
     schemaVersion: 1;
+    kind?: "plugin" | "skill" | "theme";
     id: string;
     name: string;
+    nameEn?: string;
     version: string;
     minHostVersion: string;
+    tagline?: string;
     description: string;
+    changelog?: string;
     icon?: string;
-    category?: "文档办公" | "财务效率" | "效率工具" | "思维创意" | "开发辅助" | "其他";
+    category?: string;
     sizeLabel?: string;
     author?: { name: string; url?: string };
     platforms: Platform[];
-    entry: { module: string; style?: string };
+    entry?: { module?: string; style?: string };
     contributes?: {
       views?: Array<{ id: string; title: string; icon: string; location: "sidebar"; mobileTab?: boolean }>;
+      fileHandlers?: Array<{ extensions: string[]; viewId: string; modes: Array<"view" | "edit">; priority?: number }>;
       commands?: Array<{ id: string; title: string; shortcut?: string; icon?: string; category?: string }>;
       radialCommands?: string[];
+      fonts?: Array<{ family: string; src: string; weight?: string }>;
       skills?: Array<{ id: string; path: string; name?: string; description?: string }>;
+      themes?: Array<{ id: string; label: string; labelEn?: string; modes: { light?: string; dark?: string }; previewSwatches?: string[] }>;
     };
     permissions: string[];
   }
 
   export interface Disposable { dispose(): void; }
   export interface OpenedFileHandle { handleId: string; name: string; extension: string; }
+  export interface DroppedImageData { path: string; name: string; mimeType: string; sizeBytes: number; dataUrl: string; }
+  export interface DroppedTextFileData { path: string; name: string; extension: string; sizeBytes: number; content: string; }
+
+  export interface InlineAiImageInput {
+    dataUrl: string;
+    mimeType?: string;
+    alt?: string;
+  }
+
+  export interface InlineAiTableSelection {
+    startRow: number;
+    endRow: number;
+    startCol: number;
+    endCol: number;
+    cellCount: number;
+    columnHeaders?: string[];
+    selectedCells?: string[][];
+    summary?: string;
+  }
+
+  export interface InlineAiRequest {
+    kind: "text" | "table" | "image";
+    instruction: string;
+    content?: string;
+    image?: InlineAiImageInput;
+    tableSelection?: InlineAiTableSelection;
+    docTitle?: string;
+    signal?: AbortSignal;
+    onDelta?: (delta: string, fullText: string) => void;
+  }
+
+  export interface InlineAiResult {
+    text: string;
+    modelLabel?: string;
+    mode: "replace" | "insert";
+    aborted?: boolean;
+  }
 
   export interface HostContext {
     readonly pluginId: string;
@@ -347,6 +517,8 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
       writeBinary(handle: OpenedFileHandle, data: Uint8Array): Promise<void>;
       pickFile(options: { extensions: string[]; multiple?: boolean }): Promise<OpenedFileHandle[]>;
       saveFileAs(options: { defaultName: string; data: Uint8Array }): Promise<OpenedFileHandle | null>;
+      readDroppedImage?(path: string): Promise<DroppedImageData>;
+      readDroppedTextFile?(path: string, options?: { extensions?: string[]; maxBytes?: number }): Promise<DroppedTextFileData>;
     };
     readonly ui: {
       toast(message: string, variant?: "info" | "success" | "warning" | "error"): void;
@@ -358,6 +530,31 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
       onThemeChange(cb: (theme: ThemeMode) => void): Disposable;
       getLocale?(): LocaleCode;
       onLocaleChange?(cb: (locale: LocaleCode) => void): Disposable;
+      readonly overlay?: {
+        readonly supported: boolean;
+        open(options: {
+          id: string;
+          viewId: string;
+          title?: string;
+          width: number;
+          height: number;
+          x?: number;
+          y?: number;
+          alwaysOnTop?: boolean;
+          clickThrough?: boolean;
+          skipTaskbar?: boolean;
+          focusable?: boolean;
+          params?: Record<string, unknown>;
+        }): Promise<{ windowId: string }>;
+        close(id: string): Promise<void>;
+        closeAll(): Promise<void>;
+        list(): Promise<string[]>;
+        setClickThrough(id: string, enabled: boolean): Promise<void>;
+        setAlwaysOnTop(id: string, enabled: boolean): Promise<void>;
+        setBounds(id: string, bounds: { x?: number; y?: number; width?: number; height?: number }): Promise<void>;
+        startDragging(id: string): Promise<void>;
+        updateParams?(id: string, params: Record<string, unknown>): Promise<void>;
+      };
     };
     readonly ai: {
       registerTool<TArgs extends Record<string, unknown> = Record<string, unknown>, TResult = unknown>(tool: {
@@ -372,6 +569,13 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
         id: string;
         getSummary(): Promise<{ title: string; entityType: string; snippet?: string; metadata?: Record<string, unknown> } | null>;
       }): Disposable;
+      registerSkill?(skill: {
+        id: string;
+        name: string;
+        description: string;
+        content: string;
+      }): Disposable;
+      inlineGenerate?(request: InlineAiRequest): Promise<InlineAiResult>;
     };
     readonly events: {
       emit(event: string, payload?: unknown): void;
@@ -428,17 +632,19 @@ const R = __bridge.react;
 export default R;
 export const {
   Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense,
-  cloneElement, createContext, createElement, createRef, forwardRef, isValidElement,
-  lazy, memo, startTransition, useCallback, useContext, useDebugValue, useDeferredValue,
-  useEffect, useId, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo,
-  useReducer, useRef, useState, useSyncExternalStore, useTransition, version
+  cache, cloneElement, createContext, createElement, createRef, forwardRef, isValidElement,
+  lazy, memo, startTransition, use, useActionState, useCallback, useContext, useDebugValue,
+  useDeferredValue, useEffect, useId, useImperativeHandle, useInsertionEffect, useLayoutEffect,
+  useMemo, useOptimistic, useReducer, useRef, useState, useSyncExternalStore, useTransition, version
 } = R;\`;
   }
   if (target === "react-dom" || target === "react-dom/client") {
     return \`\${guard}
 const RD = __bridge.reactDom;
 export default RD;
-export const { createPortal, flushSync, version } = RD;\`;
+export const {
+  createPortal, flushSync, preconnect, prefetchDNS, preinit, preload, useFormStatus, version
+} = RD;\`;
   }
   if (target === "react/jsx-runtime" || target === "react/jsx-dev-runtime") {
     return \`\${guard}
@@ -452,7 +658,9 @@ export const jsxDEV = J.jsxDEV ?? J.jsx;\`;
   return \`\${guard}
 const SDK = __bridge.pluginSdk;
 export default SDK;
-export const definePlugin = SDK.definePlugin ?? ((mod) => mod);\`;
+export const definePlugin = SDK.definePlugin ?? ((mod) => mod);
+export const UOFFICE_SHARED_GLOBAL = SDK.UOFFICE_SHARED_GLOBAL ?? "__UOFFICE_SHARED__";
+export const getHostSharedBridge = SDK.getHostSharedBridge ?? (() => __bridge);\`;
 }
 
 function uofficeSharedBridgePlugin(): Plugin {
@@ -470,6 +678,9 @@ function uofficeSharedBridgePlugin(): Plugin {
 
 export default defineConfig({
   plugins: [uofficeSharedBridgePlugin(), react()],
+  define: {
+    "process.env.NODE_ENV": JSON.stringify("production"),
+  },
   server: {
     cors: true,
     headers: { "Access-Control-Allow-Origin": "*" },
@@ -478,15 +689,19 @@ export default defineConfig({
     outDir: "ui",
     emptyOutDir: true,
     sourcemap: false,
+    cssCodeSplit: false,
     lib: {
       entry: "src/index.ts",
       formats: ["es"],
       fileName: () => "index.js",
+      cssFileName: "style",
     },
     rollupOptions: {
       output: {
-        assetFileNames: (info) =>
-          info.name && info.name.endsWith(".css") ? "style.css" : "assets/[name][extname]",
+        assetFileNames: (info) => {
+          const names = Array.isArray(info.names) ? info.names : info.name ? [info.name] : [];
+          return names.some((n) => n.endsWith(".css")) ? "style.css" : "assets/[name][extname]";
+        },
       },
     },
   },
@@ -510,6 +725,16 @@ const entryPath = path.join(root, manifest.entry?.module || "ui/index.js");
 if (!fs.existsSync(entryPath)) {
   console.error("[FAIL] Entry bundle missing. Run 'npm run build' first.");
   process.exit(1);
+}
+if (manifest.entry?.style) {
+  const stylePath = path.join(root, manifest.entry.style);
+  if (!fs.existsSync(stylePath)) {
+    console.error(\`[FAIL] Declared entry.style "\${manifest.entry.style}" not found. Import './style.css' in src/index.ts or remove entry.style from manifest.json.\`);
+    process.exit(1);
+  }
+}
+if (manifest.id === "com.community.my-plugin") {
+  console.warn('[WARN] manifest.id is still the default placeholder "com.community.my-plugin". Please change it to a unique reverse-domain ID before publishing.');
 }
 
 const files = [];
@@ -778,7 +1003,12 @@ export function MainView({ ctx, layoutMode }: PluginViewProps) {
 `;
 
   const styleCss = `.uo-plug-root {
+  flex: 1;
+  width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
   overflow-y: auto;
   background: var(--uo-bg-app, #ffffff);
   color: var(--uo-text-primary, #111315);
@@ -823,14 +1053,24 @@ description: ${description}
 1. 解压后用 Cursor / Claude Code / Antigravity / VS Code 打开本文件夹。
 2. 安装依赖：\`npm install\`
 3. 将目录内的 \`AI_PROMPT.md\` 发给你的 AI 编程助手，让它直接按需求补全代码。
-4. 本地目录自动热重载调试（推荐）：运行 \`npm run dev\`（实时监听编译输出到 \`ui/\`），在 Universal Office「插件中心 → 开发者中心」点击「选择本地插件目录」选中本项目文件夹，之后每次保存代码都会自动热重载。
-5. 调试无误后发布或打包：可直接在开发者中心点击「打包发布」提交到官方市场，或运行 \`npm run pack\` 生成 \`dist/${pluginId}-0.1.0.uop\`。
-6. 投稿上架官方市场：发布 \`.uop\` 到你的 GitHub Release，向 \`https://github.com/linyanyuan/universal-office-registry\` 提交 PR。
+4. **开发期热重载**：运行 \`npm run dev\`（实时监听编译输出到 \`ui/\`），在 Universal Office「扩展市场 → 开发者中心 → 本地调试与成包测试 → 源码目录热重载」中选择本项目文件夹挂载，保存代码即自动热刷新。
+5. **发版前 \`.uop\` 验收与发布**：运行 \`npm run pack\` 生成 \`dist/${pluginId}-0.1.0.uop\` 与 SHA-256 后，切到「扩展市场 → 开发者中心 → 本地调试与成包测试 → 测试 \`.uop\` 安装包」拖入或选择该 \`.uop\` 走真实体检与安装链路实测，确认无误后直接点「验收通过 · 直接发布」（也可从目录挂载卡片直接点击「打包发布」）。
+6. 投稿上架官方市场（可选手动方式）：推荐使用客户端一键双通道发布（免登录网关 / GitHub 自动 Fork 提 PR），也可自行托管 Release 后向 \`https://github.com/linyanyuan/universal-office-registry\` 提交 PR。
 `;
 
   const defaultIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
-  <rect x="8" y="8" width="32" height="32" rx="9" stroke="#2563EB" stroke-width="3.5"/>
-  <path d="M24 16v16M16 24h16" stroke="#2563EB" stroke-width="3.5" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="uo-starter-bg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="12" fill="url(#uo-starter-bg)"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="11.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <rect x="12" y="12" width="10.5" height="10.5" rx="3" fill="#FFFFFF"/>
+  <rect x="25.5" y="12" width="10.5" height="10.5" rx="3" fill="#FFFFFF" fill-opacity="0.55"/>
+  <rect x="12" y="25.5" width="10.5" height="10.5" rx="3" fill="#FFFFFF" fill-opacity="0.78"/>
+  <path d="M30.75 25.5v10.5M25.5 30.75H36" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
 </svg>
 `;
 
@@ -852,6 +1092,683 @@ description: ${description}
 
   return {
     fileName: `uoffice-plugin-${slug}-starter.zip`,
+    bytes: buildStoreZip(files),
+  };
+}
+
+// ============================================================================
+// Pure Declarative Theme Pack AI Master Prompt & Standalone Starter ZIP
+// ============================================================================
+
+const STANDALONE_THEME_PACK_SCRIPT = `#!/usr/bin/env node
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+
+const REQUIRED_COLOR_KEYS = [
+  "bgApp",
+  "bgSurface",
+  "bgSubtle",
+  "bgMuted",
+  "border",
+  "textPrimary",
+  "textSecondary",
+  "textMuted",
+  "accent",
+];
+
+const ALLOWED_COLOR_KEYS = new Set([
+  ...REQUIRED_COLOR_KEYS,
+  "bgHigh",
+  "bgHighest",
+  "accentSoft",
+  "accentContainer",
+  "onAccentContainer",
+  "success",
+  "warning",
+  "error",
+]);
+
+function isSafeColorLiteral(raw) {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  if (s.startsWith("#")) {
+    const hex = s.slice(1);
+    return (hex.length === 3 || hex.length === 4 || hex.length === 6 || hex.length === 8) && /^[0-9a-fA-F]+$/.test(hex);
+  }
+  const lower = s.toLowerCase();
+  const funcs = [
+    ["rgb(", false],
+    ["rgba(", false],
+    ["hsl(", true],
+    ["hsla(", true],
+    ["oklch(", true],
+  ];
+  for (const [prefix, allowAngle] of funcs) {
+    if (lower.startsWith(prefix) && lower.endsWith(")")) {
+      const inner = lower.slice(prefix.length, -1).trim();
+      if (!inner || inner.includes("//") || inner.includes(",,") || inner.includes("..") || !/[0-9]/.test(inner)) {
+        return false;
+      }
+      const cleaned = allowAngle
+        ? inner
+            .replaceAll("grad", "")
+            .replaceAll("turn", "")
+            .replaceAll("deg", "")
+            .replaceAll("rad", "")
+            .replaceAll("none", "0")
+        : inner.replaceAll("none", "0");
+      if (!/[0-9]/.test(cleaned)) return false;
+      return /^[0-9.%,/\\s]+$/.test(cleaned);
+    }
+  }
+  return false;
+}
+
+function fail(msg) {
+  console.error(\`[FAIL] \${msg}\`);
+  process.exit(1);
+}
+
+const root = process.cwd();
+const manifestPath = path.join(root, "manifest.json");
+if (!fs.existsSync(manifestPath)) {
+  fail("Missing manifest.json");
+}
+
+let manifest;
+try {
+  manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+} catch (err) {
+  fail(\`Invalid manifest.json: \${err.message}\`);
+}
+
+if (manifest.schemaVersion !== 1) fail("manifest.schemaVersion must be 1");
+if (manifest.kind !== "theme") fail('manifest.kind must be "theme"');
+if (typeof manifest.id !== "string" || !/^[a-z0-9][a-z0-9.-]{2,63}$/.test(manifest.id)) {
+  fail("manifest.id must be a valid reverse-domain identifier (lowercase letters, digits, dots, hyphens)");
+}
+if (typeof manifest.version !== "string" || !manifest.version.trim()) {
+  fail("manifest.version is required");
+}
+if (!Array.isArray(manifest.permissions) || manifest.permissions.length > 0) {
+  fail("Pure declarative theme packages must declare permissions: []");
+}
+if (manifest.entry?.module) {
+  fail("Theme packages cannot declare entry.module (pure declarative JSON only)");
+}
+
+const themes = manifest.contributes?.themes;
+if (!Array.isArray(themes) || themes.length === 0) {
+  fail("manifest.contributes.themes must be a non-empty array");
+}
+
+function resolveInsideRoot(relPath) {
+  const normalized = relPath.replace(/\\\\/g, "/").replace(/^\\.\\//, "");
+  const abs = path.resolve(root, normalized);
+  const rel = path.relative(root, abs);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    fail(\`Path escapes project root: \${relPath}\`);
+  }
+  return { abs, norm: normalized };
+}
+
+const ALLOWED_ARTWORK_FITS = new Set(["cover", "contain", "tile"]);
+const ALLOWED_ARTWORK_SLOTS = new Set([
+  "top-left",
+  "top-center",
+  "top-right",
+  "bottom-left",
+  "bottom-center",
+  "bottom-right",
+  "brand-badge",
+]);
+const ALLOWED_ARTWORK_EXTS = new Set([".png", ".webp", ".jpg", ".jpeg", ".svg"]);
+const MAX_ARTWORK_BYTES = 4 * 1024 * 1024;
+
+function validateArtworkAsset(relPath, ownerLabel) {
+  if (typeof relPath !== "string" || !relPath.trim()) {
+    fail(\`\${ownerLabel}: asset path must be a non-empty string\`);
+  }
+  const clean = relPath.trim().replace(/\\\\/g, "/");
+  if (/^https?:\\/\\/|^data:/i.test(clean) || clean.includes("..") || !clean.startsWith("assets/")) {
+    fail(\`\${ownerLabel}: artwork asset must be a local path strictly under assets/: \${relPath}\`);
+  }
+  const ext = path.extname(clean).toLowerCase();
+  if (!ALLOWED_ARTWORK_EXTS.has(ext)) {
+    fail(\`\${ownerLabel}: unsupported artwork extension "\${ext}" (allowed: png, webp, jpg, jpeg, svg)\`);
+  }
+  const { abs, norm } = resolveInsideRoot(clean);
+  if (!fs.existsSync(abs)) {
+    fail(\`\${ownerLabel}: referenced artwork file missing: \${norm}\`);
+  }
+  const buf = fs.readFileSync(abs);
+  if (buf.length === 0 || buf.length > MAX_ARTWORK_BYTES) {
+    fail(\`\${ownerLabel}: artwork file must be > 0 B and <= 4 MB: \${norm}\`);
+  }
+  if (ext === ".svg") {
+    const svgText = buf.toString("utf8");
+    const sanitizedSvg = svgText.replace(
+      /\\bxmlns(?::(?:svg|xlink))?\\s*=\\s*(['"])https?:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink)\\1/gi,
+      ""
+    );
+    if (/<script\\b|<foreignObject\\b|<(?:animate|set)\\b|(?:^|[\\s<>/"'])on[a-z]+\\s*=|\\bxlink:href\\s*=|javascript:|vbscript:|<!DOCTYPE\\b|<!ENTITY\\b|@import\\b|https?:\\/\\//i.test(sanitizedSvg)) {
+      fail(\`\${ownerLabel}: SVG artwork fails security check: \${norm}\`);
+    }
+  }
+}
+
+function validatePaletteFile(relPath, expectedMode) {
+  const { abs, norm } = resolveInsideRoot(relPath);
+  if (!fs.existsSync(abs)) {
+    fail(\`Missing theme palette file: \${norm}\`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(abs, "utf8"));
+  } catch (err) {
+    fail(\`Invalid JSON in \${norm}: \${err.message}\`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    fail(\`\${norm}: root must be a JSON object\`);
+  }
+  if (parsed.mode !== expectedMode) {
+    fail(\`\${norm}: mode "\${String(parsed.mode)}" does not match expected "\${expectedMode}"\`);
+  }
+  if (!parsed.colors || typeof parsed.colors !== "object" || Array.isArray(parsed.colors)) {
+    fail(\`\${norm}: missing colors object\`);
+  }
+  for (const key of REQUIRED_COLOR_KEYS) {
+    if (!isSafeColorLiteral(parsed.colors[key])) {
+      fail(\`\${norm}: missing or invalid required color "\${key}"\`);
+    }
+  }
+  for (const [k, v] of Object.entries(parsed.colors)) {
+    if (!ALLOWED_COLOR_KEYS.has(k)) {
+      fail(\`\${norm}: unsupported color token "\${k}"\`);
+    }
+    if (!isSafeColorLiteral(v)) {
+      fail(\`\${norm}: unsafe color literal for "\${k}": \${String(v)}\`);
+    }
+  }
+  if (parsed.artwork !== undefined) {
+    if (!parsed.artwork || typeof parsed.artwork !== "object" || Array.isArray(parsed.artwork)) {
+      fail(\`\${norm}: artwork must be an object\`);
+    }
+    const art = parsed.artwork;
+    if (art.backgroundImage !== undefined) {
+      validateArtworkAsset(art.backgroundImage, \`\${norm} artwork.backgroundImage\`);
+    }
+    if (art.backgroundFit !== undefined && !ALLOWED_ARTWORK_FITS.has(art.backgroundFit)) {
+      fail(\`\${norm}: invalid artwork.backgroundFit "\${String(art.backgroundFit)}"\`);
+    }
+    if (art.backgroundOpacity !== undefined && (typeof art.backgroundOpacity !== "number" || art.backgroundOpacity < 0 || art.backgroundOpacity > 1)) {
+      fail(\`\${norm}: artwork.backgroundOpacity must be a number in [0, 1]\`);
+    }
+    if (art.surfaceGlassOpacity !== undefined && (typeof art.surfaceGlassOpacity !== "number" || art.surfaceGlassOpacity < 0.5 || art.surfaceGlassOpacity > 1)) {
+      fail(\`\${norm}: artwork.surfaceGlassOpacity must be a number in [0.5, 1]\`);
+    }
+    if (art.surfaceBlurPx !== undefined && (typeof art.surfaceBlurPx !== "number" || art.surfaceBlurPx < 0 || art.surfaceBlurPx > 24)) {
+      fail(\`\${norm}: artwork.surfaceBlurPx must be a number in [0, 24]\`);
+    }
+    if (art.decorations !== undefined) {
+      if (!Array.isArray(art.decorations) || art.decorations.length > 6) {
+        fail(\`\${norm}: artwork.decorations must be an array of at most 6 items\`);
+      }
+      for (let i = 0; i < art.decorations.length; i += 1) {
+        const d = art.decorations[i];
+        if (!d || typeof d !== "object") fail(\`\${norm}: artwork.decorations[\${i}] must be an object\`);
+        if (!ALLOWED_ARTWORK_SLOTS.has(d.slot)) {
+          fail(\`\${norm}: invalid artwork.decorations[\${i}].slot "\${String(d.slot)}"\`);
+        }
+        validateArtworkAsset(d.image, \`\${norm} artwork.decorations[\${i}].image\`);
+        if (d.widthPx !== undefined && (typeof d.widthPx !== "number" || d.widthPx < 16 || d.widthPx > 420)) {
+          fail(\`\${norm}: artwork.decorations[\${i}].widthPx must be in [16, 420]\`);
+        }
+        if (d.opacity !== undefined && (typeof d.opacity !== "number" || d.opacity < 0.05 || d.opacity > 1)) {
+          fail(\`\${norm}: artwork.decorations[\${i}].opacity must be in [0.05, 1]\`);
+        }
+        if (d.offsetX !== undefined && (typeof d.offsetX !== "number" || d.offsetX < -64 || d.offsetX > 64)) {
+          fail(\`\${norm}: artwork.decorations[\${i}].offsetX must be in [-64, 64]\`);
+        }
+        if (d.offsetY !== undefined && (typeof d.offsetY !== "number" || d.offsetY < -64 || d.offsetY > 64)) {
+          fail(\`\${norm}: artwork.decorations[\${i}].offsetY must be in [-64, 64]\`);
+        }
+      }
+    }
+  }
+}
+
+const seenThemeIds = new Set();
+for (const theme of themes) {
+  if (!theme || typeof theme !== "object") fail("Invalid entry in contributes.themes");
+  if (typeof theme.id !== "string" || !theme.id.trim()) fail("Each theme entry requires a non-empty id");
+  if (seenThemeIds.has(theme.id)) fail(\`Duplicate theme id "\${theme.id}"\`);
+  seenThemeIds.add(theme.id);
+  if (typeof theme.label !== "string" || !theme.label.trim()) fail(\`Theme "\${theme.id}" requires a label\`);
+  const modes = theme.modes;
+  if (!modes || (!modes.light && !modes.dark)) {
+    fail(\`Theme "\${theme.id}" must declare at least one of modes.light or modes.dark\`);
+  }
+  if (modes.light) validatePaletteFile(modes.light, "light");
+  if (modes.dark) validatePaletteFile(modes.dark, "dark");
+  if (Array.isArray(theme.previewSwatches)) {
+    for (const sw of theme.previewSwatches) {
+      if (!isSafeColorLiteral(sw)) {
+        fail(\`Theme "\${theme.id}" contains invalid previewSwatch: \${String(sw)}\`);
+      }
+    }
+  }
+}
+
+if (typeof manifest.icon === "string" && manifest.icon.endsWith(".svg")) {
+  const { abs, norm } = resolveInsideRoot(manifest.icon);
+  if (!fs.existsSync(abs)) {
+    fail(\`Declared icon missing: \${norm}\`);
+  }
+  const svgBuf = fs.readFileSync(abs);
+  if (svgBuf.length > 32 * 1024) {
+    fail(\`SVG icon exceeds 32 KB limit: \${norm}\`);
+  }
+  const svgText = svgBuf.toString("utf8");
+  const sanitizedSvg = svgText.replace(
+    /\\bxmlns(?::(?:svg|xlink))?\\s*=\\s*(['"])https?:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink)\\1/gi,
+    ""
+  );
+  if (/<script\\b|<foreignObject\\b|<(?:animate|set)\\b|(?:^|[\\s<>/"'])on[a-z]+\\s*=|\\bxlink:href\\s*=|javascript:|vbscript:|<!DOCTYPE\\b|<!ENTITY\\b|@import\\b|https?:\\/\\//i.test(sanitizedSvg)) {
+    fail(\`SVG icon fails security check (disallowed script/handler/foreignObject/external URL): \${norm}\`);
+  }
+}
+
+const files = [];
+const addFile = (rel) => {
+  const abs = path.join(root, rel);
+  if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+    files.push({ name: rel.replace(/\\\\/g, "/"), data: fs.readFileSync(abs) });
+  }
+};
+const walk = (dir) => {
+  const absDir = path.join(root, dir);
+  if (!fs.existsSync(absDir)) return;
+  for (const e of fs.readdirSync(absDir, { withFileTypes: true })) {
+    if (e.name.startsWith(".")) continue;
+    const rel = path.posix.join(dir, e.name);
+    if (e.isDirectory()) walk(rel);
+    else if (e.isFile()) addFile(rel);
+  }
+};
+
+addFile("manifest.json");
+walk("theme");
+walk("assets");
+files.sort((a, b) => a.name.localeCompare(b.name));
+
+const CRC_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  CRC_TABLE[i] = c >>> 0;
+}
+const crc32 = (b) => {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+const localParts = [];
+const centralParts = [];
+let offset = 0;
+for (const f of files) {
+  const nameBuf = Buffer.from(f.name, "utf8");
+  const deflated = zlib.deflateRawSync(f.data, { level: 9 });
+  const useDeflate = deflated.length < f.data.length;
+  const payload = useDeflate ? deflated : f.data;
+  const method = useDeflate ? 8 : 0;
+  const crc = crc32(f.data);
+
+  const lh = Buffer.alloc(30);
+  lh.writeUInt32LE(0x04034b50, 0);
+  lh.writeUInt16LE(20, 4);
+  lh.writeUInt16LE(0x0800, 6);
+  lh.writeUInt16LE(method, 8);
+  lh.writeUInt32LE(crc, 14);
+  lh.writeUInt32LE(payload.length, 18);
+  lh.writeUInt32LE(f.data.length, 22);
+  lh.writeUInt16LE(nameBuf.length, 26);
+  localParts.push(lh, nameBuf, payload);
+
+  const ch = Buffer.alloc(46);
+  ch.writeUInt32LE(0x02014b50, 0);
+  ch.writeUInt16LE(20, 4);
+  ch.writeUInt16LE(20, 6);
+  ch.writeUInt16LE(0x0800, 8);
+  ch.writeUInt16LE(method, 10);
+  ch.writeUInt32LE(crc, 16);
+  ch.writeUInt32LE(payload.length, 20);
+  ch.writeUInt32LE(f.data.length, 24);
+  ch.writeUInt16LE(nameBuf.length, 28);
+  ch.writeUInt32LE(offset, 42);
+  centralParts.push(ch, nameBuf);
+
+  offset += lh.length + nameBuf.length + payload.length;
+}
+
+const cd = Buffer.concat(centralParts);
+const eocd = Buffer.alloc(22);
+eocd.writeUInt32LE(0x06054b50, 0);
+eocd.writeUInt16LE(files.length, 8);
+eocd.writeUInt16LE(files.length, 10);
+eocd.writeUInt32LE(cd.length, 12);
+eocd.writeUInt32LE(offset, 16);
+
+const zipBuf = Buffer.concat([...localParts, cd, eocd]);
+const outDir = path.join(root, "dist");
+fs.mkdirSync(outDir, { recursive: true });
+const outFile = path.join(outDir, \`\${manifest.id}-\${manifest.version}.uop\`);
+fs.writeFileSync(outFile, zipBuf);
+const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+console.log(\`[PACKED] \${outFile}\`);
+console.log(\`  Files  : \${files.map((f) => f.name).join(", ")}\`);
+console.log(\`  Size   : \${zipBuf.length} bytes\`);
+console.log(\`  SHA-256: \${sha256}\`);
+`;
+
+export function buildThemeAiPrompt(input?: ThemeStarterPromptInput): string {
+  const name = input?.name?.trim() || "（由用户指定主题名称）";
+  const nameEn = input?.nameEn?.trim() || "（Optional English Name）";
+  const pluginId =
+    input?.pluginId?.trim() ||
+    (input?.nameEn?.trim() || input?.name?.trim()
+      ? suggestThemePluginId(input?.nameEn?.trim() || input?.name?.trim() || "")
+      : "com.community.theme.my-theme");
+  const category = input?.category?.trim() || "极简中性";
+  const desc =
+    input?.description?.trim() ||
+    "（请根据用户的色彩情绪、材质灵感、明暗偏好与使用场景从零原创设计；若用户尚未说明具体风格，请先用一句话简短询问其理想氛围或主色倾向，不要默认套用任何既有固定配色模板。）";
+
+  return `你是一名精通现代 UI 色彩系统、无障碍对比度与桌面/移动端界面层次设计的 Universal Office（万能办公）主题设计专家。
+请在当前目录为我设计并生成一个**纯声明式、零代码、零权限**的 Universal Office 外观主题包（\`kind: "theme"\`，\`permissions: []\`），并可直接打包为 \`.uop\` 安装包。
+
+## 1. 主题目标与创作方向（零预设偏见）
+- 主题名称：${name}
+- 英文名称：${nameEn}
+- 主题 ID：\`${pluginId}\`（反向域名格式，仅限小写字母、数字、点、连字符）
+- 主题分类：${category}（可选：\`极简中性 | 浅色护眼 | 深色极客 | 品牌配色 | 高对比度 | 季节插画\`）
+- 设计方向与需求：
+  ${desc}
+- **重要创作原则**：不要预设或照搬任何固定风格（例如不要默认强行输出泛黄纸张、青绿竹色或赛博紫粉），请严格依据上述设计方向独立推导色相、明度阶梯、饱和度克制策略与昼夜双模式情绪连贯性。
+
+## 2. 纯声明式 \`.uop\` 主题包结构（必须严格遵守）
+主题包**不包含任何 JavaScript 或自定义 CSS 文件**（严禁声明 \`entry.module\`），权限数组必须为空（\`permissions: []\`）：
+\`\`\`text
+.
+├── manifest.json        # 主题元数据与 contributes.themes[] 声明
+├── theme/
+│   ├── light.json       # 浅色模式色板（mode: "light"，可选 artwork 底图/挂饰配置）
+│   └── dark.json        # 深色模式色板（mode: "dark"，可选 artwork 底图/挂饰配置）
+├── assets/
+│   ├── icon.svg         # 48×48 透明底极简矢量图标
+│   └── ...              # （可选）本地底图与边角挂饰图片（png/webp/jpg/svg，单文件 ≤ 4 MB）
+└── scripts/
+    └── pack-theme.mjs   # 零依赖校验并打包 dist/<id>-<version>.uop
+\`\`\`
+
+### \`manifest.json\` 核心字段与多变体支持
+- 必填顶层字段：\`schemaVersion: 1\`、\`kind: "theme"\`、\`id\`、\`name\`、\`nameEn?\`、\`version\`、\`minHostVersion: "0.2.22"\`、\`description\`、\`icon: "assets/icon.svg"\`、\`category\`、\`author: { "name": "..." }\`、\`platforms: ["windows", "macos", "android"]\`、\`permissions: []\`。
+- \`contributes.themes[]\`（数组，**支持单包内提供多个主题变体**，例如标准版 + 高对比/柔和变体）：
+  \`\`\`json
+  "contributes": {
+    "themes": [
+      {
+        "id": "default-variant",
+        "label": "主题中文名",
+        "labelEn": "Theme Name",
+        "modes": {
+          "light": "theme/light.json",
+          "dark": "theme/dark.json"
+        },
+        "previewSwatches": ["#F8F9FA", "#FFFFFF", "#2563EB", "#141518"]
+      }
+    ]
+  }
+  \`\`\`
+  - 每个变体须有唯一 \`id\`、中英文名称 \`label\` / \`labelEn\`，并在 \`modes\` 中至少声明 \`light\` 或 \`dark\` 之一（强烈建议同时提供浅色与深色两套精心调校的色板）。
+  - \`previewSwatches\` 建议提供 4 个具代表性的安全色值（例如 \`[bgApp, bgSurface, accent, textPrimary]\` 或浅/深核心色带），用于市场卡片与详情页色板预览。
+
+## 3. 完整色板 Token 契约（9 必填 + 8 可选）
+每个 \`theme/*.json\` 必须遵循 \`{ "mode": "light" | "dark", "colors": { ... } }\` 结构，仅允许以下 **17 个白名单 Token**（出现未知键名或非法色值会被宿主校验拒绝；宿主保留的字体变量 \`--uo-font-*\` 与公文红头色 \`--uo-official-red\` 不可覆盖）：
+
+### 必填 Token（9 项，缺一不可）
+| Token | 映射宿主变量 | 界面职责与层级建议 |
+| :--- | :--- | :--- |
+| \`bgApp\` | \`--uo-bg-app\` | 应用最外层画布 / 活动栏 / 标题栏底色 |
+| \`bgSurface\` | \`--uo-bg-surface\` / \`--uo-bg-elevated\` | 主内容卡片、文档纸面、弹窗与主工作区表面 |
+| \`bgSubtle\` | \`--uo-bg-subtle\` | 侧边栏、工具栏、次级面板与弱化容器 |
+| \`bgMuted\` | \`--uo-bg-muted\` | 悬停底、标签底、输入框凹槽与中性分段背景 |
+| \`border\` | \`--uo-border\` | 1px 细分割线、卡片边框与输入描边 |
+| \`textPrimary\` | \`--uo-text-primary\` | 正文、标题与核心可读信息 |
+| \`textSecondary\` | \`--uo-text-secondary\` | 次级说明、标签文字与图标默认色 |
+| \`textMuted\` | \`--uo-text-muted\` | 占位符、辅助时间戳与弱提示 |
+| \`accent\` | \`--uo-accent\` / \`--color-office-blue\` | 品牌主强调色、主按钮、焦点环与激活态 |
+
+### 可选 Token（8 项，强烈建议显式精调而非依赖自动推导）
+| Token | 映射宿主变量 | 界面职责与层级建议 |
+| :--- | :--- | :--- |
+| \`bgHigh\` | \`--color-{mode}-surface-container-high\` | 高于 \`bgMuted\` 一级的容器层次 |
+| \`bgHighest\` | \`--color-{mode}-surface-container-highest\` | 最高级中性表面（如开关轨道、徽章底） |
+| \`accentSoft\` | \`--uo-accent-soft\` | 主强调色悬停 / 柔和态 |
+| \`accentContainer\` | \`--color-{mode}-secondary-container\` | 选中项胶囊、高亮标签与激活工具按钮背景 |
+| \`onAccentContainer\` | \`--color-{mode}-on-secondary-container\` | \`accentContainer\` 上的高对比文字与图标色 |
+| \`success\` | \`--uo-success\` | 成功 / 健康 / 在线状态语义色 |
+| \`warning\` | \`--uo-warning\` | 警告 / 提醒 / 待确认语义色 |
+| \`error\` | \`--uo-error\` | 错误 / 危险操作语义色 |
+
+## 3.5 可选声明式底图与边角挂饰（\`artwork\`，按浅色/深色独立配置）
+纯色主题可直接省略 \`artwork\` 字段；若希望打造水墨/季节/毛玻璃氛围主题，可在 \`theme/light.json\` 与 \`theme/dark.json\` 顶层分别添加可选 \`artwork\` 对象：
+\`\`\`json
+{
+  "mode": "light",
+  "colors": { "...": "..." },
+  "artwork": {
+    "backgroundImage": "assets/bg-light.webp",
+    "backgroundFit": "cover",
+    "backgroundOpacity": 0.9,
+    "surfaceGlassOpacity": 0.82,
+    "surfaceBlurPx": 8,
+    "decorations": [
+      {
+        "slot": "top-right",
+        "image": "assets/deco-light-0.svg",
+        "widthPx": 180,
+        "opacity": 0.9,
+        "offsetX": 0,
+        "offsetY": 0
+      },
+      {
+        "slot": "brand-badge",
+        "image": "assets/badge-light.svg",
+        "widthPx": 22,
+        "opacity": 0.95
+      }
+    ]
+  }
+}
+\`\`\`
+- **字段说明**：
+  - \`backgroundImage?\`：底图路径，严格限定为包内 \`assets/*\` 本地文件（支持 \`.png\` / \`.webp\` / \`.jpg\` / \`.jpeg\` / \`.svg\`）。
+  - \`backgroundFit?\`：\`"cover"\`（默认铺满）| \`"contain"\`（完整适应）| \`"tile"\`（无缝平铺）。
+  - \`backgroundOpacity?\`：底图不透明度，\`0\`–\`1\`（推荐 \`0.1\`–\`1\`，默认 \`0.9\`）。
+  - \`surfaceGlassOpacity?\`：主面板毛玻璃不透明度，\`0.5\`–\`1\`（推荐 \`0.55\`–\`0.96\`，设置底图时默认 \`0.82\`，兼顾底图透出与正文可读性）。
+  - \`surfaceBlurPx?\`：毛玻璃背景模糊半径，\`0\`–\`24\`（默认 \`8\` px）。
+  - \`decorations?\`：最多 **6** 个挂饰（宿主一律以 \`pointer-events: none\` 渲染，绝不拦截点击），每项支持：
+    - \`slot\`（7 个合法槽位）：\`"top-left"\` | \`"top-center"\` | \`"top-right"\` | \`"bottom-left"\` | \`"bottom-center"\` | \`"bottom-right"\` | \`"brand-badge"\`；
+    - \`image\`：严格限定为包内 \`assets/*\` 相对路径；
+    - \`widthPx?\`：逻辑宽度 \`16\`–\`420\` px（\`brand-badge\` 建议 \`18\`–\`28\` px）；
+    - \`opacity?\`：\`0.05\`–\`1\`（默认 \`1\`）；
+    - \`offsetX?\` / \`offsetY?\`：微调偏移 \`-64\`–\`64\` px（默认 \`0\`）。
+- **Artwork 安全红线**：
+  - **仅允许本地 \`assets/*\` 路径**，严禁 \`http(s)://\` 外链、\`data:\` 内联 URI 或 \`../\` 路径穿越；
+  - 单个图片资源体积 **≤ 4 MB**；
+  - 所有 \`.svg\` 挂饰或底图均须通过严格安全校验（严禁 \`<script>\`、\`<foreignObject>\`、\`<animate>\`/\`<set>\`、\`on*\` 事件属性、\`xlink:href\`、\`javascript:\`、\`<!DOCTYPE>\`、\`<!ENTITY>\`、\`@import\` 或外部 \`url(...)\`）。
+
+## 4. 安全色值字面量约束与 WCAG 对比度标准
+1. **安全色值白名单**：仅允许标准纯色字面量：\`#RGB\`、\`#RGBA\`、\`#RRGGBB\`、\`#RRGGBBAA\`、\`rgb(...)\`、\`rgba(...)\`、\`hsl(...)\`、\`hsla(...)\`、\`oklch(...)\`（**推荐统一使用 6 位 Hex \`#RRGGBB\`**，确保自动明度混色、防闪烁启动缓存与色板芯片展示最稳定）。
+   - **严禁**使用 \`var(...)\`、\`calc(...)\`、\`color-mix(...)\`、\`linear-gradient(...)\`、\`url(...)\` 或任何包含分号/注释的表达式。
+2. **WCAG AA / AAA 可读性硬指标**：
+   - \`textPrimary\` 对比 \`bgSurface\` 与 \`bgApp\`：**建议达到 AAA ≥ 7:1**（最低必须 ≥ 4.5:1）；
+   - \`textSecondary\` 对比 \`bgSurface\` 与 \`bgSubtle\`：**必须达到 AA ≥ 4.5:1**；
+   - \`textMuted\` 对比 \`bgSurface\`：**≥ 3.0:1**（辅助信息可辨识不发虚）；
+   - \`onAccentContainer\` 对比 \`accentContainer\`：**≥ 4.5:1**；
+   - 主按钮前景色（通常为 \`#FFFFFF\`）对比 \`accent\`：**≥ 4.5:1**（大字号/粗体控件最低 ≥ 3.0:1）；
+   - 表面层级遵循清晰单调的明度阶梯（浅色模式从 \`bgSurface\` → \`bgApp\`/\`bgSubtle\` → \`bgMuted\` → \`bgHigh\` → \`bgHighest\` 细腻递进；深色模式从 \`bgApp\` → \`bgSurface\` → \`bgSubtle\` → \`bgMuted\` → \`bgHigh\` → \`bgHighest\` 逐层抬升），避免死黑 \`#000000\` 刺眼高反差（高对比度无障碍主题除外）。
+
+## 5. 主题图标安全与视觉规范（\`assets/icon.svg\`）
+- 画布必须使用 \`viewBox="0 0 48 48"\` 且保持**透明底**（严禁绘制铺满画布的不透明浅色/深色方底，宿主图标槽位已自带圆角容器）。
+- 用简洁现代的 2~4 个几何色块或线条呼应主题核心色板，确保在 18×18 和 14×14 尺寸下依然清晰利落，文件体积 ≤ 10 KB。
+- **SVG 安全红线**：严禁包含 \`<script>\`、任何 \`on*\` 内联事件属性、\`<foreignObject>\`、外部 \`href\`/\`xlink:href\`、\`http(s)://\` 外链资源或外部字体引用。
+
+## 6. 本地热重载调试与一键打包交付
+1. **实时预览与热重载（零构建）**：
+   打开 Universal Office → **「开发者中心 → 设计外观主题 → 本地工程模式 → 挂载源码目录」**，选择当前主题工程目录挂载；此后每次编辑并保存 \`theme/light.json\` 或 \`theme/dark.json\`，宿主窗口会**即时热刷新全局配色**，方便你边调色边在笔记、设置、市场等界面实看对比度与层次。
+2. **校验与打包 \`.uop\`**：
+   调色定稿后，在项目根目录运行：
+   \`\`\`bash
+   node scripts/pack-theme.mjs
+   \`\`\`
+   脚本会自动校验 \`manifest.json\`、所有变体色板 Token 白名单与安全色值、SVG 安全性，并在 \`dist/<id>-<version>.uop\` 输出可直接安装与投稿的主题包及 SHA-256 校验值。
+3. **验证与发布**：
+   将生成的 \`.uop\` 拖入「开发者中心 → 测试 \`.uop\` 安装包」完成体检与实装验收，确认浅色/深色模式切换无闪烁、细节层次自然后即可一键发布至扩展市场。
+`;
+}
+
+export function buildStandaloneThemeStarterZip(input?: ThemeStarterPromptInput): {
+  fileName: string;
+  bytes: Uint8Array;
+} {
+  const name = input?.name?.trim() || "我的自定义主题";
+  const nameEn = input?.nameEn?.trim() || "My Custom Theme";
+  const seedForId =
+    input?.nameEn?.trim() ||
+    (input?.name?.trim() ? input.name.trim() : "my-theme");
+  const pluginId = input?.pluginId?.trim() || suggestThemePluginId(seedForId);
+  const slug = pluginId.split(".").pop() || "my-theme";
+  const category = input?.category?.trim() || "极简中性";
+  const description =
+    input?.description?.trim() ||
+    "干净克制的空白中性主题模板，提供浅色与深色双模式清晰表面层次，可直接作为自定义调色起点。";
+
+  const rootPrefix = `uoffice-theme-${slug}/`;
+
+  const manifestObj = {
+    schemaVersion: 1,
+    kind: "theme",
+    id: pluginId,
+    name,
+    nameEn,
+    version: "0.1.0",
+    minHostVersion: "0.2.22",
+    description,
+    icon: "assets/icon.svg",
+    category,
+    author: { name: "Community Designer" },
+    platforms: ["windows", "macos", "android"],
+    contributes: {
+      themes: [
+        {
+          id: slug,
+          label: name,
+          labelEn: nameEn,
+          modes: {
+            light: "theme/light.json",
+            dark: "theme/dark.json",
+          },
+          previewSwatches: ["#F8F9FA", "#FFFFFF", "#2563EB", "#141518"],
+        },
+      ],
+    },
+    permissions: [],
+  };
+
+  const lightPalette = {
+    mode: "light",
+    colors: {
+      bgApp: "#F8F9FA",
+      bgSurface: "#FFFFFF",
+      bgSubtle: "#F3F4F6",
+      bgMuted: "#E9ECEF",
+      bgHigh: "#DFE3E8",
+      bgHighest: "#D3D9E0",
+      border: "#DCE0E5",
+      textPrimary: "#111827",
+      textSecondary: "#4B5563",
+      textMuted: "#6B7280",
+      accent: "#2563EB",
+      accentSoft: "#3B82F6",
+      accentContainer: "#E8F0FE",
+      onAccentContainer: "#1E40AF",
+      success: "#15803D",
+      warning: "#B45309",
+      error: "#DC2626",
+    },
+  };
+
+  const darkPalette = {
+    mode: "dark",
+    colors: {
+      bgApp: "#141518",
+      bgSurface: "#191B1F",
+      bgSubtle: "#1E2126",
+      bgMuted: "#252930",
+      bgHigh: "#2D323B",
+      bgHighest: "#373D48",
+      border: "#2E333C",
+      textPrimary: "#F3F4F6",
+      textSecondary: "#A1A9B8",
+      textMuted: "#768091",
+      accent: "#3B82F6",
+      accentSoft: "#60A5FA",
+      accentContainer: "#1C2E4A",
+      onAccentContainer: "#CFE2FF",
+      success: "#4ADE80",
+      warning: "#FBBF24",
+      error: "#F87171",
+    },
+  };
+
+  const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <circle cx="19" cy="24" r="11" stroke="#64748B" stroke-width="3.2"/>
+  <circle cx="29" cy="24" r="11" stroke="#2563EB" stroke-width="3.2"/>
+  <circle cx="24" cy="24" r="3" fill="#2563EB"/>
+</svg>
+`;
+
+  const readmeMd = `# ${name} (${pluginId})
+
+独立开箱即用的 Universal Office 纯声明式外观主题工程（零构建依赖、零代码、零权限）。
+
+## 快速上手
+
+1. 解压后使用 Cursor / Claude Code / Antigravity / VS Code 打开本文件夹。
+2. 如需 AI 协助设计整套昼夜配色、底图挂饰与图标，可直接将目录内的 \`THEME_AI_PROMPT.md\` 连同你的风格描述发给 AI 助手。
+3. **实时热重载预览**：打开 Universal Office →「开发者中心 → 设计外观主题 → 本地工程模式 → 挂载源码目录」，选择本文件夹；修改并保存 \`theme/light.json\` 或 \`theme/dark.json\` 后，主窗口会即时热刷新配色与底图挂饰。
+4. **可选声明式底图与挂饰（\`artwork\`）**：可在 \`theme/light.json\` 与 \`theme/dark.json\` 顶层分别添加可选 \`artwork\` 对象，配置 \`backgroundImage\`、\`backgroundFit\`（\`cover | contain | tile\`）、\`backgroundOpacity\`（\`0..1\`）、\`surfaceGlassOpacity\`（\`0.5..1\`）、\`surfaceBlurPx\`（\`0..24\`）以及最多 6 个 \`decorations[]\`（支持 7 个槽位：\`top-left\` / \`top-center\` / \`top-right\` / \`bottom-left\` / \`bottom-center\` / \`bottom-right\` / \`brand-badge\`，每项可配 \`image\`、\`widthPx\`、\`opacity\`、\`offsetX\`、\`offsetY\`）。所有图片须放在 \`assets/*\` 下（支持 PNG/WebP/JPG/安全 SVG，单文件 ≤ 4 MB，严禁外链 URL 与脚本/外链 SVG）。
+5. **校验并打包 \`.uop\`**：运行 \`node scripts/pack-theme.mjs\`，将在 \`dist/${pluginId}-0.1.0.uop\` 生成安装包并输出 SHA-256。
+6. **实装测试与发布**：在「开发者中心 → 测试 \`.uop\` 安装包」拖入生成的 \`.uop\` 完成体检与安装验证，确认无误后一键发布至扩展市场。
+`;
+
+  const files: Record<string, string> = {
+    [`${rootPrefix}manifest.json`]: JSON.stringify(manifestObj, null, 2) + "\n",
+    [`${rootPrefix}theme/light.json`]: JSON.stringify(lightPalette, null, 2) + "\n",
+    [`${rootPrefix}theme/dark.json`]: JSON.stringify(darkPalette, null, 2) + "\n",
+    [`${rootPrefix}assets/icon.svg`]: iconSvg,
+    [`${rootPrefix}THEME_AI_PROMPT.md`]: buildThemeAiPrompt(input),
+    [`${rootPrefix}scripts/pack-theme.mjs`]: STANDALONE_THEME_PACK_SCRIPT,
+    [`${rootPrefix}README.md`]: readmeMd,
+  };
+
+  return {
+    fileName: `uoffice-theme-${slug}-starter.zip`,
     bytes: buildStoreZip(files),
   };
 }

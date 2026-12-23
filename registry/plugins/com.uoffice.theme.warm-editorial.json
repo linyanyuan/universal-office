@@ -1,0 +1,50 @@
+{
+  "id": "com.uoffice.theme.warm-editorial",
+  "kind": "theme",
+  "name": "暖石手稿",
+  "nameEn": "Warm Editorial",
+  "tagline": "温润石灰原纸与朱砂橘焦点的现代编辑部画布，克制利落、专注长文与代码写作",
+  "description": "以柔和暖石浅灰与洁白纸面构建低噪编辑工作台，辅以一抹克制而明快的朱砂橘焦点标识操作层级；夜间自动切入温润炭石暗调，长时间撰稿与代码整理皆通透从容。纯声明式主题包，零脚本、零权限。",
+  "category": "极简中性",
+  "tags": [
+    "极简中性",
+    "编辑部美学",
+    "暖石灰",
+    "专注写作",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#F7F7F4",
+    "#FFFFFF",
+    "#E04B00",
+    "#26251E"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.warm-editorial/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：完整提供日间「暖石原纸」与夜间「哑光炭石」双模式色板\n- 全色阶针对长文阅读、侧栏微层级与朱砂橘高亮进行精细对比度校准，支持首帧零闪烁启动",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 1871,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.warm-editorial-1.0.0.uop",
+  "sha256": "0e935fcc2eb39753c915c5e6724ad0901e4bfd1ee5c2860f60f23eef5b91f250",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

@@ -754,6 +754,74 @@ pub fn open_file_default(
     }
 }
 
+pub(crate) fn validate_external_http_url(raw_url: &str) -> AppResult<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation("链接地址不能为空".into()));
+    }
+    if trimmed.len() > 2048 {
+        return Err(AppError::Validation("链接地址过长".into()));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(AppError::Validation("链接地址包含非法控制字符".into()));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| AppError::Validation(format!("链接地址格式无效: {e}")))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(AppError::PermissionDenied(format!(
+                "仅允许使用浏览器打开 http:// 或 https:// 链接，已拦截协议: {other}"
+            )));
+        }
+    }
+    if parsed.host_str().map(str::trim).unwrap_or("").is_empty() {
+        return Err(AppError::Validation("链接地址缺少有效主机名".into()));
+    }
+    Ok(parsed.as_str().to_string())
+}
+
+pub fn open_external_url(raw_url: &str) -> AppResult<()> {
+    let safe_url = validate_external_http_url(raw_url)?;
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = safe_url;
+        Err(AppError::Validation(
+            "当前平台暂不支持通过 Rust 命令打开外部浏览器".into(),
+        ))
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            // Use rundll32 url.dll,FileProtocolHandler directly (no cmd.exe shell parsing, safe with '&' / '%' query params).
+            std::process::Command::new("rundll32.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .arg("url.dll,FileProtocolHandler")
+                .arg(&safe_url)
+                .spawn()?;
+            Ok(())
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open").arg(&safe_url).spawn()?;
+            Ok(())
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&safe_url)
+                .spawn()?;
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -797,6 +865,7 @@ mod tests {
             webdav: WebDavSyncConfig::default(),
             s3: S3SyncConfig::default(),
             local_folder: LocalFolderSyncConfig::default(),
+            scope: crate::sync::SyncScopeConfig::default(),
         }
     }
 
@@ -818,6 +887,7 @@ mod tests {
                 path: dir.to_string_lossy().into_owned(),
                 export_readable_markdown: export_md,
             },
+            scope: crate::sync::SyncScopeConfig::default(),
         }
     }
 
@@ -1143,5 +1213,21 @@ mod tests {
         let enc_null = "---\nid: \"p3\"\nisPrivate: true\nencryptedPayload: null\n---\n\nplain";
         let fm_null = extract_uoffice_frontmatter(enc_null).unwrap();
         assert!(!fm_null.is_encrypted_private);
+    }
+
+    #[test]
+    fn validate_external_http_url_allows_only_http_and_https() {
+        let ok = validate_external_http_url(
+            "https://github.com/linyanyuan/universal-office-registry/pull/12?tab=files&w=1",
+        )
+        .unwrap();
+        assert!(ok.starts_with("https://github.com/"));
+
+        assert!(validate_external_http_url("http://localhost:1420/docs").is_ok());
+        assert!(validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(validate_external_http_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(validate_external_http_url("ms-msdt:/id").is_err());
+        assert!(validate_external_http_url("https://example.com/a\nb").is_err());
+        assert!(validate_external_http_url("   ").is_err());
     }
 }

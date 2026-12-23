@@ -33,7 +33,7 @@ const DEVICE_HASH_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+([-.][0-9a-zA-Z.]+)?$/;
 const MAX_UOP_BYTES = 15 * 1024 * 1024;
 const ALLOWED_ICON_EXTS = new Set(["svg", "png", "webp", "jpg"]);
-const ALLOWED_KINDS = new Set(["plugin", "skill"]);
+const ALLOWED_KINDS = new Set(["plugin", "skill", "theme"]);
 const ALLOWED_RATING_TAGS = new Set([
   "stable",
   "ai_great",
@@ -542,6 +542,19 @@ async function githubPutFileWithRetry(
   }
 }
 
+function sortRegistryPlugins(plugins) {
+  const kindRank = (k) => (k === "plugin" || !k ? 0 : k === "theme" ? 1 : 2);
+  return plugins.sort((a, b) => {
+    const tierA = a?.trustTier === "official" ? 0 : 1;
+    const tierB = b?.trustTier === "official" ? 0 : 1;
+    if (tierA !== tierB) return tierA - tierB;
+    const kindA = kindRank(a?.kind);
+    const kindB = kindRank(b?.kind);
+    if (kindA !== kindB) return kindA - kindB;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
+}
+
 async function updateRegistryIndexInRepo(
   token,
   repo,
@@ -549,7 +562,8 @@ async function updateRegistryIndexInRepo(
   pluginId,
   mode,
   reason,
-  initialRegistryFile = null
+  initialRegistryFile = null,
+  upsertEntry = null
 ) {
   const commitResult = await githubPutFileWithRetry(
     token,
@@ -591,6 +605,23 @@ async function updateRegistryIndexInRepo(
           delete data.yankedPlugins[pluginId];
           changed = true;
         }
+      } else if (mode === "upsert") {
+        if (!upsertEntry || typeof upsertEntry !== "object") {
+          return null;
+        }
+        const nextEntry = { ...upsertEntry, id: pluginId };
+        const existingIdx = data.plugins.findIndex((item) => item?.id === pluginId);
+        if (existingIdx >= 0) {
+          data.plugins[existingIdx] = nextEntry;
+        } else {
+          data.plugins.push(nextEntry);
+        }
+        sortRegistryPlugins(data.plugins);
+        if (data.yankedPlugins && pluginId in data.yankedPlugins) {
+          delete data.yankedPlugins[pluginId];
+        }
+        matchedEntry = nextEntry;
+        changed = true;
       } else if (mode === "yank" || mode === "restore") {
         for (const item of data.plugins) {
           if (item?.id !== pluginId) continue;
@@ -606,6 +637,16 @@ async function updateRegistryIndexInRepo(
             delete item.deprecatedReason;
             changed = true;
           }
+        }
+        if (mode === "restore" && !matchedEntry && upsertEntry && typeof upsertEntry === "object") {
+          const restoredEntry = { ...upsertEntry, id: pluginId };
+          delete restoredEntry.status;
+          delete restoredEntry.yankedReason;
+          delete restoredEntry.deprecatedReason;
+          data.plugins.push(restoredEntry);
+          sortRegistryPlugins(data.plugins);
+          matchedEntry = restoredEntry;
+          changed = true;
         }
         if (mode === "restore" && data.yankedPlugins && pluginId in data.yankedPlugins) {
           delete data.yankedPlugins[pluginId];
@@ -796,11 +837,11 @@ function extractPrMeta(pr) {
     /^chore\(yank\):/i.test(title) || /^yank\//i.test(branch) ? "yank" : "submit";
 
   const titleMatch = title.match(
-    /^(?:feat|fix|chore)\((plugin|skill|yank)\):\s*(.+?)\s*\(([a-z0-9][a-z0-9.-]{1,62})(?:\s+v?([0-9]+\.[0-9]+\.[0-9]+[^)\s]*))?\)\s*$/i
+    /^(?:feat|fix|chore)\((plugin|skill|theme|yank)\):\s*(.+?)\s*\(([a-z0-9][a-z0-9.-]{1,62})(?:\s+v?([0-9]+\.[0-9]+\.[0-9]+[^)\s]*))?\)\s*$/i
   );
   if (titleMatch) {
     const scope = titleMatch[1].toLowerCase();
-    if (scope === "skill" || scope === "plugin") {
+    if (scope === "skill" || scope === "plugin" || scope === "theme") {
       kind = scope;
     } else if (scope === "yank") {
       actionType = "yank";
@@ -1267,7 +1308,7 @@ async function handleSubmit(request, env) {
     return jsonResponse({ ok: false, error: "缺少插件包数据或元数据" }, 400);
   }
   if (!ALLOWED_KINDS.has(rawKind)) {
-    return jsonResponse({ ok: false, error: `不支持的资源类型 "${rawKind}"（仅支持 plugin 或 skill）` }, 400);
+    return jsonResponse({ ok: false, error: `不支持的资源类型 "${rawKind}"（仅支持 plugin、skill 或 theme）` }, 400);
   }
   const resolvedKind = rawKind;
 
@@ -1408,7 +1449,8 @@ async function handleSubmit(request, env) {
   );
 
   // 7. Open Pull Request for maintainer review / auto-merge
-  const kindLabel = resolvedKind === "skill" ? "AI 技能" : "插件";
+  const kindLabel =
+    resolvedKind === "skill" ? "AI 技能" : resolvedKind === "theme" ? "外观主题" : "应用";
   const prTitle = `feat(${resolvedKind}): ${entryJson.name || pluginId} (${pluginId} v${version})`;
   const prBody = [
     "## 免登录投稿网关自动提交",
@@ -2279,6 +2321,26 @@ async function handleAdminModerate(request, url, env) {
       });
     }
 
+    let indexUpdated = false;
+    let indexUpdateWarning = null;
+    if (manifestData && typeof manifestData === "object") {
+      try {
+        const indexResult = await updateRegistryIndexInRepo(
+          token,
+          upstreamRepo,
+          defaultBranch,
+          pluginId,
+          "upsert",
+          null,
+          null,
+          manifestData
+        );
+        indexUpdated = Boolean(indexResult?.updated);
+      } catch (err) {
+        indexUpdateWarning = err?.message || "写入 dist/registry.json 失败";
+      }
+    }
+
     if (env.MARKET_DB) {
       await upsertSubmissionSafe(env.MARKET_DB, {
         pluginId,
@@ -2301,14 +2363,21 @@ async function handleAdminModerate(request, url, env) {
     }
 
     await purgeRegistryCache(url.origin);
+    const baseMessage = prMeta
+      ? `已合并 PR #${targetPrNumber} 并标记为已上线`
+      : "已标记为已上线";
     return jsonResponse({
       ok: true,
       pluginId,
       action,
       status: "published",
-      message: prMeta
-        ? `已合并 PR #${targetPrNumber} 并标记为已上线，市场缓存已刷新。`
-        : "已标记为已上线并刷新市场缓存。",
+      indexUpdated,
+      ...(indexUpdateWarning ? { warning: indexUpdateWarning } : {}),
+      message: indexUpdated
+        ? `${baseMessage}，市场索引与缓存已同步更新。`
+        : indexUpdateWarning
+          ? `${baseMessage}，但自动更新市场索引失败（${indexUpdateWarning}），请等待或检查 GitHub Actions 重建。`
+          : `${baseMessage}并刷新市场缓存。`,
     });
   }
 
@@ -2556,8 +2625,9 @@ async function handleAdminModerate(request, url, env) {
     if (env.MARKET_DB) {
       await restorePluginStats(env.MARKET_DB, pluginId, now);
     }
+    let restoredManifestData = existingManifest?.data || null;
     if (existingManifest?.data) {
-      await githubPutFileWithRetry(
+      const putResult = await githubPutFileWithRetry(
         token,
         upstreamRepo,
         defaultBranch,
@@ -2576,6 +2646,7 @@ async function handleAdminModerate(request, url, env) {
         },
         { initialSha: existingManifest.sha, initialData: existingManifest.data }
       );
+      if (putResult?.data) restoredManifestData = putResult.data;
     }
     await updateRegistryIndexInRepo(
       token,
@@ -2584,7 +2655,8 @@ async function handleAdminModerate(request, url, env) {
       pluginId,
       "restore",
       null,
-      registryFile
+      registryFile,
+      restoredManifestData
     );
     if (env.MARKET_DB) {
       await updateSubmissionStatusSafe(env.MARKET_DB, pluginId, "published", null, now);

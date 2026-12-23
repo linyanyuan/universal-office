@@ -3,21 +3,25 @@ use std::path::PathBuf;
 
 use office_core::{
     AdminModerateResult, AdminModerationQueue, AdminTokenStatus, AiMessageRecord, AiProviderConfig,
-    AiProviderView, AiSessionRecord, AppError, AppResult, AutostartState, DataDirChangeResult,
-    DevMountInfo, ExternalNoteCheckResult, ExternalNoteFileInfo, FetchModelsRequest,
-    FetchModelsResult, GithubTokenStatus, HttpProxyResponse, LocalContextAttachment,
-    LocalImageFile, LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle,
-    PluginInstallPreview, PluginRecord, PreparedPublishPackage, PublishMetadataInput,
-    PublishSubmitResult, RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput,
-    SkillIndexItem, SqlExecuteResult, StreamEvent, SubmissionStatusItem, SyncConfigInput,
-    SyncConfigView, SyncRunResult, SyncStatusView, SyncTestResult, SystemFontInfo, SystemInfo,
-    TestConnectionRequest, TestConnectionResult, UnpublishResult, WithdrawSubmissionResult,
+    AiProviderView, AiSessionRecord, AppError, AppResult, AutostartState, CliLoginLaunchResult,
+    CliProviderStatus, DataDirChangeResult, DevMountInfo, ExternalNoteCheckResult,
+    ExternalNoteFileInfo, FetchModelsRequest, FetchModelsResult, GithubTokenStatus,
+    HttpProxyResponse, LocalContextAttachment, LocalImageFile, LocalProviderDiscovery,
+    LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle, PluginInstallPreview,
+    PluginRecord, PreparedPublishPackage, PublishMetadataInput, PublishSubmitResult,
+    RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput, SkillIndexItem,
+    SqlExecuteResult, StreamEvent, SubmissionStatusItem, SyncConfigInput, SyncConfigView,
+    SyncPluginStorageStat, SyncReconcileSummary, SyncRunResult, SyncStatusView, SyncTestResult,
+    SystemFontInfo, SystemInfo,
+    TestConnectionRequest, TestConnectionResult, ThemeDraftInput, UnpublishResult,
+    WithdrawSubmissionResult,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::dev_watcher::DevWatcher;
+use crate::overlay::{OverlayBoundsInput, OverlayOpenRequest, OverlayRegistry, OverlayWindowMeta};
 use crate::tray::TrayController;
 
 // -----------------------------------------------------------------------------
@@ -124,21 +128,29 @@ pub fn plugin_confirm_install(
 }
 
 #[tauri::command]
-pub fn plugin_set_enabled(
+pub async fn plugin_set_enabled(
+    app: AppHandle,
     core: State<'_, OfficeCore>,
     plugin_id: String,
     enabled: bool,
 ) -> AppResult<()> {
-    core.plugin_set_enabled(&plugin_id, enabled)
+    core.plugin_set_enabled(&plugin_id, enabled)?;
+    if !enabled {
+        crate::overlay::close_plugin_overlays(&app, &plugin_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub fn plugin_uninstall(
+pub async fn plugin_uninstall(
+    app: AppHandle,
     core: State<'_, OfficeCore>,
     plugin_id: String,
     purge_data: bool,
 ) -> AppResult<()> {
-    core.plugin_uninstall(&plugin_id, purge_data)
+    core.plugin_uninstall(&plugin_id, purge_data)?;
+    crate::overlay::close_plugin_overlays(&app, &plugin_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -158,6 +170,15 @@ pub fn plugin_read_skill(
     skill_path: String,
 ) -> AppResult<String> {
     core.plugin_read_skill(&plugin_id, &skill_path)
+}
+
+#[tauri::command]
+pub fn plugin_read_theme_palette(
+    core: State<'_, OfficeCore>,
+    plugin_id: String,
+    palette_path: String,
+) -> AppResult<String> {
+    core.plugin_read_theme_palette(&plugin_id, &palette_path)
 }
 
 #[tauri::command]
@@ -186,12 +207,16 @@ pub fn plugin_dev_mount_dir(
 }
 
 #[tauri::command]
-pub fn plugin_dev_unmount_dir(
+pub async fn plugin_dev_unmount_dir(
+    app: AppHandle,
     core: State<'_, OfficeCore>,
     watcher: State<'_, DevWatcher>,
     plugin_id: String,
 ) -> AppResult<bool> {
     let removed = core.plugin_dev_unmount_dir(&plugin_id)?;
+    if removed {
+        crate::overlay::close_plugin_overlays(&app, &plugin_id);
+    }
     watcher.notify();
     Ok(removed)
 }
@@ -307,6 +332,14 @@ pub fn plugin_publish_prepare_skill(
     draft: SkillDraftInput,
 ) -> AppResult<PreparedPublishPackage> {
     core.plugin_publish_prepare_skill(&draft)
+}
+
+#[tauri::command]
+pub fn plugin_publish_prepare_theme(
+    core: State<'_, OfficeCore>,
+    draft: ThemeDraftInput,
+) -> AppResult<PreparedPublishPackage> {
+    core.plugin_publish_prepare_theme(&draft)
 }
 
 #[tauri::command]
@@ -563,6 +596,41 @@ pub async fn ai_provider_test_connection(
 }
 
 #[tauri::command]
+pub async fn ai_discover_local_providers(
+    core: State<'_, OfficeCore>,
+) -> AppResult<Vec<LocalProviderDiscovery>> {
+    let core_owned = core.inner().clone();
+    core_owned.ai_discover_local_providers().await
+}
+
+#[tauri::command]
+pub async fn ai_detect_cli_providers(
+    core: State<'_, OfficeCore>,
+) -> AppResult<Vec<CliProviderStatus>> {
+    let core_owned = core.inner().clone();
+    core_owned.ai_detect_cli_providers().await
+}
+
+#[tauri::command]
+pub async fn ai_cli_launch_login(
+    core: State<'_, OfficeCore>,
+    cli_kind: String,
+    custom_binary: Option<String>,
+    proxy_url: Option<String>,
+    headers: Option<HashMap<String, String>>,
+) -> AppResult<CliLoginLaunchResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .ai_cli_launch_login(
+            &cli_kind,
+            custom_binary.as_deref(),
+            proxy_url.as_deref(),
+            headers.as_ref(),
+        )
+        .await
+}
+
+#[tauri::command]
 pub fn ai_session_list(core: State<'_, OfficeCore>) -> AppResult<Vec<AiSessionRecord>> {
     core.ai_session_list()
 }
@@ -683,6 +751,108 @@ pub fn file_write_binary(
     core.file_write_binary(&plugin_id, &handle_id, &data)
 }
 
+#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem).trim();
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
+fn sanitize_save_dialog_filename(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut prev_space = false;
+
+    for ch in raw.chars() {
+        if matches!(ch, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
+            continue;
+        }
+        if matches!(ch, '\r' | '\n' | '\t') || (ch as u32) < 0x20 || (ch as u32) == 0x7f {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            cleaned.push('_');
+            prev_space = false;
+            continue;
+        }
+        if ch == ' ' {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        cleaned.push(ch);
+        prev_space = false;
+    }
+
+    let trimmed = cleaned.trim();
+    let (raw_stem, ext_opt) = match trimmed.rsplit_once('.') {
+        Some((left, right))
+            if !right.is_empty()
+                && right.len() <= 16
+                && right.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            (left, Some(right))
+        }
+        _ => (trimmed, None),
+    };
+
+    let mut stem: String = raw_stem
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .chars()
+        .take(120)
+        .collect();
+    stem = stem
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
+
+    if stem.is_empty() {
+        return match ext_opt {
+            Some(ext) => format!("untitled.{ext}"),
+            None => "untitled.txt".to_string(),
+        };
+    }
+
+    if is_windows_reserved_device_name(&stem) {
+        stem.insert(0, '_');
+    }
+
+    match ext_opt {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem,
+    }
+}
+
 #[tauri::command]
 pub async fn file_save_as(
     core: State<'_, OfficeCore>,
@@ -692,15 +862,10 @@ pub async fn file_save_as(
 ) -> AppResult<Option<OpenedFileHandle>> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let clean_name = default_name.trim();
-        let effective_name = if clean_name.is_empty() {
-            "untitled.txt"
-        } else {
-            clean_name
-        };
+        let effective_name = sanitize_save_dialog_filename(&default_name);
 
-        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(effective_name);
-        if let Some(ext) = std::path::Path::new(effective_name)
+        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&effective_name);
+        if let Some(ext) = std::path::Path::new(&effective_name)
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.trim().to_ascii_lowercase())
@@ -821,6 +986,11 @@ pub fn file_reveal_in_explorer(core: State<'_, OfficeCore>, path: String) -> App
 #[tauri::command]
 pub fn file_open_default(core: State<'_, OfficeCore>, path: String) -> AppResult<()> {
     core.file_open_default(&path)
+}
+
+#[tauri::command]
+pub fn system_open_external_url(core: State<'_, OfficeCore>, url: String) -> AppResult<()> {
+    core.system_open_external_url(&url)
 }
 
 #[tauri::command]
@@ -1053,6 +1223,25 @@ pub fn sync_get_status(core: State<'_, OfficeCore>) -> AppResult<SyncStatusView>
     core.sync_get_status()
 }
 
+#[tauri::command]
+pub fn sync_list_plugin_storage_stats(
+    core: State<'_, OfficeCore>,
+) -> AppResult<Vec<SyncPluginStorageStat>> {
+    core.sync_list_plugin_storage_stats()
+}
+
+#[tauri::command]
+pub fn sync_get_reconcile_summary(
+    core: State<'_, OfficeCore>,
+) -> AppResult<SyncReconcileSummary> {
+    core.sync_get_reconcile_summary()
+}
+
+#[tauri::command]
+pub fn sync_dismiss_reconcile(core: State<'_, OfficeCore>) -> AppResult<()> {
+    core.sync_dismiss_reconcile()
+}
+
 // -----------------------------------------------------------------------------
 // AI Local Context Attachment Commands
 // -----------------------------------------------------------------------------
@@ -1155,6 +1344,244 @@ pub async fn ai_pick_context_folder(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Desktop Transparent Always-on-Top Overlay Window Commands (V1)
+// -----------------------------------------------------------------------------
+
+fn authorize_overlay_caller(
+    window: &tauri::WebviewWindow,
+    registry: &OverlayRegistry,
+    requested_plugin_id: &str,
+) -> AppResult<()> {
+    if window.label() == "main" {
+        return Ok(());
+    }
+    let Some(meta) = registry.get_meta(window.label()) else {
+        return Err(AppError::PermissionDenied("未注册的浮窗调用方".into()));
+    };
+    if meta.plugin_id != requested_plugin_id.trim() {
+        return Err(AppError::PermissionDenied(format!(
+            "浮窗 '{}' 无权操作插件 '{}' 的浮窗资源",
+            window.label(),
+            requested_plugin_id
+        )));
+    }
+    Ok(())
+}
+
+// Windows WebView2 can deadlock if a window is created/mutated in a synchronous command.
+#[tauri::command]
+pub async fn overlay_open(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    core: State<'_, OfficeCore>,
+    registry: State<'_, OverlayRegistry>,
+    req: OverlayOpenRequest,
+) -> AppResult<String> {
+    authorize_overlay_caller(&window, &registry, &req.plugin_id)?;
+    // Enforce plugin permission in Rust as defense-in-depth (dev mount takes strict precedence over DB).
+    let dev_mount = core
+        .plugin_dev_list_mounts()?
+        .into_iter()
+        .find(|m| m.plugin_id == req.plugin_id.trim());
+    if let Some(m) = dev_mount {
+        let granted = m
+            .manifest
+            .get("permissions")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .any(|p| p.as_str() == Some("ui:overlay-window") || p.as_str() == Some("ui:*"))
+            })
+            .unwrap_or(false);
+        if !granted {
+            return Err(AppError::PermissionDenied(format!(
+                "本地调试插件 '{}' 未声明 'ui:overlay-window' 权限，已拦截创建桌面浮窗",
+                req.plugin_id
+            )));
+        }
+    } else {
+        let plugins = core.plugin_list()?;
+        let rec = plugins
+            .into_iter()
+            .find(|p| p.plugin_id == req.plugin_id.trim())
+            .ok_or_else(|| AppError::NotFound(format!("Plugin not found: {}", req.plugin_id)))?;
+        if !rec.enabled {
+            return Err(AppError::PermissionDenied(format!(
+                "插件 '{}' 当前已停用，无法打开桌面浮窗",
+                req.plugin_id
+            )));
+        }
+        let granted = rec
+            .granted_permissions
+            .iter()
+            .any(|p| p == "ui:overlay-window" || p == "ui:*");
+        if !granted {
+            return Err(AppError::PermissionDenied(format!(
+                "插件 '{}' 未获授权 'ui:overlay-window' 权限，已拦截创建桌面浮窗",
+                req.plugin_id
+            )));
+        }
+    }
+    crate::overlay::open_overlay(&app, &registry, req)
+}
+
+#[tauri::command]
+pub fn overlay_get_meta(
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    label: String,
+) -> AppResult<Option<OverlayWindowMeta>> {
+    if window.label() != "main" && window.label() != label {
+        return Err(AppError::PermissionDenied("浮窗无权读取其他浮窗元数据".into()));
+    }
+    Ok(registry.get_meta(&label))
+}
+
+#[tauri::command]
+pub async fn overlay_close(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::close_overlay(&app, &registry, &plugin_id, &overlay_id)
+}
+
+#[tauri::command]
+pub async fn overlay_close_all_for_plugin(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::close_plugin_overlays(&app, &plugin_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn overlay_close_all(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> AppResult<()> {
+    if window.label() != "main" {
+        return Err(AppError::PermissionDenied("仅主窗口可执行全局关闭浮窗".into()));
+    }
+    crate::overlay::close_all_overlays(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn overlay_list_for_plugin(
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+) -> AppResult<Vec<String>> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    Ok(registry.list_for_plugin(&plugin_id))
+}
+
+#[tauri::command]
+pub async fn overlay_set_click_through(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+    enabled: bool,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::set_click_through(&app, &registry, &plugin_id, &overlay_id, enabled)
+}
+
+#[tauri::command]
+pub async fn overlay_set_always_on_top(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+    enabled: bool,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::set_always_on_top(&app, &registry, &plugin_id, &overlay_id, enabled)
+}
+
+#[tauri::command]
+pub async fn overlay_set_bounds(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+    bounds: OverlayBoundsInput,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::set_bounds(&app, &plugin_id, &overlay_id, bounds)
+}
+
+#[tauri::command]
+pub async fn overlay_start_dragging(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::start_dragging(&app, &plugin_id, &overlay_id)
+}
+
+#[tauri::command]
+pub async fn overlay_update_params(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+    params: JsonValue,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::update_params(&app, &registry, &plugin_id, &overlay_id, params)
+}
+
+#[tauri::command]
+pub fn overlay_broadcast_event(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    event: String,
+    payload: JsonValue,
+    _source_window: String,
+) -> AppResult<()> {
+    // Never trust client-supplied sourceWindow; derive identity strictly from caller WebviewWindow.
+    let actual_source = window.label().to_string();
+    let trimmed_event = event.trim();
+    let caller_plugin_id = if actual_source == "main" {
+        None
+    } else {
+        let Some(meta) = registry.get_meta(&actual_source) else {
+            return Err(AppError::PermissionDenied("未注册的浮窗调用方".into()));
+        };
+        if trimmed_event.starts_with("uoffice:")
+            || (trimmed_event.starts_with("host:")
+                && !matches!(
+                    trimmed_event,
+                    "host:overlay-toast" | "host:overlay-open-ai" | "host:overlay-open-view"
+                ))
+        {
+            return Err(AppError::PermissionDenied(format!(
+                "浮窗禁止广播受保护事件 '{trimmed_event}'"
+            )));
+        }
+        Some(meta.plugin_id)
+    };
+    crate::overlay::broadcast_event(&app, event, payload, actual_source, caller_plugin_id)
+}
+
 #[tauri::command]
 pub async fn ai_read_context_path(
     core: State<'_, OfficeCore>,
@@ -1167,4 +1594,52 @@ pub async fn ai_read_context_path(
     })
     .await
     .map_err(|e| AppError::Internal(format!("Context path read task failed: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_save_dialog_filename;
+
+    #[test]
+    fn sanitizes_multiline_and_control_chars() {
+        assert_eq!(
+            sanitize_save_dialog_filename("关于加强\r\n防汛\t工作的通知\u{200B}.docx"),
+            "关于加强 防汛 工作的通知.docx"
+        );
+        assert_eq!(
+            sanitize_save_dialog_filename("a\x00\x1f   b\x7fc.txt"),
+            "a b c.txt"
+        );
+    }
+
+    #[test]
+    fn sanitizes_illegal_chars_and_trailing_dots() {
+        assert_eq!(
+            sanitize_save_dialog_filename("a\\b/c:d*e?f\"g<h>i|j.docx"),
+            "a_b_c_d_e_f_g_h_i_j.docx"
+        );
+        assert_eq!(
+            sanitize_save_dialog_filename("report... .docx"),
+            "report.docx"
+        );
+        assert_eq!(sanitize_save_dialog_filename("report..."), "report");
+    }
+
+    #[test]
+    fn guards_windows_reserved_device_names_and_fallbacks() {
+        assert_eq!(sanitize_save_dialog_filename("CON.docx"), "_CON.docx");
+        assert_eq!(sanitize_save_dialog_filename("lpt1.txt"), "_lpt1.txt");
+        assert_eq!(sanitize_save_dialog_filename("aux"), "_aux");
+        assert_eq!(sanitize_save_dialog_filename("   \u{FEFF}\n "), "untitled.txt");
+        assert_eq!(sanitize_save_dialog_filename(".docx"), "untitled.docx");
+    }
+
+    #[test]
+    fn truncates_long_utf8_stem_safely() {
+        let long_title = format!("{}.docx", "公".repeat(150));
+        let out = sanitize_save_dialog_filename(&long_title);
+        assert!(out.ends_with(".docx"));
+        let stem = out.strip_suffix(".docx").unwrap();
+        assert_eq!(stem.chars().count(), 120);
+    }
 }

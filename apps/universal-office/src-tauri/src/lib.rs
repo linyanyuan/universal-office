@@ -1,5 +1,6 @@
 mod commands;
 mod dev_watcher;
+mod overlay;
 mod protocol;
 mod tray;
 mod window_state;
@@ -49,20 +50,23 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             if let Some(main_window) = app.get_webview_window("main") {
                 let core_for_drag = core.clone();
-                main_window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-                        paths, ..
-                    }) = event
-                    {
+                let app_for_close = app.handle().clone();
+                main_window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                         if let Err(err) = core_for_drag.register_dropped_paths(paths) {
                             tracing::warn!("Failed to register dropped file paths: {}", err);
                         }
                     }
+                    tauri::WindowEvent::Destroyed => {
+                        overlay::close_all_overlays(&app_for_close);
+                    }
+                    _ => {}
                 });
             }
             let dev_watcher = dev_watcher::DevWatcher::spawn(core.clone(), app.handle().clone());
             app.manage(core);
             app.manage(dev_watcher);
+            app.manage(overlay::OverlayRegistry::new());
 
             let tray_controller = tray::TrayController::new(default_dir.clone());
             tray_controller.setup_tray(app);
@@ -97,6 +101,7 @@ pub fn run() {
             commands::plugin_reorder,
             commands::plugin_list_skills,
             commands::plugin_read_skill,
+            commands::plugin_read_theme_palette,
             commands::plugin_pick_dir,
             commands::plugin_dev_mount_dir,
             commands::plugin_dev_unmount_dir,
@@ -110,6 +115,7 @@ pub fn run() {
             commands::plugin_publish_via_gateway,
             commands::plugin_publish_via_github,
             commands::plugin_publish_prepare_skill,
+            commands::plugin_publish_prepare_theme,
             commands::plugin_publish_list_managed,
             commands::plugin_publish_unpublish,
             commands::plugin_publish_fetch_statuses,
@@ -134,6 +140,9 @@ pub fn run() {
             commands::ai_provider_delete,
             commands::ai_provider_fetch_models,
             commands::ai_provider_test_connection,
+            commands::ai_discover_local_providers,
+            commands::ai_detect_cli_providers,
+            commands::ai_cli_launch_login,
             commands::ai_session_list,
             commands::ai_session_save,
             commands::ai_session_delete,
@@ -151,6 +160,7 @@ pub fn run() {
             commands::notes_check_external_file,
             commands::file_reveal_in_explorer,
             commands::file_open_default,
+            commands::system_open_external_url,
             commands::net_proxy_fetch,
             commands::system_get_info,
             commands::system_open_data_dir,
@@ -171,9 +181,24 @@ pub fn run() {
             commands::sync_test_connection,
             commands::sync_run_now,
             commands::sync_get_status,
+            commands::sync_list_plugin_storage_stats,
+            commands::sync_get_reconcile_summary,
+            commands::sync_dismiss_reconcile,
             commands::ai_pick_context_files,
             commands::ai_pick_context_folder,
             commands::ai_read_context_path,
+            commands::overlay_open,
+            commands::overlay_get_meta,
+            commands::overlay_close,
+            commands::overlay_close_all_for_plugin,
+            commands::overlay_close_all,
+            commands::overlay_list_for_plugin,
+            commands::overlay_set_click_through,
+            commands::overlay_set_always_on_top,
+            commands::overlay_set_bounds,
+            commands::overlay_start_dragging,
+            commands::overlay_update_params,
+            commands::overlay_broadcast_event,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Universal Office");

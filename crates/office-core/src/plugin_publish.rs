@@ -141,6 +141,37 @@ pub struct SkillDraftInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ThemeDraftAsset {
+    pub path: String,
+    pub content_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeDraftInput {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub name_en: Option<String>,
+    pub version: String,
+    pub description: String,
+    pub category: String,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub light_palette_json: Option<String>,
+    #[serde(default)]
+    pub dark_palette_json: Option<String>,
+    #[serde(default)]
+    pub preview_swatches: Vec<String>,
+    #[serde(default)]
+    pub icon_svg: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<ThemeDraftAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ManagedPublishedPlugin {
     pub plugin_id: String,
     #[serde(default)]
@@ -152,6 +183,10 @@ pub struct ManagedPublishedPlugin {
     pub published_at: i64,
     #[serde(default)]
     pub gateway_url: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
     pub has_manage_token: bool,
 }
 
@@ -261,6 +296,10 @@ struct ManagedPluginRecord {
     published_at: i64,
     #[serde(default)]
     gateway_url: Option<String>,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    pr_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,7 +314,7 @@ pub struct GithubTokenStatus {
 struct StagedPublishEntry {
     uop_path: PathBuf,
     file_name: String,
-    kind: String, // "plugin" | "skill"
+    kind: String, // "plugin" | "skill" | "theme"
     plugin_id: String,
     version: String,
     sha256: String,
@@ -288,6 +327,7 @@ struct StagedPublishEntry {
     icon: String,
     icon_bytes: Option<Vec<u8>>,
     icon_ext: Option<String>,
+    preview_swatches: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -417,7 +457,7 @@ impl PluginPublisher {
             if raw_icon.len() > MAX_ICON_BYTES {
                 return Err(AppError::Validation("自定义 SVG 图标超过 512 KB 上限".into()));
             }
-            validate_safe_svg(raw_icon)?;
+            crate::plugin_mgr::validate_safe_svg(raw_icon)?;
             ("assets/icon.svg".to_string(), Some(raw_icon.as_bytes().to_vec()))
         } else {
             (raw_icon.to_string(), None)
@@ -486,6 +526,301 @@ impl PluginPublisher {
         }
 
         let result = self.inspect_staged_uop(&uop_path, &uop_path, "skill-draft");
+        if result.is_err() {
+            let _ = fs::remove_file(&uop_path);
+        }
+        result
+    }
+
+    pub fn prepare_theme_draft(&self, draft: &ThemeDraftInput) -> AppResult<PreparedPublishPackage> {
+        const MAX_THEME_PALETTE_BYTES: usize = 256 * 1024;
+        let plugin_id = draft.id.trim();
+        validate_plugin_id(plugin_id)?;
+
+        let name = draft.name.trim();
+        if name.is_empty() {
+            return Err(AppError::Validation("主题名称不能为空".into()));
+        }
+        let version = draft.version.trim();
+        if !is_valid_semver(version) {
+            return Err(AppError::Validation(format!(
+                "版本号 '{version}' 需符合语义化格式（如 1.0.0）"
+            )));
+        }
+        let description = draft.description.trim();
+        if description.is_empty() {
+            return Err(AppError::Validation("主题简介不能为空".into()));
+        }
+        let category = if draft.category.trim().is_empty() {
+            "极简中性".to_string()
+        } else {
+            draft.category.trim().to_string()
+        };
+
+        let light_raw = draft
+            .light_palette_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let dark_raw = draft
+            .dark_palette_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if light_raw.is_none() && dark_raw.is_none() {
+            return Err(AppError::Validation(
+                "至少需要提供浅色（light）或深色（dark）色板之一".into(),
+            ));
+        }
+
+        let mut referenced_artwork_paths: Vec<String> = Vec::new();
+        let mut normalized_light: Option<Vec<u8>> = None;
+        if let Some(raw) = light_raw {
+            if raw.len() > MAX_THEME_PALETTE_BYTES {
+                return Err(AppError::Validation("浅色色板 JSON 超过 256 KB 上限".into()));
+            }
+            let art_paths =
+                crate::plugin_mgr::validate_theme_palette_json(raw, "light", "theme/light.json")?;
+            referenced_artwork_paths.extend(art_paths);
+            let parsed: JsonValue = serde_json::from_str(raw)?;
+            let mut pretty = serde_json::to_vec_pretty(&parsed)?;
+            pretty.push(b'\n');
+            normalized_light = Some(pretty);
+        }
+
+        let mut normalized_dark: Option<Vec<u8>> = None;
+        if let Some(raw) = dark_raw {
+            if raw.len() > MAX_THEME_PALETTE_BYTES {
+                return Err(AppError::Validation("深色色板 JSON 超过 256 KB 上限".into()));
+            }
+            let art_paths =
+                crate::plugin_mgr::validate_theme_palette_json(raw, "dark", "theme/dark.json")?;
+            referenced_artwork_paths.extend(art_paths);
+            let parsed: JsonValue = serde_json::from_str(raw)?;
+            let mut pretty = serde_json::to_vec_pretty(&parsed)?;
+            pretty.push(b'\n');
+            normalized_dark = Some(pretty);
+        }
+
+        let raw_svg = draft
+            .icon_svg
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (manifest_icon, svg_bytes) = if let Some(svg) = raw_svg {
+            if svg.len() < 4 || !svg[..4].eq_ignore_ascii_case("<svg") {
+                return Err(AppError::Validation("主题图标必须为合法的 <svg> 内容".into()));
+            }
+            if svg.len() > MAX_ICON_BYTES {
+                return Err(AppError::Validation("自定义 SVG 图标超过 512 KB 上限".into()));
+            }
+            crate::plugin_mgr::validate_safe_svg(svg)?;
+            ("assets/icon.svg".to_string(), Some(svg.as_bytes().to_vec()))
+        } else {
+            ("palette".to_string(), None)
+        };
+
+        const MAX_THEME_DRAFT_ASSETS_TOTAL_BYTES: usize = 12 * 1024 * 1024;
+        let max_asset_bytes = crate::plugin_mgr::MAX_THEME_ASSET_BYTES;
+        let max_b64_len = (max_asset_bytes / 3 + 2) * 4;
+        let mut seen_asset_paths: HashSet<String> = HashSet::new();
+        let mut decoded_assets: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut total_asset_bytes: usize = 0;
+
+        for asset in &draft.assets {
+            if !crate::plugin_mgr::is_safe_theme_asset_path(&asset.path) {
+                return Err(AppError::Validation(format!(
+                    "主题资源路径不安全或格式不受支持: '{}'",
+                    asset.path
+                )));
+            }
+            if !seen_asset_paths.insert(asset.path.clone()) {
+                return Err(AppError::Validation(format!(
+                    "主题资源路径重复: '{}'",
+                    asset.path
+                )));
+            }
+            if svg_bytes.is_some() && asset.path.eq_ignore_ascii_case("assets/icon.svg") {
+                return Err(AppError::Validation(
+                    "主题资源 'assets/icon.svg' 与自定义主题图标路径冲突".into(),
+                ));
+            }
+            let cleaned_b64: String = asset
+                .content_base64
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            if cleaned_b64.is_empty() {
+                return Err(AppError::Validation(format!(
+                    "主题资源 '{}' 内容不能为空",
+                    asset.path
+                )));
+            }
+            if cleaned_b64.len() > max_b64_len {
+                return Err(AppError::Validation(format!(
+                    "主题资源 '{}' 超出 {} MB 上限",
+                    asset.path,
+                    max_asset_bytes / (1024 * 1024)
+                )));
+            }
+            let decoded = BASE64_STANDARD.decode(&cleaned_b64).map_err(|e| {
+                AppError::Validation(format!(
+                    "主题资源 '{}' Base64 解码失败: {e}",
+                    asset.path
+                ))
+            })?;
+            if decoded.is_empty() {
+                return Err(AppError::Validation(format!(
+                    "主题资源 '{}' 内容不能为空",
+                    asset.path
+                )));
+            }
+            if decoded.len() > max_asset_bytes {
+                return Err(AppError::Validation(format!(
+                    "主题资源 '{}' 超出 {} MB 上限",
+                    asset.path,
+                    max_asset_bytes / (1024 * 1024)
+                )));
+            }
+            total_asset_bytes = total_asset_bytes.saturating_add(decoded.len());
+            if total_asset_bytes > MAX_THEME_DRAFT_ASSETS_TOTAL_BYTES {
+                return Err(AppError::Validation(format!(
+                    "主题资源总大小超出 {} MB 上限",
+                    MAX_THEME_DRAFT_ASSETS_TOTAL_BYTES / (1024 * 1024)
+                )));
+            }
+            if asset.path.to_ascii_lowercase().ends_with(".svg") {
+                let svg_text = std::str::from_utf8(&decoded).map_err(|_| {
+                    AppError::Validation(format!(
+                        "主题 SVG 资源 '{}' 不是有效的 UTF-8 文本",
+                        asset.path
+                    ))
+                })?;
+                crate::plugin_mgr::validate_safe_svg(svg_text)?;
+            }
+            decoded_assets.push((asset.path.clone(), decoded));
+        }
+
+        for req_path in &referenced_artwork_paths {
+            let exists_in_assets = seen_asset_paths.contains(req_path);
+            let exists_as_icon = svg_bytes.is_some() && req_path == "assets/icon.svg";
+            if !exists_in_assets && !exists_as_icon {
+                return Err(AppError::Validation(format!(
+                    "主题色板 artwork 引用的资源文件 '{req_path}' 未在 assets 中提供"
+                )));
+            }
+        }
+
+        let theme_id = {
+            let tail = plugin_id.rsplit('.').next().unwrap_or("");
+            let from_tail = slugify_skill_id(tail);
+            if !from_tail.is_empty() {
+                from_tail
+            } else {
+                "custom-theme".to_string()
+            }
+        };
+
+        let mut modes_obj = serde_json::Map::new();
+        if normalized_light.is_some() {
+            modes_obj.insert("light".into(), json!("theme/light.json"));
+        }
+        if normalized_dark.is_some() {
+            modes_obj.insert("dark".into(), json!("theme/dark.json"));
+        }
+
+        let mut theme_entry = serde_json::Map::new();
+        theme_entry.insert("id".into(), json!(theme_id));
+        theme_entry.insert("label".into(), json!(name));
+        if let Some(label_en) = draft
+            .name_en
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            theme_entry.insert("labelEn".into(), json!(label_en));
+        }
+        theme_entry.insert("modes".into(), JsonValue::Object(modes_obj));
+        let cleaned_swatches: Vec<String> = draft
+            .preview_swatches
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !cleaned_swatches.is_empty() {
+            theme_entry.insert("previewSwatches".into(), json!(cleaned_swatches));
+        }
+        let theme_entry_val = JsonValue::Object(theme_entry);
+        crate::plugin_mgr::validate_theme_entry_swatches(&theme_entry_val)?;
+
+        let mut manifest_obj = serde_json::Map::new();
+        manifest_obj.insert("schemaVersion".into(), json!(1));
+        manifest_obj.insert("kind".into(), json!("theme"));
+        manifest_obj.insert("id".into(), json!(plugin_id));
+        manifest_obj.insert("name".into(), json!(name));
+        manifest_obj.insert("version".into(), json!(version));
+        manifest_obj.insert("minHostVersion".into(), json!("0.2.22"));
+        manifest_obj.insert("description".into(), json!(description));
+        manifest_obj.insert("icon".into(), json!(manifest_icon));
+        manifest_obj.insert("category".into(), json!(category));
+        if let Some(author) = draft
+            .author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            manifest_obj.insert("author".into(), json!({ "name": author }));
+        }
+        manifest_obj.insert("platforms".into(), json!(["windows", "macos", "android"]));
+        manifest_obj.insert(
+            "contributes".into(),
+            json!({
+                "themes": [theme_entry_val]
+            }),
+        );
+        manifest_obj.insert("permissions".into(), json!([]));
+
+        let mut manifest_bytes = serde_json::to_vec_pretty(&JsonValue::Object(manifest_obj))?;
+        manifest_bytes.push(b'\n');
+
+        let staging_dir = self.storage.app_data_dir().join("staging").join("publish");
+        fs::create_dir_all(&staging_dir)?;
+        let uop_path = staging_dir.join(format!("theme-draft-{}.uop", Uuid::new_v4()));
+
+        let write_res = (|| -> AppResult<()> {
+            let out_file = fs::File::create(&uop_path)?;
+            let mut zip = ZipWriter::new(out_file);
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated);
+            zip.start_file("manifest.json", options)?;
+            zip.write_all(&manifest_bytes)?;
+            if let Some(ref light_bytes) = normalized_light {
+                zip.start_file("theme/light.json", options)?;
+                zip.write_all(light_bytes)?;
+            }
+            if let Some(ref dark_bytes) = normalized_dark {
+                zip.start_file("theme/dark.json", options)?;
+                zip.write_all(dark_bytes)?;
+            }
+            if let Some(ref icon_data) = svg_bytes {
+                zip.start_file("assets/icon.svg", options)?;
+                zip.write_all(icon_data)?;
+            }
+            for (asset_path, asset_bytes) in &decoded_assets {
+                zip.start_file(asset_path, options)?;
+                zip.write_all(asset_bytes)?;
+            }
+            zip.finish()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&uop_path);
+            return Err(err);
+        }
+
+        let result = self.inspect_staged_uop(&uop_path, &uop_path, "theme-draft");
         if result.is_err() {
             let _ = fs::remove_file(&uop_path);
         }
@@ -629,6 +964,11 @@ impl PluginPublisher {
             }
         }
 
+        let pr_url = parsed_body
+            .get("prUrl")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
         if let Err(err) = self.upsert_managed_plugin_record(ManagedPluginRecord {
             plugin_id: entry.plugin_id.clone(),
             name: Some(meta.name.trim().to_string()),
@@ -636,6 +976,8 @@ impl PluginPublisher {
             kind: Some(entry.kind.clone()),
             published_at: Utc::now().timestamp_millis(),
             gateway_url: Some(trimmed.to_string()),
+            channel: Some("gateway".into()),
+            pr_url: pr_url.clone(),
         }) {
             warn!(%err, plugin_id = %entry.plugin_id, "Failed updating managed plugins KV");
         }
@@ -650,10 +992,6 @@ impl PluginPublisher {
             })
             .unwrap_or_else(|| format!("sub-{}", &entry.sha256[..8]));
 
-        let pr_url = parsed_body
-            .get("prUrl")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
         let branch_name = parsed_body
             .get("branchName")
             .and_then(|v| v.as_str())
@@ -695,6 +1033,8 @@ impl PluginPublisher {
                     kind: rec.kind,
                     published_at: rec.published_at,
                     gateway_url: rec.gateway_url,
+                    channel: rec.channel,
+                    pr_url: rec.pr_url,
                     has_manage_token,
                 }
             })
@@ -1338,6 +1678,19 @@ impl PluginPublisher {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        if let Err(err) = self.upsert_managed_plugin_record(ManagedPluginRecord {
+            plugin_id: entry.plugin_id.clone(),
+            name: Some(meta.name.trim().to_string()),
+            version: Some(entry.version.clone()),
+            kind: Some(entry.kind.clone()),
+            published_at: Utc::now().timestamp_millis(),
+            gateway_url: None,
+            channel: Some("github".into()),
+            pr_url: pr_url.clone(),
+        }) {
+            warn!(%err, plugin_id = %entry.plugin_id, "Failed updating managed plugins KV after GitHub submit");
+        }
+
         Ok(PublishSubmitResult {
             channel: "github".into(),
             submission_id: pr_number,
@@ -1388,6 +1741,18 @@ impl PluginPublisher {
                 ));
             }
             for subdir in ["skills", "assets"] {
+                let sub = dir_path.join(subdir);
+                if sub.is_dir() {
+                    collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
+                }
+            }
+        } else if manifest.is_theme_only() {
+            if dir_path.join("ui").exists() {
+                return Err(AppError::Plugin(
+                    "纯主题包 (kind: \"theme\") 不允许包含 ui/ 目录".into(),
+                ));
+            }
+            for subdir in ["theme", "assets", "skills"] {
                 let sub = dir_path.join(subdir);
                 if sub.is_dir() {
                     collect_dir_files_safe(&canonical_dir, &sub, &mut files_to_pack)?;
@@ -1502,8 +1867,12 @@ impl PluginPublisher {
             let entry = archive
                 .by_index(i)
                 .map_err(|e| AppError::Plugin(format!("读取 .uop 目录失败: {e}")))?;
+            let clean_rel = sanitize_relative_path(entry.name())?;
             if !entry.is_dir() {
-                file_names.insert(entry.name().replace('\\', "/"));
+                let norm = path_to_slash(&clean_rel);
+                if !file_names.insert(norm.clone()) {
+                    return Err(AppError::Plugin(format!(".uop 包含重复条目: '{norm}'")));
+                }
             }
         }
 
@@ -1539,15 +1908,154 @@ impl PluginPublisher {
         }
 
         let is_skill = manifest.is_skill_only();
+        let is_theme = manifest.is_theme_only();
         let kind = if is_skill {
             "skill".to_string()
+        } else if is_theme {
+            "theme".to_string()
         } else {
             "plugin".to_string()
         };
         let size_ok = bytes.len() <= MAX_PUBLISH_UOP_BYTES;
 
-        // Check 2: Entry file / skill layout & size limit
-        if is_skill {
+        // Check 2: Entry file / skill / theme layout & size limit
+        if is_theme {
+            if size_ok {
+                checks.push(PublishPreflightCheck {
+                    id: "bundle".into(),
+                    label: "主题包体体积合规".into(),
+                    status: "pass".into(),
+                    detail: format!("纯主题包 · {}", format_bytes(size_bytes)),
+                });
+            } else {
+                checks.push(PublishPreflightCheck {
+                    id: "bundle".into(),
+                    label: "主题包体积超限".into(),
+                    status: "fail".into(),
+                    detail: format!(
+                        "包体 {} 超出 {} MB 上限",
+                        format_bytes(size_bytes),
+                        MAX_PUBLISH_UOP_BYTES / (1024 * 1024)
+                    ),
+                });
+            }
+
+            let mut forbidden_files: Vec<String> = file_names
+                .iter()
+                .filter(|f| {
+                    let lower = f.to_ascii_lowercase();
+                    is_executable_script_or_wasm(f) || lower.starts_with("ui/")
+                })
+                .cloned()
+                .collect();
+            forbidden_files.sort();
+            if !manifest.permissions.is_empty() {
+                checks.push(PublishPreflightCheck {
+                    id: "theme_check".into(),
+                    label: "纯主题包不允许申请运行时权限".into(),
+                    status: "fail".into(),
+                    detail: format!("permissions 必须为空，当前为: {}", manifest.permissions.join(", ")),
+                });
+            } else if !forbidden_files.is_empty() {
+                checks.push(PublishPreflightCheck {
+                    id: "theme_check".into(),
+                    label: "纯主题包包含禁止的脚本或 ui/ 目录".into(),
+                    status: "fail".into(),
+                    detail: forbidden_files.join(", "),
+                });
+            } else {
+                let mut theme_err: Option<String> = None;
+                let mut palette_count = 0usize;
+                let themes = manifest
+                    .contributes
+                    .as_ref()
+                    .and_then(|c| c.get("themes"))
+                    .and_then(|t| t.as_array());
+                match themes {
+                    Some(arr) if !arr.is_empty() => {
+                        for item in arr {
+                            if let Err(e) = crate::plugin_mgr::validate_theme_entry_swatches(item) {
+                                theme_err = Some(e.to_string());
+                                break;
+                            }
+                            let Some(modes) = item.get("modes").and_then(|m| m.as_object()) else {
+                                theme_err = Some("主题条目缺少 modes 对象".into());
+                                break;
+                            };
+                            let mut has_mode = false;
+                            for mode_key in ["light", "dark"] {
+                                let Some(val) = modes.get(mode_key) else {
+                                    continue;
+                                };
+                                let Some(rel) = val.as_str() else {
+                                    theme_err = Some(format!("modes.{mode_key} 必须为字符串路径"));
+                                    break;
+                                };
+                                has_mode = true;
+                                if !crate::plugin_mgr::is_theme_json_path(rel) {
+                                    theme_err = Some(format!("路径 '{rel}' 须匹配 theme/<name>.json"));
+                                    break;
+                                }
+                                let Some(raw) = read_zip_text(&mut archive, rel) else {
+                                    theme_err = Some(format!("缺少主题色板文件 '{rel}'"));
+                                    break;
+                                };
+                                match crate::plugin_mgr::validate_theme_palette_json(&raw, mode_key, rel) {
+                                    Ok(artwork_paths) => {
+                                        for asset_path in artwork_paths {
+                                            if !file_names.contains(&asset_path) {
+                                                theme_err = Some(format!(
+                                                    "主题色板 '{rel}' 引用的资源文件 '{asset_path}' 不存在"
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                        if theme_err.is_some() {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        theme_err = Some(e.to_string());
+                                        break;
+                                    }
+                                }
+                                palette_count += 1;
+                            }
+                            if theme_err.is_some() {
+                                break;
+                            }
+                            if !has_mode {
+                                theme_err = Some("主题条目至少需提供 modes.light 或 modes.dark".into());
+                                break;
+                            }
+                        }
+                        if theme_err.is_none() {
+                            if let Err(e) = crate::plugin_mgr::validate_theme_archive_assets(&mut archive) {
+                                theme_err = Some(e.to_string());
+                            }
+                        }
+                    }
+                    _ => {
+                        theme_err = Some("contributes.themes 至少需要声明一套主题".into());
+                    }
+                }
+                if let Some(err_msg) = theme_err {
+                    checks.push(PublishPreflightCheck {
+                        id: "theme_check".into(),
+                        label: "主题色板校验未通过".into(),
+                        status: "fail".into(),
+                        detail: err_msg,
+                    });
+                } else {
+                    checks.push(PublishPreflightCheck {
+                        id: "theme_check".into(),
+                        label: "纯主题包结构与安全色板合规".into(),
+                        status: "pass".into(),
+                        detail: format!("{} 份色板 JSON · 零脚本零权限", palette_count),
+                    });
+                }
+            }
+        } else if is_skill {
             if size_ok {
                 checks.push(PublishPreflightCheck {
                     id: "bundle".into(),
@@ -1740,6 +2248,13 @@ impl PluginPublisher {
         }
 
         // Check 3: Icon resolution & preview extraction
+        let default_icon = if is_theme {
+            "palette"
+        } else if is_skill {
+            "sparkles"
+        } else {
+            "puzzle"
+        };
         let raw_icon = manifest
             .icon
             .clone()
@@ -1754,7 +2269,7 @@ impl PluginPublisher {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
             })
-            .unwrap_or_else(|| "puzzle".to_string());
+            .unwrap_or_else(|| default_icon.to_string());
 
         let mut icon_asset_rel_path = None;
         let mut icon_bytes = None;
@@ -1878,10 +2393,36 @@ impl PluginPublisher {
             .unwrap_or_else(|| {
                 if is_skill {
                     "通用效率".into()
+                } else if is_theme {
+                    "浅色护眼".into()
                 } else {
                     "效率工具".into()
                 }
             });
+
+        let preview_swatches: Vec<String> = if is_theme {
+            manifest
+                .contributes
+                .as_ref()
+                .and_then(|c| c.get("themes"))
+                .and_then(|t| t.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|item| item.get("previewSwatches"))
+                .and_then(|sw| sw.as_array())
+                .map(|arr| {
+                    let valid: Vec<String> = arr
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| crate::plugin_mgr::is_safe_color_literal(s))
+                        .take(5)
+                        .collect();
+                    if valid.len() >= 2 { valid } else { Vec::new() }
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         let ready = checks.iter().all(|c| c.status != "fail");
         let file_name = format!("{}-{}.uop", manifest.id, manifest.version);
@@ -1908,12 +2449,13 @@ impl PluginPublisher {
                     has_ai_tools,
                     has_ai_skills,
                     icon: if icon_asset_rel_path.is_some() {
-                        "puzzle".into()
+                        default_icon.into()
                     } else {
                         raw_icon.clone()
                     },
                     icon_bytes,
                     icon_ext,
+                    preview_swatches,
                 },
             );
         }
@@ -2209,45 +2751,6 @@ fn extract_gateway_error(
         })
 }
 
-fn validate_safe_svg(svg: &str) -> AppResult<()> {
-    let lower = svg.to_ascii_lowercase();
-    if lower.contains("<script") {
-        return Err(AppError::Validation(
-            "SVG 图标不允许包含 <script> 标签".into(),
-        ));
-    }
-    if lower.contains("javascript:") {
-        return Err(AppError::Validation(
-            "SVG 图标不允许包含 javascript: 协议".into(),
-        ));
-    }
-    let bytes = lower.as_bytes();
-    let mut i = 0;
-    while i + 3 < bytes.len() {
-        let prev_is_boundary = i == 0
-            || matches!(bytes[i - 1], b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'/');
-        if prev_is_boundary && bytes[i] == b'o' && bytes[i + 1] == b'n' {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            if j > i + 2 {
-                let mut k = j;
-                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
-                    k += 1;
-                }
-                if k < bytes.len() && bytes[k] == b'=' {
-                    return Err(AppError::Validation(
-                        "SVG 图标不允许包含内联事件处理器 (on*=)".into(),
-                    ));
-                }
-            }
-        }
-        i += 1;
-    }
-    Ok(())
-}
-
 fn strip_js_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -2450,6 +2953,9 @@ fn build_registry_entry_json(
         }),
     );
     obj.insert("tags".into(), json!(clean_tags));
+    if !entry.preview_swatches.is_empty() {
+        obj.insert("previewSwatches".into(), json!(entry.preview_swatches));
+    }
     obj.insert("author".into(), JsonValue::Object(author));
     obj.insert("trustTier".into(), JsonValue::String("community".into()));
     obj.insert("icon".into(), JsonValue::String(entry.icon.clone()));
@@ -2732,9 +3238,16 @@ fn icon_ext_and_mime(path: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn read_zip_text(archive: &mut ZipArchive<Cursor<&Vec<u8>>>, name: &str) -> Option<String> {
+    const MAX_ZIP_TEXT_BYTES: usize = 2 * 1024 * 1024;
     let mut file = archive.by_name(name).ok()?;
     let mut s = String::new();
-    file.read_to_string(&mut s).ok()?;
+    (&mut file)
+        .take((MAX_ZIP_TEXT_BYTES + 1) as u64)
+        .read_to_string(&mut s)
+        .ok()?;
+    if s.len() > MAX_ZIP_TEXT_BYTES {
+        return None;
+    }
     Some(s)
 }
 
@@ -2750,7 +3263,14 @@ fn sanitize_relative_path(raw: &str) -> AppResult<PathBuf> {
     let mut clean = PathBuf::new();
     for comp in Path::new(&trimmed).components() {
         match comp {
-            Component::Normal(seg) => clean.push(seg),
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().contains(':') {
+                    return Err(AppError::PathTraversal(format!(
+                        "不允许含冒号的非法路径段: {raw}"
+                    )));
+                }
+                clean.push(seg);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(AppError::PathTraversal(format!(
@@ -2786,6 +3306,10 @@ fn collect_dir_files_safe(
         let file_name = entry.file_name();
         let name_str = file_name.to_string_lossy();
         if name_str.starts_with('.') || name_str == "node_modules" {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
             continue;
         }
         let canon = fs::canonicalize(&path)?;
@@ -2919,6 +3443,212 @@ mod tests {
         let mut bad_handler = draft;
         bad_handler.icon = Some(r#"<svg onload="alert(1)"></svg>"#.into());
         assert!(publisher.prepare_skill_draft(&bad_handler).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prepare_theme_draft_builds_valid_package_and_rejects_unsafe_inputs() {
+        let tmp = std::env::temp_dir().join(format!("uo-theme-draft-test-{}", Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        let valid_light = r##"{
+          "mode": "light",
+          "colors": {
+            "bgApp": "#F3F5F0",
+            "bgSurface": "#FAFBF8",
+            "bgSubtle": "#EFF3EC",
+            "bgMuted": "#E5EBE1",
+            "border": "#D1DACB",
+            "textPrimary": "#1F2925",
+            "textSecondary": "#4D5C55",
+            "textMuted": "#697971",
+            "accent": "#2B6B58"
+          }
+        }"##;
+
+        let draft = ThemeDraftInput {
+            id: "com.demo.theme.bamboo".into(),
+            name: "竹笺主题".into(),
+            name_en: Some("Bamboo".into()),
+            version: "1.0.0".into(),
+            description: "温润低饱和青竹办公主题".into(),
+            category: "浅色护眼".into(),
+            author_name: Some("Alice".into()),
+            light_palette_json: Some(valid_light.into()),
+            dark_palette_json: None,
+            preview_swatches: vec!["#F3F5F0".into(), "#FAFBF8".into(), "#2B6B58".into(), "#1F2925".into()],
+            icon_svg: Some(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="#2B6B58"/></svg>"##.into()),
+            assets: Vec::new(),
+        };
+
+        let prepared = publisher.prepare_theme_draft(&draft).unwrap();
+        assert!(prepared.ready, "checks: {:?}", prepared.checks);
+        assert_eq!(prepared.kind, "theme");
+        assert_eq!(prepared.plugin_id, "com.demo.theme.bamboo");
+        assert!(prepared.permissions.is_empty());
+        assert!(prepared.checks.iter().any(|c| c.id == "theme_check" && c.status == "pass"));
+        assert!(prepared
+            .icon_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/svg+xml;base64,"));
+
+        let staged_entry = publisher
+            .staged
+            .lock()
+            .unwrap()
+            .get(&prepared.staging_id)
+            .cloned()
+            .expect("staged entry should exist");
+        assert_eq!(staged_entry.icon, "palette");
+        assert_eq!(
+            staged_entry.preview_swatches,
+            vec!["#F3F5F0", "#FAFBF8", "#2B6B58", "#1F2925"]
+        );
+        let meta = PublishMetadataInput {
+            staging_id: prepared.staging_id.clone(),
+            name: "竹笺主题".into(),
+            name_en: Some("Bamboo".into()),
+            tagline: "温润低饱和青竹办公主题".into(),
+            description: "温润低饱和青竹办公主题".into(),
+            category: "浅色护眼".into(),
+            tags: vec!["浅色护眼".into()],
+            changelog: "v1.0.0".into(),
+            author_name: "Alice".into(),
+            author_github: None,
+            author_url: None,
+            repo_url: None,
+            issues_url: None,
+            license: Some("MIT".into()),
+        };
+        let registry_entry = build_registry_entry_json(&staged_entry, &meta, None, None);
+        assert_eq!(registry_entry["kind"], "theme");
+        assert_eq!(registry_entry["icon"], "palette");
+        assert_eq!(
+            registry_entry["previewSwatches"],
+            json!(["#F3F5F0", "#FAFBF8", "#2B6B58", "#1F2925"])
+        );
+
+        // Reject missing both light & dark
+        let mut empty_modes = draft.clone();
+        empty_modes.light_palette_json = None;
+        empty_modes.dark_palette_json = None;
+        assert!(publisher.prepare_theme_draft(&empty_modes).is_err());
+
+        // Reject unsafe SVG
+        let mut bad_svg = draft.clone();
+        bad_svg.icon_svg = Some("<svg><script>alert(1)</script></svg>".into());
+        assert!(publisher.prepare_theme_draft(&bad_svg).is_err());
+
+        // Reject unsafe color literal in swatches
+        let mut bad_swatches = draft;
+        bad_swatches.preview_swatches = vec!["url(https://evil.com)".into(), "#FFFFFF".into()];
+        assert!(publisher.prepare_theme_draft(&bad_swatches).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prepare_theme_draft_packs_artwork_assets_and_enforces_safety() {
+        let tmp = std::env::temp_dir().join(format!("uo-theme-artwork-draft-{}", Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        let palette_with_artwork = r##"{
+          "mode": "light",
+          "colors": {
+            "bgApp": "#F3F5F0",
+            "bgSurface": "#FAFBF8",
+            "bgSubtle": "#EFF3EC",
+            "bgMuted": "#E5EBE1",
+            "border": "#D1DACB",
+            "textPrimary": "#1F2925",
+            "textSecondary": "#4D5C55",
+            "textMuted": "#697971",
+            "accent": "#2B6B58"
+          },
+          "artwork": {
+            "backgroundImage": "assets/christmas-bg.svg",
+            "backgroundFit": "cover",
+            "backgroundOpacity": 0.9,
+            "surfaceGlassOpacity": 0.82,
+            "surfaceBlurPx": 8,
+            "decorations": [
+              { "slot": "top-right", "image": "assets/pine-bell.svg", "widthPx": 260, "opacity": 0.95, "offsetX": 0, "offsetY": 0 }
+            ]
+          }
+        }"##;
+
+        let safe_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#2B6B58"/></svg>"##;
+        let safe_b64 = BASE64_STANDARD.encode(safe_svg.as_bytes());
+        let evil_b64 = BASE64_STANDARD.encode(b"<svg><script>alert(1)</script></svg>");
+
+        let valid_draft = ThemeDraftInput {
+            id: "com.demo.theme.xmas".into(),
+            name: "圣诞雪松".into(),
+            name_en: Some("Christmas Pine".into()),
+            version: "1.0.0".into(),
+            description: "带氛围插画背景的节日主题".into(),
+            category: "节日限定".into(),
+            author_name: Some("Alice".into()),
+            light_palette_json: Some(palette_with_artwork.into()),
+            dark_palette_json: None,
+            preview_swatches: vec!["#F3F5F0".into(), "#2B6B58".into()],
+            icon_svg: Some(safe_svg.into()),
+            assets: vec![
+                ThemeDraftAsset {
+                    path: "assets/christmas-bg.svg".into(),
+                    content_base64: safe_b64.clone(),
+                },
+                ThemeDraftAsset {
+                    path: "assets/pine-bell.svg".into(),
+                    content_base64: safe_b64.clone(),
+                },
+            ],
+        };
+
+        let prepared = publisher.prepare_theme_draft(&valid_draft).unwrap();
+        assert!(prepared.ready, "checks: {:?}", prepared.checks);
+        assert!(prepared.checks.iter().any(|c| c.id == "theme_check" && c.status == "pass"));
+
+        // Reject missing referenced artwork asset
+        let mut missing_asset = valid_draft.clone();
+        missing_asset.assets.pop();
+        assert!(publisher.prepare_theme_draft(&missing_asset).is_err());
+
+        // Reject unsafe SVG inside assets/
+        let mut evil_asset = valid_draft.clone();
+        evil_asset.assets[1].content_base64 = evil_b64;
+        assert!(publisher.prepare_theme_draft(&evil_asset).is_err());
+
+        // Reject duplicate asset path
+        let mut dup_asset = valid_draft.clone();
+        dup_asset.assets.push(ThemeDraftAsset {
+            path: "assets/christmas-bg.svg".into(),
+            content_base64: safe_b64.clone(),
+        });
+        assert!(publisher.prepare_theme_draft(&dup_asset).is_err());
+
+        // Reject collision with assets/icon.svg when icon_svg is provided
+        let mut icon_collision = valid_draft.clone();
+        icon_collision.assets.push(ThemeDraftAsset {
+            path: "assets/icon.svg".into(),
+            content_base64: safe_b64,
+        });
+        assert!(publisher.prepare_theme_draft(&icon_collision).is_err());
+
+        // Reject invalid artwork backgroundImage path
+        let mut bad_path = valid_draft;
+        bad_path.light_palette_json = Some(
+            palette_with_artwork.replace("assets/christmas-bg.svg", "https://evil.example/a.svg"),
+        );
+        assert!(publisher.prepare_theme_draft(&bad_path).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -3155,6 +3885,8 @@ mod tests {
                 kind: Some("plugin".into()),
                 published_at: 1000,
                 gateway_url: Some(base_url.clone()),
+                channel: Some("gateway".into()),
+                pr_url: None,
             })
             .unwrap();
 
@@ -3317,6 +4049,8 @@ mod tests {
                 kind: None,
                 published_at: 1,
                 gateway_url: None,
+                channel: None,
+                pr_url: None,
             })
             .unwrap();
         publisher
@@ -3330,6 +4064,8 @@ mod tests {
                 kind: None,
                 published_at: 2,
                 gateway_url: Some("https://other.example.com/v1/submit".into()),
+                channel: Some("gateway".into()),
+                pr_url: None,
             })
             .unwrap();
         for i in 0..30 {
@@ -3345,6 +4081,8 @@ mod tests {
                     kind: None,
                     published_at: 100 + i as i64,
                     gateway_url: Some(format!("{base_url}/v1/submit")),
+                    channel: Some("gateway".into()),
+                    pr_url: None,
                 })
                 .unwrap();
         }
@@ -3437,6 +4175,50 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p.plugin_id == "com.batch.p00"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn github_channel_managed_record_roundtrips_without_gateway_token() {
+        let tmp = std::env::temp_dir().join(format!(
+            "uoffice-publish-gh-managed-{}",
+            Uuid::new_v4()
+        ));
+        let data_dir = tmp.join("data");
+        let storage = Arc::new(Storage::new(&data_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(data_dir));
+        let publisher = PluginPublisher::new(storage, vault, false);
+
+        publisher
+            .upsert_managed_plugin_record(ManagedPluginRecord {
+                plugin_id: "com.community.gh-demo".into(),
+                name: Some("GitHub Demo".into()),
+                version: Some("0.1.0".into()),
+                kind: Some("plugin".into()),
+                published_at: 1700000001000,
+                gateway_url: None,
+                channel: Some("github".into()),
+                pr_url: Some("https://github.com/linyanyuan/universal-office-registry/pull/42".into()),
+            })
+            .unwrap();
+
+        let listed = publisher.list_managed_plugins().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].plugin_id, "com.community.gh-demo");
+        assert_eq!(listed[0].channel.as_deref(), Some("github"));
+        assert_eq!(
+            listed[0].pr_url.as_deref(),
+            Some("https://github.com/linyanyuan/universal-office-registry/pull/42")
+        );
+        assert!(!listed[0].has_manage_token);
+
+        // No manageToken means fetch_submission_statuses skips cleanly without hitting network.
+        let statuses = publisher
+            .fetch_submission_statuses("https://market.universaloffice.cc")
+            .await
+            .unwrap();
+        assert!(statuses.is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
     }

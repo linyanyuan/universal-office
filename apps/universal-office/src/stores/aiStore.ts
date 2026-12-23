@@ -279,7 +279,8 @@ interface AiStoreState {
       id: string;
       enabled: boolean;
       hasApiKey: boolean;
-      mode?: "cloud" | "local";
+      mode?: "cloud" | "local" | "cli";
+      protocol?: string;
       baseUrl: string;
       models: string[];
       defaultModel: string;
@@ -381,12 +382,15 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
       id: string;
       enabled: boolean;
       hasApiKey: boolean;
-      mode?: "cloud" | "local";
+      mode?: "cloud" | "local" | "cli";
+      protocol?: string;
       baseUrl: string;
     }) =>
       p.enabled &&
       (p.hasApiKey ||
         p.mode === "local" ||
+        p.mode === "cli" ||
+        Boolean(p.protocol?.startsWith("cli_")) ||
         p.id === "ollama" ||
         p.baseUrl.includes("localhost") ||
         p.baseUrl.includes("127.0.0.1"));

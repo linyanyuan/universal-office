@@ -40,6 +40,7 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
     initialReceipts?: LedgerReceipt[];
   }>({ open: false });
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -109,6 +110,7 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
   useEffect(() => {
     if (isMobile || !activeBook) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
       const target = e.target as HTMLElement | null;
       const inEditable =
         target &&
@@ -337,7 +339,7 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
 
   // ==================== DESKTOP MULTI-BOOK WORKBENCH ====================
   return (
-    <div className="flex-1 min-w-0 h-full flex overflow-hidden bg-[var(--uo-bg-app)]">
+    <div ref={rootRef} className="flex-1 min-w-0 h-full flex overflow-hidden bg-[var(--uo-bg-app)]">
       {/* Secondary Sidebar: Pure Pluggable Book List */}
       <BookSidebar
         ctx={ctx}

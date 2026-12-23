@@ -1,8 +1,14 @@
 /* Universal Office Official Doc Plugin v3 — Scoped Styles
    All rules are strictly isolated under .od-root to prevent leaking into the host app.
-   Never override --uo-font-serif; consume it directly with safe CJK serif fallbacks. */
+   Dedicated GB/T 9704-2012 font stacks (--od-font-*) are isolated from --uo-font-serif. */
 
 .od-root {
+  /* Dedicated GB/T 9704-2012 font stacks (never fall back through --uo-font-serif) */
+  --od-font-xiaobiaosong: "方正小标宋简体", "FZXiaoBiaoSong-B05S", "方正小标宋_GBK", "FZXBSJW--GB1-0", "华文中宋", "STZhongsong", "Songti SC", "SimSun", serif;
+  --od-font-fangsong: "仿宋_GB2312", "FangSong_GB2312", "仿宋", "FangSong", "STFangsong", "FZFangSong-Z02S", serif;
+  --od-font-heiti: "黑体", "SimHei", "Heiti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --od-font-kaiti: "楷体_GB2312", "KaiTi_GB2312", "楷体", "KaiTi", "STKaiti", "FZKai-Z03S", serif;
+
   --paper: var(--uo-bg-surface, #ffffff);
   --elevated: var(--uo-bg-elevated, var(--paper));
   --ink: var(--uo-text-primary, #1e2631);
@@ -78,6 +84,14 @@
   font-size: var(--uo-font-ui-size, 14px);
   line-height: 1.6;
   isolation: isolate;
+}
+
+/* Standard Windows/WPS built-in font profile */
+.od-root[data-od-font-profile="standard"] {
+  --od-font-xiaobiaosong: "华文中宋", "STZhongsong", "方正小标宋简体", "FZXiaoBiaoSong-B05S", "Songti SC", "SimSun", serif;
+  --od-font-fangsong: "仿宋", "FangSong", "STFangsong", "仿宋_GB2312", "FangSong_GB2312", serif;
+  --od-font-heiti: "黑体", "SimHei", "Heiti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --od-font-kaiti: "楷体", "KaiTi", "STKaiti", "楷体_GB2312", "KaiTi_GB2312", serif;
 }
 
 /* Warm Eye-Care Light Palette */
@@ -639,6 +653,31 @@ html.dark .od-root .od-action:hover:not(:disabled) {
   padding: 12px clamp(14px, 3cqw, 28px);
 }
 
+.od-redheader-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 790px;
+  margin: 0 auto 10px;
+}
+
+.od-redheader-preset-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--blue);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.od-redheader-field-priority .od-field-input {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--edge));
+}
+
 .od-redheader-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -691,6 +730,58 @@ html.dark .od-root .od-action:hover:not(:disabled) {
 .od-root .od-field-input:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.od-root .od-redheader-textarea {
+  height: auto;
+  min-height: 54px;
+  resize: vertical;
+  line-height: 1.45;
+  padding: 6px 10px;
+  font-size: 13px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--ink);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.od-root .od-redheader-textarea:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+.od-root .od-redheader-textarea:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.od-redheader-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  max-width: 790px;
+  margin: 8px auto 0;
+}
+
+.od-root .od-redheader-toggle {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  gap: 5px;
+}
+
+.od-root .od-redheader-toggle:hover:not(:disabled) {
+  color: var(--blue);
+  background: var(--tint);
+}
+
+.od-root .od-redheader-toggle svg {
+  width: 14px;
+  height: 14px;
 }
 
 .od-root .od-date-today-btn {
@@ -768,46 +859,66 @@ html.dark .od-root .od-action:hover:not(:disabled) {
   width: 794px;
   max-width: none;
   padding: 0;
+  border: 0;
   border-radius: 3px;
   box-shadow:
+    0 0 0 1px var(--edge),
     0 10px 28px -8px rgba(15, 23, 42, 0.14),
     0 2px 6px rgba(15, 23, 42, 0.06);
   position: relative;
 }
 
 /* Lock A4 paper typography to true GB/T 9704 pixel dimensions regardless of sidebar/container width */
-.od-page-a4 .od-paper-redhead {
+.od-page-a4 .od-paper-redhead,
+.od-a4-live-window .od-paper-redhead {
   font-size: 34px;
 }
 
-.od-page-a4 .od-paper-redhead-letter {
+.od-page-a4 .od-paper-redhead-letter,
+.od-a4-live-window .od-paper-redhead-letter {
   font-size: 28px;
 }
 
-.od-page-a4 .od-paper-docno {
+.od-page-a4 .od-paper-docno,
+.od-a4-live-window .od-paper-docno {
   font-size: 16px;
 }
 
-.od-page-a4 .od-title {
-  font-size: 26px;
+.od-page.od-page-a4 .od-title,
+.od-a4-stack .od-a4-live-window .od-title {
+  font-size: 29px;
   max-height: none;
 }
 
-.od-page-a4 .od-paper-recipient {
+.od-page-a4 .od-paper-recipient,
+.od-a4-live-window .od-paper-recipient {
   font-size: 20px;
 }
 
-.od-page-a4 .od-paper-signoff {
+.od-page-a4 .od-paper-signoff,
+.od-a4-live-window .od-paper-signoff {
   font-size: 18px;
 }
 
 html.dark .od-page.od-page-a4 {
   box-shadow:
+    0 0 0 1px var(--edge),
     0 14px 36px -6px rgba(0, 0, 0, 0.55),
     0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
-.od-page.od-page-a4-paged {
+.od-a4-stack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 794px;
+  margin: 0 auto;
+  flex: none;
+}
+
+.od-page.od-page-a4-paged,
+.od-page.od-page-a4-sheet {
   height: 1123px;
   overflow: hidden;
 }
@@ -821,7 +932,7 @@ html.dark .od-page.od-page-a4 {
   padding: 0 98px 18px 106px;
 }
 
-.od-a4-window {
+.od-a4-window-slot {
   position: relative;
   height: 858px;
   flex: none;
@@ -829,10 +940,32 @@ html.dark .od-page.od-page-a4 {
   overflow: hidden;
 }
 
-.od-page-a4-continuous .od-a4-window {
-  height: auto;
-  min-height: 858px;
-  overflow: visible;
+.od-a4-clip {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* GB/T 9704 Letter preset: 30mm (113px) top margin instead of 132px; preserves 1123px sheet height */
+.od-page-a4.is-letter-preset .od-a4-margin-top,
+.od-a4-sheet.is-letter-preset .od-a4-margin-top,
+.od-a4-stack.is-letter-preset .od-a4-margin-top {
+  height: 113px;
+}
+
+.od-page-a4.is-letter-preset .od-a4-window-slot,
+.od-a4-sheet.is-letter-preset .od-a4-window-slot,
+.od-a4-stack.is-letter-preset .od-a4-window-slot {
+  height: 877px;
+}
+
+.od-a4-live-window {
+  position: absolute;
+  left: 0;
+  width: 794px;
+  padding: 0 98px 0 106px;
+  overflow: hidden;
+  z-index: 3;
 }
 
 .od-a4-flow {
@@ -840,6 +973,16 @@ html.dark .od-page.od-page-a4 {
   display: flex;
   flex-direction: column;
   width: 100%;
+}
+
+.od-title-mirror {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  cursor: text;
+}
+
+.od-mirror-placeholder {
+  color: color-mix(in srgb, var(--ink) 42%, var(--paper));
 }
 
 .od-a4-margin-bottom {
@@ -988,8 +1131,8 @@ html.dark .od-page.od-page-a4 {
 .od-paper-redhead {
   flex: none;
   text-align: center;
-  font-family: "Noto Serif SC", "STZhongsong", "SimSun", "STSong", serif;
-  font-weight: 700;
+  font-family: var(--od-font-xiaobiaosong);
+  font-weight: 400;
   font-size: clamp(22px, 2.55cqw, 34px);
   line-height: 1.32;
   letter-spacing: 0.14em;
@@ -1002,7 +1145,7 @@ html.dark .od-page.od-page-a4 {
 .od-paper-docno {
   flex: none;
   text-align: center;
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: clamp(14px, 1.25cqw, 16px);
   line-height: 1.6;
   letter-spacing: 0.04em;
@@ -1018,6 +1161,55 @@ html.dark .od-page.od-page-a4 {
   background: var(--od-red);
   border: 0;
   margin: 0 0 24px;
+  border-radius: 1px;
+}
+
+.od-paper-redline-star {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0 0 22px;
+  color: var(--od-red);
+  font-size: 16px;
+  line-height: 1;
+  user-select: none;
+}
+
+.od-paper-redline-star::before,
+.od-paper-redline-star::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  background: var(--od-red);
+  border-radius: 1px;
+}
+
+.od-paper-redline-star:not(:has(> *)) {
+  gap: 10px;
+}
+
+.od-paper-redline-star > span {
+  color: var(--od-red);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 10px;
+  flex: none;
+}
+
+.od-paper-redline-star:has(> i, > hr, > .od-paper-redline-line)::before,
+.od-paper-redline-star:has(> i, > hr, > .od-paper-redline-line)::after {
+  display: none;
+}
+
+.od-paper-redline-star > i,
+.od-paper-redline-star > hr,
+.od-paper-redline-star > .od-paper-redline-line {
+  flex: 1;
+  height: 2px;
+  background: var(--od-red);
+  border: 0;
+  margin: 0;
   border-radius: 1px;
 }
 
@@ -1048,21 +1240,105 @@ html.dark .od-page.od-page-a4 {
   justify-content: space-between;
   gap: 16px;
   padding: 4px 4px 10px 18px;
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: 16px;
   line-height: 1.6;
   color: var(--ink);
 }
 
 .od-paper-issuer-name {
-  font-family: "KaiTi_GB2312", "KaiTi", "STKaiti", serif;
+  font-family: var(--od-font-kaiti);
+}
+
+/* Formatted Preview Pill Banner above A4 Paper */
+.od-fmt-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  width: 100%;
+  max-width: 794px;
+  margin: 0 auto 14px;
+  padding: 6px 10px 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+  box-shadow: var(--od-page-shadow);
+  flex: none;
+}
+
+.od-fmt-banner-info {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.od-fmt-banner-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.od-fmt-banner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--blue);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.od-fmt-banner-chip.is-fallback {
+  background: var(--gray);
+  color: var(--muted);
+  border: 1px solid var(--edge);
+}
+
+.od-fmt-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.od-root .od-fmt-banner-btn {
+  min-height: 26px;
+  padding: 2px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--blue) 32%, transparent);
+  background: var(--tint);
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.od-root .od-fmt-banner-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 16%, var(--paper));
+}
+
+.od-root .od-fmt-banner-btn svg {
+  width: 13px;
+  height: 13px;
 }
 
 /* WYSIWYG GB/T 9704 Formatted Body Sheet */
 .od-fmt-body-sheet {
   width: 100%;
   min-height: 460px;
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", "STFangsong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: 20px;
   line-height: 39px;
   letter-spacing: 0.02em;
@@ -1078,30 +1354,130 @@ html.dark .od-page.od-page-a4 {
   overflow-wrap: break-word;
 }
 
+.od-fmt-body-sheet .od-fmt-p mark,
+.od-fmt-body-sheet mark {
+  color: inherit;
+  border-radius: 2px;
+  background: var(--od-err-bg);
+  border-bottom: 1.5px solid var(--od-err-line);
+  cursor: pointer;
+  transition: filter 120ms ease, background-color 120ms ease;
+}
+
+.od-fmt-body-sheet mark:hover {
+  filter: brightness(0.96);
+}
+
+.od-fmt-body-sheet mark.od-mark-error {
+  background: var(--od-err-bg);
+  border-bottom: 1.5px solid var(--od-err-line);
+}
+
+.od-fmt-body-sheet mark.od-mark-warning,
+.od-fmt-body-sheet mark.od-query {
+  background: var(--od-warn-bg);
+  border-bottom: 1.5px solid var(--od-warn-line);
+}
+
+.od-fmt-body-sheet mark.od-mark-info {
+  background: var(--od-info-bg);
+  border-bottom: 1.5px solid var(--od-info-line);
+}
+
+.od-fmt-body-sheet mark.od-mark-sel {
+  background: var(--od-sel-bg);
+  border-bottom: 0;
+  border-radius: 3px;
+  box-shadow: inset 0 -1px 0 var(--od-sel-line);
+}
+
 .od-fmt-blank {
   height: 39px;
 }
 
 .od-fmt-h1 {
-  font-family: "SimHei", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+  font-family: var(--od-font-heiti);
   font-weight: 400;
 }
 
-.od-fmt-h2 {
-  font-family: "KaiTi_GB2312", "KaiTi", "STKaiti", serif;
+.od-fmt-h2,
+.od-fmt-h2-kaiti {
+  font-family: var(--od-font-kaiti);
   font-weight: 400;
 }
 
-.od-fmt-h3 {
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+.od-fmt-h2-kaiti-bold {
+  font-family: var(--od-font-kaiti);
   font-weight: 700;
+}
+
+.od-fmt-h2-fangsong-bold {
+  font-family: var(--od-font-fangsong);
+  font-weight: 700;
+}
+
+.od-fmt-h2-fangsong {
+  font-family: var(--od-font-fangsong);
+  font-weight: 400;
+}
+
+.od-fmt-h3,
+.od-fmt-h3-bold {
+  font-family: var(--od-font-fangsong);
+  font-weight: 700;
+}
+
+.od-fmt-h3-regular {
+  font-family: var(--od-font-fangsong);
+  font-weight: 400;
+}
+
+.od-fmt-h4 {
+  font-family: var(--od-font-fangsong);
+  font-weight: 400;
+}
+
+.od-fmt-attach {
+  padding-left: 5em;
+  text-indent: -3em;
+}
+
+.od-fmt-attach-item {
+  padding-left: 5em;
+  text-indent: 0;
+}
+
+.od-fmt-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-family: var(--od-font-fangsong);
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.od-fmt-table th,
+.od-fmt-table td {
+  border: 1px solid var(--ink);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: break-word;
+}
+
+.od-fmt-table th {
+  font-family: var(--od-font-heiti);
+  font-weight: 400;
+  text-align: center;
+  background: color-mix(in srgb, var(--ink) 5%, var(--paper));
 }
 
 .od-paper-footnote {
   flex: none;
   margin-top: 18px;
   padding-left: 40px;
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: 16px;
   line-height: 1.75;
   color: var(--ink);
@@ -1112,7 +1488,7 @@ html.dark .od-page.od-page-a4 {
   margin-top: 28px;
   border-top: 2px solid var(--ink);
   border-bottom: 2px solid var(--ink);
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: 14.5px;
   line-height: 1.8;
   color: var(--ink);
@@ -1166,7 +1542,7 @@ html.dark .od-page.od-page-a4 {
 }
 
 .od-format-popup {
-  width: 312px;
+  width: 332px;
   max-width: calc(100vw - 24px);
   padding: 6px;
 }
@@ -1210,6 +1586,73 @@ html.dark .od-page.od-page-a4 {
   font-size: 12px;
   line-height: 1.45;
   color: var(--muted);
+}
+
+.od-format-prefs {
+  margin-top: 6px;
+  padding: 8px 6px 4px;
+  border-top: 1px solid var(--edge);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.od-format-prefs-head {
+  padding: 0 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.od-format-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 3px;
+}
+
+.od-format-pref-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.od-format-pref-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--gray);
+}
+
+.od-root .od-format-pref-pills button {
+  display: inline-flex;
+  width: auto;
+  justify-content: center;
+  min-height: 22px;
+  padding: 1px 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.od-root .od-format-pref-pills button:hover:not(:disabled) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.od-root .od-format-pref-pills button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--blue);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 /* Multi-File Reference Upload Tray */
@@ -1498,8 +1941,12 @@ html.dark .od-page.od-page-a4 {
   color: #ffffff;
 }
 
-.od-page .od-title {
-  font: 600 clamp(20px, 1.85cqw, 26px)/1.48 "Noto Serif SC", SimSun, STSong, serif;
+.od-page .od-title,
+.od-a4-live-window .od-title {
+  font-family: var(--od-font-xiaobiaosong);
+  font-weight: 400;
+  font-size: clamp(22px, 3.6cqw, 29px);
+  line-height: 1.46;
   text-align: center;
   margin-bottom: 20px;
   max-height: 30%;
@@ -1510,7 +1957,7 @@ html.dark .od-page.od-page-a4 {
 .od-paper-recipient {
   flex: none;
   text-align: left;
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: clamp(16px, 1.55cqw, 20px);
   line-height: 1.75;
   letter-spacing: 0.018em;
@@ -1526,17 +1973,54 @@ html.dark .od-page.od-page-a4 {
 }
 
 .od-body textarea,
-.od-mirror {
+.od-mirror,
+.od-body-passive {
   width: 100%;
   padding: 0;
   overflow: hidden;
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", "STFangsong", serif);
+  font-family: var(--od-font-fangsong);
   font-size: 20px;
   line-height: 39px;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   letter-spacing: 0.02em;
   word-break: normal;
+}
+
+.od-body-passive {
+  color: var(--ink);
+  cursor: text;
+  user-select: text;
+}
+
+.od-body-passive mark {
+  color: inherit;
+  border-radius: 2px;
+  background: var(--od-err-bg);
+  border-bottom: 1.5px solid var(--od-err-line);
+}
+
+.od-body-passive mark.od-mark-error {
+  background: var(--od-err-bg);
+  border-bottom: 1.5px solid var(--od-err-line);
+}
+
+.od-body-passive mark.od-mark-warning,
+.od-body-passive mark.od-query {
+  background: var(--od-warn-bg);
+  border-bottom: 1.5px solid var(--od-warn-line);
+}
+
+.od-body-passive mark.od-mark-info {
+  background: var(--od-info-bg);
+  border-bottom: 1.5px solid var(--od-info-line);
+}
+
+.od-body-passive mark.od-mark-sel {
+  background: var(--od-sel-bg);
+  border-bottom: 0;
+  border-radius: 3px;
+  box-shadow: inset 0 -1px 0 var(--od-sel-line);
 }
 
 .od-body textarea {
@@ -1599,8 +2083,8 @@ html.dark .od-page.od-page-a4 {
   align-items: flex-end;
   gap: 2px;
   margin-top: 24px;
-  padding-right: clamp(8px, 3cqw, 36px);
-  font-family: var(--uo-font-serif, "FangSong_GB2312", "FangSong", serif);
+  padding-right: 4em;
+  font-family: var(--od-font-fangsong);
   font-size: clamp(15px, 1.4cqw, 18px);
   line-height: 1.8;
   letter-spacing: 0.04em;
@@ -2314,6 +2798,14 @@ html.uo-reduce-motion .od-spin {
   .od-page:not(.od-page-a4) .od-paper-redline {
     margin-bottom: 12px;
   }
+  .od-page:not(.od-page-a4) .od-paper-redline-star {
+    margin-bottom: 12px;
+    font-size: 13px;
+  }
+  .od-fmt-banner {
+    border-radius: 12px;
+    padding: 8px 10px;
+  }
   .od-page:not(.od-page-a4) .od-title {
     font-size: 17px;
     margin-bottom: 10px;
@@ -2325,6 +2817,7 @@ html.uo-reduce-motion .od-spin {
   .od-page:not(.od-page-a4) .od-paper-signoff {
     font-size: 14px;
     margin-top: 12px;
+    padding-right: 2em;
   }
   .od-page:not(.od-page-a4) .od-body {
     min-height: 108px;
@@ -2439,7 +2932,9 @@ html.uo-reduce-motion .od-spin {
 }
 
 /* Mirror Shimmer (Polishing) & Accepted Flash Animations */
-.od-mirror mark.od-mark-polishing {
+.od-mirror mark.od-mark-polishing,
+.od-body-passive mark.od-mark-polishing,
+.od-fmt-body-sheet mark.od-mark-polishing {
   border-bottom: 0;
   border-radius: 3px;
   background-color: transparent;
@@ -2463,7 +2958,9 @@ html.uo-reduce-motion .od-spin {
   }
 }
 
-.od-mirror mark.od-mark-flash {
+.od-mirror mark.od-mark-flash,
+.od-body-passive mark.od-mark-flash,
+.od-fmt-body-sheet mark.od-mark-flash {
   border-bottom: 0;
   border-radius: 3px;
   background: color-mix(in srgb, var(--od-success) 32%, transparent);
@@ -2479,22 +2976,30 @@ html.uo-reduce-motion .od-spin {
   }
 }
 
-html.uo-reduce-motion .od-mirror mark.od-mark-polishing {
+html.uo-reduce-motion .od-mirror mark.od-mark-polishing,
+html.uo-reduce-motion .od-body-passive mark.od-mark-polishing,
+html.uo-reduce-motion .od-fmt-body-sheet mark.od-mark-polishing {
   animation: none;
   background: color-mix(in srgb, var(--blue) 18%, transparent);
 }
 
-html.uo-reduce-motion .od-mirror mark.od-mark-flash {
+html.uo-reduce-motion .od-mirror mark.od-mark-flash,
+html.uo-reduce-motion .od-body-passive mark.od-mark-flash,
+html.uo-reduce-motion .od-fmt-body-sheet mark.od-mark-flash {
   animation: none;
   background: color-mix(in srgb, var(--od-success) 22%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .od-mirror mark.od-mark-polishing {
+  .od-mirror mark.od-mark-polishing,
+  .od-body-passive mark.od-mark-polishing,
+  .od-fmt-body-sheet mark.od-mark-polishing {
     animation: none;
     background: color-mix(in srgb, var(--blue) 18%, transparent);
   }
-  .od-mirror mark.od-mark-flash {
+  .od-mirror mark.od-mark-flash,
+  .od-body-passive mark.od-mark-flash,
+  .od-fmt-body-sheet mark.od-mark-flash {
     animation: none;
     background: color-mix(in srgb, var(--od-success) 22%, transparent);
   }
@@ -2688,6 +3193,65 @@ html.uo-reduce-motion .od-mirror mark.od-mark-flash {
 }
 
 .od-root .od-batch-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* One-Click Format CTA Banner inside ProofreadPanel */
+.od-proofread-format-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--blue) 26%, var(--edge));
+  background: var(--tint);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.od-proofread-format-cta-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.od-proofread-format-cta-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.od-proofread-format-cta-text span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.od-root .od-proofread-format-cta button {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--blue);
+  color: var(--od-action-fg);
+  font-size: 12px;
+  font-weight: 600;
+  gap: 4px;
+}
+
+.od-root .od-proofread-format-cta button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue), #000000 10%);
+}
+
+html.dark .od-root .od-proofread-format-cta button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue), #ffffff 10%);
+}
+
+.od-root .od-proofread-format-cta button svg {
   width: 13px;
   height: 13px;
 }

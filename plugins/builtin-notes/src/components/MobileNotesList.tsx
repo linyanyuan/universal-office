@@ -150,7 +150,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     return map;
   }, [state.folders]);
 
-  const { directFolderNoteCounts, folderNoteCounts } = useMemo(() => {
+  const folderNoteCounts = useMemo(() => {
     const direct = new Map<string, number>();
     for (const note of liveNotes) {
       direct.set(note.folderId, (direct.get(note.folderId) ?? 0) + 1);
@@ -174,10 +174,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     for (const folder of state.folders) {
       compute(folder.id, new Set());
     }
-    return {
-      directFolderNoteCounts: direct,
-      folderNoteCounts: subtree,
-    };
+    return subtree;
   }, [liveNotes, state.folders, childrenByParent]);
 
   const orderedFolders = useMemo(() => {
@@ -357,37 +354,53 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
 
   const handleDeleteFolder = async (folder: FolderRecord, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (state.folders.length <= 1) {
-      ctx.ui.toast(nt("toast.keepOneFolder"), "warning");
-      return;
-    }
 
-    const noteCount =
-      folderNoteCounts.get(folder.id) ??
-      directFolderNoteCounts.get(folder.id) ??
-      0;
-    const childCount = (childrenByParent.get(folder.id) ?? []).length;
-    if (noteCount > 0 || childCount > 0) {
-      const details: string[] = [];
-      if (childCount > 0) {
-        details.push(nt("confirm.deleteFolderSubfolders", { count: childCount }));
-      }
-      if (noteCount > 0) {
-        details.push(nt("confirm.deleteFolderNotes", { count: noteCount }));
-      }
+    const { descendantFolderCount, noteCount, privateNoteCount } =
+      notesStore.getFolderSubtreeStats(folder.id);
+
+    if (descendantFolderCount > 0 || noteCount > 0) {
+      const privatePart =
+        privateNoteCount > 0
+          ? nt("confirm.deleteFolderPrivatePart", { count: privateNoteCount })
+          : "";
+      const description =
+        descendantFolderCount > 0 && noteCount > 0
+          ? nt("confirm.deleteFolderDescBoth", {
+              name: folder.name,
+              subfolders: descendantFolderCount,
+              notes: noteCount,
+              privatePart,
+            })
+          : descendantFolderCount > 0
+            ? nt("confirm.deleteFolderDescSubfoldersOnly", {
+                name: folder.name,
+                subfolders: descendantFolderCount,
+              })
+            : nt("confirm.deleteFolderDescNotesOnly", {
+                name: folder.name,
+                notes: noteCount,
+                privatePart,
+              });
       const confirmed = await ctx.ui.confirm({
         title: nt("confirm.deleteFolderTitle"),
-        description: nt("confirm.deleteFolderDesc", {
-          name: folder.name,
-          details: details.join(nt("confirm.listJoiner")),
-        }),
+        description,
         destructive: true,
       });
       if (!confirmed) return;
     }
 
-    notesStore.deleteFolder(folder.id);
-    ctx.ui.toast(nt("toast.folderDeleted", { name: folder.name }), "info");
+    const result = notesStore.deleteFolder(folder.id);
+    if (result.trashedNoteCount > 0) {
+      ctx.ui.toast(
+        nt("toast.folderDeletedWithNotes", {
+          name: folder.name,
+          count: result.trashedNoteCount,
+        }),
+        "info"
+      );
+    } else {
+      ctx.ui.toast(nt("toast.folderDeleted", { name: folder.name }), "info");
+    }
   };
 
   return (
@@ -609,7 +622,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             {visibleNotes.map((note, idx) => {
               const isLocked = notesStore.isNoteLocked(note);
               const isRenamingThis = renamingNoteId === note.id;
-              const folderLabel = notesStore.getFolderName(note.folderId);
+              const folderLabel =
+                note.trashed && note.trashedFromPath
+                  ? note.trashedFromPath
+                  : notesStore.getFolderName(note.folderId);
               const excerpt = isLocked
                 ? t("mobile.lockedExcerpt")
                 : extractSnippet(note.content, 110) || t("sidebar.blankNote");
@@ -908,17 +924,15 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                           >
                             <Pencil className="w-3.5 h-3.5" strokeWidth={1.7} />
                           </button>
-                          {state.folders.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={(e) => void handleDeleteFolder(folder, e)}
-                              title={t("sidebar.deleteFolder")}
-                              aria-label={t("sidebar.deleteFolder")}
-                              className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-error-container/60 dark:active:bg-dark-error-container/40 active:text-light-error dark:active:text-dark-error transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.7} />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => void handleDeleteFolder(folder, e)}
+                            title={t("sidebar.deleteFolder")}
+                            aria-label={t("sidebar.deleteFolder")}
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-error-container/60 dark:active:bg-dark-error-container/40 active:text-light-error dark:active:text-dark-error transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.7} />
+                          </button>
                         </div>
                       </>
                     )}

@@ -1,0 +1,50 @@
+{
+  "id": "com.uoffice.theme.terracotta-cream",
+  "kind": "theme",
+  "name": "陶韵羊皮纸",
+  "nameEn": "Terracotta Cream",
+  "tagline": "柔和奶油羊皮纸底搭配赤陶暖棕点缀，低蓝光温润护眼，专为深度阅读与对话思考设计",
+  "description": "萃取温暖手抄羊皮纸米色与温和赤陶釉彩，有效降低纯白屏幕眩光，在起草公文、精读文献与多轮笔记整理时提供如纸质书页般的松弛视觉体验；夜间切换为沉静暖褐暗色画布。纯声明式主题包，零脚本、零权限。",
+  "category": "浅色护眼",
+  "tags": [
+    "浅色护眼",
+    "羊皮纸",
+    "赤陶暖色",
+    "低眩光",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#F5F0E8",
+    "#FAF9F5",
+    "#C26D51",
+    "#141413"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.terracotta-cream/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：完整提供日间「奶油羊皮纸」与夜间「暖褐陶窑」双模式色板\n- 优化编辑器纸面微层级与赤陶强调色对比度，久看不累眼，支持首帧零闪烁启动",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 1912,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.terracotta-cream-1.0.0.uop",
+  "sha256": "c88fe36050b78a4a271e4961d2d321d9e097862f16c2d29d6193b50b7f55dadd",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

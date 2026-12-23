@@ -419,7 +419,7 @@ interface PendingConflict {
   syncActionRingTrigger?: boolean;
 }
 
-export function ShortcutsSettingsSection() {
+export function ShortcutsSettingsSection({ isActive = true }: { isActive?: boolean }) {
   const { locale } = useT();
   const isEn = locale === "en-US";
 
@@ -534,9 +534,17 @@ export function ShortcutsSettingsSection() {
     activeSlots.length < MAX_RADIAL_SLOTS &&
     descriptors.some((d) => !usedSlotIds.has(d.id));
 
+  // Cancel shortcut recording automatically if the user switches away from the Settings tab
+  useEffect(() => {
+    if (!isActive && recordingId) {
+      setRecordingId(null);
+      setLiveModifiers("");
+    }
+  }, [isActive, recordingId]);
+
   // Global key capture when recording a shortcut (Chinese IME safe + live modifier preview + no button keyup bounce)
   useEffect(() => {
-    if (!recordingId) {
+    if (!recordingId || !isActive) {
       setLiveModifiers("");
       return;
     }
@@ -626,7 +634,7 @@ export function ShortcutsSettingsSection() {
       window.removeEventListener("keyup", handleKeyUp, true);
       window.removeEventListener("blur", handleWindowBlur);
     };
-  }, [recordingId, isEn, setKeybinding, setActionRingTrigger, applyComboBinding]);
+  }, [recordingId, isActive, isEn, setKeybinding, setActionRingTrigger, applyComboBinding]);
 
   const handleResolveConflictReplace = () => {
     if (!pendingConflict) return;

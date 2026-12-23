@@ -106,7 +106,15 @@ export interface RuntimePluginEntry {
 }
 
 function isSkillManifest(manifest: Partial<PluginManifest> | undefined): boolean {
-  return (manifest as (Partial<PluginManifest> & { kind?: "plugin" | "skill" }) | undefined)?.kind === "skill";
+  return (manifest as (Partial<PluginManifest> & { kind?: "plugin" | "skill" | "theme" }) | undefined)?.kind === "skill";
+}
+
+function isThemeManifest(manifest: Partial<PluginManifest> | undefined): boolean {
+  return (manifest as (Partial<PluginManifest> & { kind?: "plugin" | "skill" | "theme" }) | undefined)?.kind === "theme";
+}
+
+function isDeclarativeManifest(manifest: Partial<PluginManifest> | undefined): boolean {
+  return isSkillManifest(manifest) || isThemeManifest(manifest);
 }
 
 function validateAndNormalizeManifest(
@@ -143,7 +151,7 @@ function validateAndNormalizeManifest(
       Array.isArray(m.platforms) && m.platforms.length > 0
         ? m.platforms
         : ["windows", "macos"],
-    entry: m.entry ?? (isSkillManifest(m) ? { module: "" } : { module: "ui/index.js" }),
+    entry: m.entry ?? (isDeclarativeManifest(m) ? { module: "" } : { module: "ui/index.js" }),
     permissions: Array.isArray(m.permissions) ? m.permissions : [],
   };
 }
@@ -299,6 +307,16 @@ class PluginRuntime {
       disposables.push(d);
       return d;
     };
+
+    // Pure declarative theme packages skip ESM execution, view/command registration, and font/style tags
+    if (isThemeManifest(entry.manifest)) {
+      entry.ctx = null;
+      entry.disposables = disposables;
+      entry.active = true;
+      this.pluginLoadErrors.delete(pluginId);
+      this.notify();
+      return;
+    }
 
     // Pure AI skill packages skip font/style injection, view registration, and module.activate
     if (isSkillManifest(entry.manifest)) {
@@ -611,7 +629,7 @@ class PluginRuntime {
     manifest: PluginManifest,
     cacheBust = false
   ): Promise<PluginModule> {
-    if (isSkillManifest(manifest)) {
+    if (isDeclarativeManifest(manifest)) {
       return { manifest, activate: () => {} };
     }
     const rawEntry = manifest.entry?.module?.trim();
@@ -1113,9 +1131,15 @@ class PluginRuntime {
       for (const rec of backendRecords) {
         if (this.plugins.has(rec.pluginId)) continue;
         try {
-          const mod = await this.loadExternalPluginModule(rec.manifest);
+          const scopedManifest: PluginManifest = {
+            ...rec.manifest,
+            permissions: Array.isArray(rec.grantedPermissions)
+              ? rec.grantedPermissions
+              : rec.manifest.permissions ?? [],
+          };
+          const mod = await this.loadExternalPluginModule(scopedManifest);
           this.registerPlugin({
-            manifest: rec.manifest,
+            manifest: scopedManifest,
             module: mod,
             builtin: rec.isBuiltin,
             enabled: rec.enabled,

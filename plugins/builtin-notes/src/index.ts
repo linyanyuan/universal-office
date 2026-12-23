@@ -131,7 +131,7 @@ export const BUILTIN_NOTES_MANIFEST: PluginManifest = {
       {
         id: "notes.closeTab",
         title: "关闭当前笔记标签",
-        shortcut: "Mod+W",
+        shortcut: "Mod+Shift+W",
         icon: "x",
         category: "tabs",
       },

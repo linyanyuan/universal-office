@@ -9,6 +9,8 @@ import type {
   InlineAiResult,
   LocaleCode,
   OpenedFileHandle,
+  OverlayWindowBounds,
+  OverlayWindowOptions,
   PluginManifest,
   ThemeMode,
 } from "@uoffice/plugin-sdk";
@@ -146,11 +148,14 @@ function assertDroppedTextFilePermission(
 export function createHostContext(
   manifest: PluginManifest,
   callbacks: HostContextCallbacks,
-  trackDisposable: (d: Disposable) => Disposable
+  trackDisposable: (d: Disposable) => Disposable,
+  options?: { windowLabel?: string }
 ): HostContext {
   const pluginId = manifest.id;
   const permissions = manifest.permissions ?? [];
   const platform = detectClientPlatform();
+  const windowLabel = options?.windowLabel ?? "main";
+  const overlaySupported = isTauriRuntime() && platform !== "android";
 
   return {
     pluginId,
@@ -327,6 +332,93 @@ export function createHostContext(
         }
         return { dispose() {} };
       },
+      overlay: {
+        supported: overlaySupported,
+        async open(opts: OverlayWindowOptions): Promise<{ windowId: string }> {
+          assertPermission(pluginId, permissions, "ui:overlay-window", `ui.overlay.open(${opts.id})`);
+          if (!overlaySupported) {
+            throw new Error("当前平台不支持桌面透明置顶浮窗（仅 Windows / macOS 桌面客户端支持）");
+          }
+          const windowId = await tauriBridge.overlayOpen({
+            pluginId,
+            id: opts.id,
+            viewId: opts.viewId,
+            title: opts.title,
+            width: opts.width,
+            height: opts.height,
+            x: opts.x,
+            y: opts.y,
+            alwaysOnTop: opts.alwaysOnTop,
+            clickThrough: opts.clickThrough,
+            skipTaskbar: opts.skipTaskbar,
+            focusable: opts.focusable,
+            params: opts.params,
+          });
+          return { windowId };
+        },
+        async close(id: string): Promise<void> {
+          if (!overlaySupported) return;
+          await tauriBridge.overlayClose(pluginId, id);
+        },
+        async closeAll(): Promise<void> {
+          if (!overlaySupported) return;
+          await tauriBridge.overlayCloseAllForPlugin(pluginId);
+        },
+        async list(): Promise<string[]> {
+          if (!overlaySupported) return [];
+          return tauriBridge.overlayListForPlugin(pluginId);
+        },
+        async setClickThrough(id: string, enabled: boolean): Promise<void> {
+          assertPermission(
+            pluginId,
+            permissions,
+            "ui:overlay-window",
+            `ui.overlay.setClickThrough(${id})`
+          );
+          if (!overlaySupported) return;
+          await tauriBridge.overlaySetClickThrough(pluginId, id, enabled);
+        },
+        async setAlwaysOnTop(id: string, enabled: boolean): Promise<void> {
+          assertPermission(
+            pluginId,
+            permissions,
+            "ui:overlay-window",
+            `ui.overlay.setAlwaysOnTop(${id})`
+          );
+          if (!overlaySupported) return;
+          await tauriBridge.overlaySetAlwaysOnTop(pluginId, id, enabled);
+        },
+        async setBounds(id: string, bounds: OverlayWindowBounds): Promise<void> {
+          assertPermission(
+            pluginId,
+            permissions,
+            "ui:overlay-window",
+            `ui.overlay.setBounds(${id})`
+          );
+          if (!overlaySupported) return;
+          await tauriBridge.overlaySetBounds(pluginId, id, bounds);
+        },
+        async startDragging(id: string): Promise<void> {
+          assertPermission(
+            pluginId,
+            permissions,
+            "ui:overlay-window",
+            `ui.overlay.startDragging(${id})`
+          );
+          if (!overlaySupported) return;
+          await tauriBridge.overlayStartDragging(pluginId, id);
+        },
+        async updateParams(id: string, nextParams: Record<string, unknown>): Promise<void> {
+          assertPermission(
+            pluginId,
+            permissions,
+            "ui:overlay-window",
+            `ui.overlay.updateParams(${id})`
+          );
+          if (!overlaySupported) return;
+          await tauriBridge.overlayUpdateParams(pluginId, id, nextParams);
+        },
+      },
     },
 
     ai: {
@@ -348,6 +440,15 @@ export function createHostContext(
     events: {
       emit(event, payload) {
         callbacks.emitEvent(event, payload);
+        if (
+          overlaySupported &&
+          !event.startsWith("host:") &&
+          !event.startsWith("uoffice:")
+        ) {
+          void tauriBridge
+            .overlayBroadcastEvent(event, payload ?? null, windowLabel)
+            .catch(() => {});
+        }
       },
       on(event, listener) {
         return trackDisposable(callbacks.onEvent(event, listener));

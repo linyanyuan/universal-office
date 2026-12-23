@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   GitCompareArrows,
+  LayoutTemplate,
   LoaderCircle,
   RotateCcw,
   ShieldCheck,
@@ -41,6 +42,7 @@ export interface ProofreadPanelProps {
   onRunAiCheck: () => void;
   onStopAiCheck: () => void;
   onRecheck: () => void;
+  onQuickFormat?: () => void;
   onBatchFixSafe: (safeIssues: ProofreadIssue[]) => void;
   onLocate: (issue: ProofreadIssue) => void;
   onLocateSpan: (span: { start: number; end: number }) => void;
@@ -138,6 +140,7 @@ export function ProofreadPanel({
   onRunAiCheck,
   onStopAiCheck,
   onRecheck,
+  onQuickFormat,
   onBatchFixSafe,
   onLocate,
   onLocateSpan,
@@ -186,6 +189,17 @@ export function ProofreadPanel({
 
   const safeFixIssues = useMemo(
     () => issues.filter(isSafeBatchFixIssue),
+    [issues]
+  );
+
+  const formatIssueCount = useMemo(
+    () =>
+      issues.filter(
+        (issue) =>
+          issue.category === "format" ||
+          issue.category === "punctuation" ||
+          issue.category === "structure"
+      ).length,
     [issues]
   );
 
@@ -532,6 +546,27 @@ export function ProofreadPanel({
               `Counter-check filtered out ${lastRejectedCount} likely false positive(s)`
             )}
           </span>
+        </div>
+      )}
+
+      {/* 格式/标点/序号规范项一键排版提示栏 */}
+      {onQuickFormat && formatIssueCount >= 2 && (
+        <div className="od-batch-bar od-proofread-format-cta">
+          <span>
+            {tr(
+              `检测到 ${formatIssueCount} 处格式/标点/序号规范项`,
+              `${formatIssueCount} format / punctuation / structure items detected`
+            )}
+          </span>
+          <button
+            type="button"
+            className="od-batch-btn"
+            disabled={aiBusy}
+            onClick={onQuickFormat}
+          >
+            <LayoutTemplate />
+            {tr("一键排版修复", "Auto-format fix")}
+          </button>
         </div>
       )}
 

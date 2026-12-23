@@ -27,7 +27,7 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9.-]{1,62}$/;
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const VALID_PLATFORMS = new Set(["windows", "macos", "android"]);
-const VALID_KINDS = new Set(["plugin", "skill"]);
+const VALID_KINDS = new Set(["plugin", "skill", "theme"]);
 const VALID_CATEGORIES = new Set([
   "文档办公",
   "财务效率",
@@ -45,7 +45,149 @@ const VALID_CATEGORIES = new Set([
   "会议复盘",
   "代码辅助",
   "通用效率",
+  // Theme categories
+  "极简中性",
+  "浅色护眼",
+  "深色极客",
+  "品牌配色",
+  "高对比度",
+  "季节插画",
 ]);
+const ALLOWED_THEME_EXT_RE = /\.(json|svg|png|webp|jpe?g|md)$/i;
+function isSafeColorLiteral(raw) {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  if (s.startsWith("#")) {
+    const hex = s.slice(1);
+    return (hex.length === 3 || hex.length === 4 || hex.length === 6 || hex.length === 8) && /^[0-9a-fA-F]+$/.test(hex);
+  }
+  const lower = s.toLowerCase();
+  for (const [prefix, allowAngle] of [["rgb(", false], ["rgba(", false], ["hsl(", true], ["hsla(", true], ["oklch(", true]]) {
+    if (lower.startsWith(prefix) && lower.endsWith(")")) {
+      const inner = lower.slice(prefix.length, -1).trim();
+      if (!inner || inner.includes("//") || inner.includes(",,") || inner.includes("..") || !/[0-9]/.test(inner)) return false;
+      const cleaned = allowAngle
+        ? inner.replaceAll("grad", "").replaceAll("turn", "").replaceAll("deg", "").replaceAll("rad", "").replaceAll("none", "0")
+        : inner.replaceAll("none", "0");
+      if (!/[0-9]/.test(cleaned)) return false;
+      return /^[0-9.%,/\s]+$/.test(cleaned);
+    }
+  }
+  return false;
+}
+const REQUIRED_THEME_COLOR_KEYS = [
+  "bgApp",
+  "bgSurface",
+  "bgSubtle",
+  "bgMuted",
+  "border",
+  "textPrimary",
+  "textSecondary",
+  "textMuted",
+  "accent",
+];
+const ALLOWED_THEME_COLOR_KEYS = new Set([
+  ...REQUIRED_THEME_COLOR_KEYS,
+  "bgHigh",
+  "bgHighest",
+  "accentSoft",
+  "accentContainer",
+  "onAccentContainer",
+  "success",
+  "warning",
+  "error",
+]);
+
+function parseHexToRgb(raw) {
+  const s = String(raw || "").trim();
+  const m = s.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+  if (!m) return null;
+  const h = m[1].length === 3 ? m[1].split("").map((c) => c + c).join("") : m[1];
+  return [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance([r, g, b]) {
+  const lin = (v) => {
+    const x = v / 255;
+    return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatioHex(fg, bg) {
+  const a = parseHexToRgb(fg);
+  const b = parseHexToRgb(bg);
+  if (!a || !b) return null;
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function validateThemePaletteFile(paletteAbsPath, relPath, expectedMode, errors, warnings) {
+  if (!fs.existsSync(paletteAbsPath) || !fs.statSync(paletteAbsPath).isFile()) {
+    errors.push(`Theme palette file "${relPath}" not found — 主题色板文件不存在。`);
+    return;
+  }
+  const size = fs.statSync(paletteAbsPath).size;
+  if (size > 256 * 1024) {
+    errors.push(`Theme palette file "${relPath}" exceeds 256 KB limit。`);
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(paletteAbsPath, "utf8"));
+  } catch (err) {
+    errors.push(`Theme palette "${relPath}" is invalid JSON: ${err.message}`);
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    errors.push(`Theme palette "${relPath}" root must be a JSON object。`);
+    return;
+  }
+  if (parsed.mode !== expectedMode) {
+    errors.push(
+      `Theme palette "${relPath}" mode "${parsed.mode}" does not match declared mode "${expectedMode}"。`
+    );
+  }
+  if (!parsed.colors || typeof parsed.colors !== "object" || Array.isArray(parsed.colors)) {
+    errors.push(`Theme palette "${relPath}" must contain a "colors" object。`);
+    return;
+  }
+  for (const key of REQUIRED_THEME_COLOR_KEYS) {
+    if (typeof parsed.colors[key] !== "string" || !parsed.colors[key].trim()) {
+      errors.push(`Theme palette "${relPath}" missing required color "${key}"。`);
+    }
+  }
+  for (const [key, val] of Object.entries(parsed.colors)) {
+    if (!ALLOWED_THEME_COLOR_KEYS.has(key)) {
+      errors.push(`Theme palette "${relPath}" contains unknown color token "${key}"。`);
+      continue;
+    }
+    if (typeof val !== "string" || !isSafeColorLiteral(val)) {
+      errors.push(
+        `Theme palette "${relPath}" color "${key}" has unsafe or invalid literal "${String(val)}" (only #hex/rgb/hsl/oklch allowed)。`
+      );
+    }
+  }
+  const primaryRatio = contrastRatioHex(parsed.colors.textPrimary, parsed.colors.bgSurface);
+  if (primaryRatio !== null && primaryRatio < 4.5) {
+    warnings.push(
+      `Theme palette "${relPath}" textPrimary/bgSurface contrast is ${primaryRatio.toFixed(2)}:1 (< 4.5:1 WCAG AA)。`
+    );
+  }
+  const secondaryRatio = contrastRatioHex(parsed.colors.textSecondary, parsed.colors.bgSurface);
+  if (secondaryRatio !== null && secondaryRatio < 3.0) {
+    warnings.push(
+      `Theme palette "${relPath}" textSecondary/bgSurface contrast is ${secondaryRatio.toFixed(2)}:1 (< 3.0:1)。`
+    );
+  }
+}
 const EXECUTABLE_OR_WASM_RE = /\.(m?js|cjs|wasm|tsx?)$/i;
 
 const BUILTIN_ICON_NAMES = new Set([
@@ -54,7 +196,7 @@ const BUILTIN_ICON_NAMES = new Set([
   "layers", "bot", "sparkles", "puzzle", "timer", "clock", "calendar",
   "check-square", "list-todo", "table", "database", "code-2", "globe",
   "bookmark", "pen-tool", "bar-chart-3", "music", "film", "calculator",
-  "compass", "wrench",
+  "compass", "wrench", "palette",
 ]);
 
 function validateIconRef(iconValue, fieldLabel, absDir, errors, warnings) {
@@ -96,6 +238,7 @@ const STATIC_PERMISSIONS = new Set([
   "ai:register-skills",
   "ai:read-active-context",
   "ai:invoke",
+  "ui:overlay-window",
 ]);
 
 const PERMISSION_PATTERNS = [
@@ -446,9 +589,10 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
   }
 
   if (manifest.kind !== undefined && !VALID_KINDS.has(manifest.kind)) {
-    errors.push(`manifest.kind "${manifest.kind}" must be "plugin" or "skill"。`);
+    errors.push(`manifest.kind "${manifest.kind}" must be "plugin", "skill", or "theme"。`);
   }
   const isSkillOnly = manifest.kind === "skill";
+  const isThemeOnly = manifest.kind === "theme";
 
   // Platforms
   if (!Array.isArray(manifest.platforms) || manifest.platforms.length === 0) {
@@ -515,6 +659,99 @@ function validatePluginDir(pluginDir, { strictEntry = false } = {}) {
       errors.push(
         `Skill-only package must contain at least one skills/<id>/SKILL.md file — 至少需要一个 skills/<id>/SKILL.md 文件。`
       );
+    }
+  } else if (isThemeOnly) {
+    if (manifest.entry?.module || manifest.entry?.style) {
+      warnings.push(`manifest.kind is "theme"; entry fields will be ignored and not packed.`);
+    }
+    if (!Array.isArray(manifest.permissions) || manifest.permissions.length > 0) {
+      errors.push(
+        `Theme package (kind: "theme") must declare empty permissions: [] — 主题包禁止申请运行时权限。`
+      );
+    }
+    const hasUiDir = fs
+      .readdirSync(absDir)
+      .some((name) => name.toLowerCase() === "ui");
+    if (hasUiDir) {
+      errors.push(
+        `Theme package (kind: "theme") must not include a ui/ directory — 主题包不允许包含 ui/ 目录。`
+      );
+    }
+    const canonicalRoot = fs.realpathSync(absDir);
+    for (const subdir of ["theme", "assets", "skills"]) {
+      const subPath = path.join(absDir, subdir);
+      if (!fs.existsSync(subPath) || !fs.statSync(subPath).isDirectory()) continue;
+      const stack = [subPath];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+          const full = path.join(current, entry.name);
+          if (entry.isDirectory()) {
+            stack.push(full);
+          } else if (entry.isFile()) {
+            const rel = toPosixPath(path.relative(absDir, full));
+            if (EXECUTABLE_OR_WASM_RE.test(entry.name) || !ALLOWED_THEME_EXT_RE.test(entry.name)) {
+              errors.push(
+                `Theme package contains disallowed file "${rel}" — 主题包仅允许 .json/.svg/.png/.webp/.jpg/.md 文件。`
+              );
+            }
+          }
+        }
+      }
+    }
+    const themes = manifest.contributes?.themes;
+    if (!Array.isArray(themes) || themes.length === 0) {
+      errors.push(
+        `Theme package must declare at least one entry in contributes.themes — 至少声明一套主题。`
+      );
+    } else {
+      const seenThemeIds = new Set();
+      for (const item of themes) {
+        if (!item?.id || typeof item.id !== "string" || !item.id.trim()) {
+          errors.push(`Theme entry missing valid "id"。`);
+          continue;
+        }
+        if (seenThemeIds.has(item.id)) {
+          errors.push(`Duplicate theme id "${item.id}" in contributes.themes。`);
+        }
+        seenThemeIds.add(item.id);
+        if (!item.label || typeof item.label !== "string" || !item.label.trim()) {
+          errors.push(`Theme "${item.id}" missing non-empty "label"。`);
+        }
+        if (item.previewSwatches !== undefined) {
+          if (
+            !Array.isArray(item.previewSwatches) ||
+            item.previewSwatches.length < 2 ||
+            item.previewSwatches.length > 5 ||
+            !item.previewSwatches.every((sw) => isSafeColorLiteral(sw))
+          ) {
+            errors.push(`Theme "${item.id}" previewSwatches must be 2..5 safe color strings。`);
+          }
+        }
+        const modes = item.modes;
+        if (!modes || typeof modes !== "object" || (!modes.light && !modes.dark)) {
+          errors.push(`Theme "${item.id}" must provide at least modes.light or modes.dark。`);
+          continue;
+        }
+        for (const modeKey of ["light", "dark"]) {
+          const relPath = modes[modeKey];
+          if (relPath === undefined) continue;
+          if (typeof relPath !== "string" || !/^theme\/[^/]+\.json$/.test(relPath) || !isSafeRelativePath(relPath)) {
+            errors.push(`Theme "${item.id}" modes.${modeKey} "${relPath}" must match "theme/<name>.json"。`);
+            continue;
+          }
+          const resolvedPalette = path.resolve(absDir, relPath);
+          if (fs.existsSync(resolvedPalette)) {
+            const realPalette = fs.realpathSync(resolvedPalette);
+            const relFromRoot = path.relative(canonicalRoot, realPalette);
+            if (relFromRoot.startsWith("..") || path.isAbsolute(relFromRoot)) {
+              errors.push(`Theme "${item.id}" palette "${relPath}" escapes plugin directory via symlink。`);
+              continue;
+            }
+          }
+          validateThemePaletteFile(resolvedPalette, relPath, modeKey, errors, warnings);
+        }
+      }
     }
   } else if (!manifest.entry || typeof manifest.entry !== "object") {
     errors.push("manifest.entry is required — 缺少 entry 配置。");
@@ -833,16 +1070,20 @@ function collectPackFiles(absDir, manifest) {
     }
   };
 
-  // Standard .uop archive layout (skill-only excludes ui/ and entry files)
+  // Standard .uop archive layout (skill/theme exclude ui/ and entry files)
+  const isDeclarativeOnly = manifest.kind === "skill" || manifest.kind === "theme";
   addFile("manifest.json", path.join(absDir, "manifest.json"));
-  if (manifest.kind !== "skill") {
+  if (!isDeclarativeOnly) {
     walkSubdir("ui");
+  }
+  if (manifest.kind === "theme") {
+    walkSubdir("theme");
   }
   walkSubdir("skills");
   walkSubdir("assets");
 
   // Ensure declared entry module/style are included even if placed in a custom folder
-  if (manifest.kind !== "skill") {
+  if (!isDeclarativeOnly) {
     if (manifest.entry?.module) {
       addFile(manifest.entry.module, path.resolve(absDir, manifest.entry.module));
     }
@@ -881,11 +1122,11 @@ function runPack(positional, flags) {
 
   const { manifest, absDir } = result;
   const entries = collectPackFiles(absDir, manifest);
-  if (manifest.kind === "skill") {
+  if (manifest.kind === "skill" || manifest.kind === "theme") {
     const forbidden = entries.find((e) => EXECUTABLE_OR_WASM_RE.test(e.name));
     if (forbidden) {
       console.error(
-        `[ABORT] Skill-only package contains forbidden executable/WASM file: ${forbidden.name}`
+        `[ABORT] ${manifest.kind} package contains forbidden executable/WASM file: ${forbidden.name}`
       );
       process.exit(1);
     }

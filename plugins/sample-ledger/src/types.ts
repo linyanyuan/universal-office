@@ -49,6 +49,7 @@ export interface LedgerBook {
   };
   budget: LedgerBookBudget;
   createdAt: number;
+  updatedAt?: number;
   archived?: boolean;
 }
 
@@ -77,6 +78,7 @@ export interface LedgerTransaction {
   noteRef?: LedgerNoteRef;
   receipt?: LedgerReceipt;
   createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface LedgerState {

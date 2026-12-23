@@ -258,8 +258,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
     return map;
   }, [liveNotes, state.sortBy, locale]);
 
-  // Direct and recursive subtree note counts per folder
-  const { directFolderNoteCounts, subtreeFolderNoteCounts } = useMemo(() => {
+  // Recursive subtree note counts per folder
+  const subtreeFolderNoteCounts = useMemo(() => {
     const direct = new Map<string, number>();
     for (const note of liveNotes) {
       direct.set(note.folderId, (direct.get(note.folderId) ?? 0) + 1);
@@ -284,10 +284,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
     for (const f of state.folders) {
       compute(f.id, new Set());
     }
-    return {
-      directFolderNoteCounts: direct,
-      subtreeFolderNoteCounts: subtree,
-    };
+    return subtree;
   }, [liveNotes, state.folders, childrenByParent]);
 
   const allTags = useMemo(() => notesStore.getAllTags(), [state.notes]);
@@ -511,37 +508,53 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
   const handleDeleteFolder = async (folder: FolderRecord, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (state.folders.length <= 1) {
-      ctx.ui.toast(nt("toast.keepOneFolder"), "warning");
-      return;
-    }
 
-    const noteCount =
-      subtreeFolderNoteCounts.get(folder.id) ??
-      directFolderNoteCounts.get(folder.id) ??
-      0;
-    const childCount = (childrenByParent.get(folder.id) ?? []).length;
-    if (noteCount > 0 || childCount > 0) {
-      const details: string[] = [];
-      if (childCount > 0) {
-        details.push(nt("confirm.deleteFolderSubfolders", { count: childCount }));
-      }
-      if (noteCount > 0) {
-        details.push(nt("confirm.deleteFolderNotes", { count: noteCount }));
-      }
+    const { descendantFolderCount, noteCount, privateNoteCount } =
+      notesStore.getFolderSubtreeStats(folder.id);
+
+    if (descendantFolderCount > 0 || noteCount > 0) {
+      const privatePart =
+        privateNoteCount > 0
+          ? nt("confirm.deleteFolderPrivatePart", { count: privateNoteCount })
+          : "";
+      const description =
+        descendantFolderCount > 0 && noteCount > 0
+          ? nt("confirm.deleteFolderDescBoth", {
+              name: folder.name,
+              subfolders: descendantFolderCount,
+              notes: noteCount,
+              privatePart,
+            })
+          : descendantFolderCount > 0
+            ? nt("confirm.deleteFolderDescSubfoldersOnly", {
+                name: folder.name,
+                subfolders: descendantFolderCount,
+              })
+            : nt("confirm.deleteFolderDescNotesOnly", {
+                name: folder.name,
+                notes: noteCount,
+                privatePart,
+              });
       const confirmed = await ctx.ui.confirm({
         title: nt("confirm.deleteFolderTitle"),
-        description: nt("confirm.deleteFolderDesc", {
-          name: folder.name,
-          details: details.join(nt("confirm.listJoiner")),
-        }),
+        description,
         destructive: true,
       });
       if (!confirmed) return;
     }
 
-    notesStore.deleteFolder(folder.id);
-    ctx.ui.toast(nt("toast.folderDeleted", { name: folder.name }), "info");
+    const result = notesStore.deleteFolder(folder.id);
+    if (result.trashedNoteCount > 0) {
+      ctx.ui.toast(
+        nt("toast.folderDeletedWithNotes", {
+          name: folder.name,
+          count: result.trashedNoteCount,
+        }),
+        "info"
+      );
+    } else {
+      ctx.ui.toast(nt("toast.folderDeleted", { name: folder.name }), "info");
+    }
   };
 
   const handleSelectNoteCard = (noteId: string) => {
@@ -818,19 +831,17 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   >
                     <Pencil className="w-3 h-3" />
                   </button>
-                  {state.folders.length > 1 && (
-                    <button
-                      type="button"
-                      title={t("sidebar.deleteFolder")}
-                      aria-label={t("sidebar.deleteFolder")}
-                      onClick={(e) => void handleDeleteFolder(folder, e)}
-                      className={`${
-                        isMobile ? "w-6 h-6" : "w-5 h-5"
-                      } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-error dark:hover:text-dark-error`}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    title={t("sidebar.deleteFolder")}
+                    aria-label={t("sidebar.deleteFolder")}
+                    onClick={(e) => void handleDeleteFolder(folder, e)}
+                    className={`${
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-error dark:hover:text-dark-error`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
                 </div>
               </div>
             </div>
@@ -1239,19 +1250,17 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   >
                     <Pencil className="w-3 h-3" />
                   </button>
-                  {state.folders.length > 1 && (
-                    <button
-                      type="button"
-                      title={t("sidebar.deleteFolder")}
-                      aria-label={t("sidebar.deleteFolder")}
-                      onClick={(e) => void handleDeleteFolder(folder, e)}
-                      className={`${
-                        isMobile ? "w-6 h-6" : "w-5 h-5"
-                      } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-error dark:hover:text-dark-error`}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    title={t("sidebar.deleteFolder")}
+                    aria-label={t("sidebar.deleteFolder")}
+                    onClick={(e) => void handleDeleteFolder(folder, e)}
+                    className={`${
+                      isMobile ? "w-6 h-6" : "w-5 h-5"
+                    } rounded-xs flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-light-error dark:hover:text-dark-error`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
                 </div>
               </div>
             </div>
@@ -1942,7 +1951,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <span className="font-mono tabular-nums shrink-0">{relTime}</span>
                   {!state.activeFolderId && (
                     <span className="truncate opacity-80">
-                      {notesStore.getFolderName(note.folderId)}
+                      {note.trashed && note.trashedFromPath
+                        ? note.trashedFromPath
+                        : notesStore.getFolderName(note.folderId)}
                     </span>
                   )}
                 </div>

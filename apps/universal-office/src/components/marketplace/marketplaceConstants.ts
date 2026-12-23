@@ -18,6 +18,15 @@ export const SKILL_CATEGORIES = [
   "通用效率",
 ] as const;
 
+export const THEME_CATEGORIES = [
+  "极简中性",
+  "浅色护眼",
+  "深色极客",
+  "品牌配色",
+  "高对比度",
+  "季节插画",
+] as const;
+
 const LEGACY_CATEGORY_MAP: Record<string, string> = {
   财务管理: "财务效率",
   思维工具: "思维创意",
@@ -25,11 +34,11 @@ const LEGACY_CATEGORY_MAP: Record<string, string> = {
 
 export function normalizeCategory(
   raw?: string,
-  kind?: "plugin" | "skill"
+  kind?: "plugin" | "skill" | "theme"
 ): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
-    return kind === "skill" ? "通用效率" : "其他";
+    return kind === "skill" ? "通用效率" : kind === "theme" ? "浅色护眼" : "其他";
   }
   return LEGACY_CATEGORY_MAP[trimmed] ?? trimmed;
 }

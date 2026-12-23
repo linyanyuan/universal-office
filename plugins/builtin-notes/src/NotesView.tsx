@@ -463,6 +463,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
   useEffect(() => {
     if (!state.focusMode) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!notesRootRef.current || notesRootRef.current.offsetParent === null) return;
       if (
         e.key === "Escape" &&
         !e.defaultPrevented &&
@@ -601,15 +602,18 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const hasVaultPassword = Boolean(state.vaultLock?.passwordHash);
 
-  const activeFolderName = useMemo(
-    () => (activeNote ? notesStore.getFolderName(activeNote.folderId) : ""),
-    [activeNote, state.folders]
-  );
-
   const activeFolderPath = useMemo(
     () => (activeNote ? notesStore.getFolderPath(activeNote.folderId) : []),
     [activeNote, state.folders]
   );
+
+  const activeFolderName = useMemo(() => {
+    if (!activeNote) return "";
+    if (activeNote.trashed && activeNote.trashedFromPath && activeFolderPath.length === 0) {
+      return activeNote.trashedFromPath;
+    }
+    return notesStore.getFolderName(activeNote.folderId);
+  }, [activeNote, activeFolderPath.length, state.folders]);
 
   const activeNoteSnapshots = useMemo(
     () => (activeNote ? notesStore.getSnapshots(activeNote.id) : []),
@@ -916,6 +920,8 @@ export const NotesView: React.FC<PluginViewProps> = ({
       const rect = container?.getBoundingClientRect();
       const isInside = Boolean(
         rect &&
+          rect.width > 0 &&
+          rect.height > 0 &&
           x >= rect.left &&
           x <= rect.right &&
           y >= rect.top &&
@@ -2179,9 +2185,14 @@ export const NotesView: React.FC<PluginViewProps> = ({
   const renderTrashedBanner = (note: NoteRecord | null) =>
     note?.trashed ? (
       <div className="px-4 py-2 shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-error-container/50 dark:bg-dark-error-container/35 flex flex-wrap items-center justify-between gap-2 text-body-sm">
-        <span className="text-light-on-error-container dark:text-dark-on-error-container">
-          {t("view.trashedBanner")}
-        </span>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 text-light-on-error-container dark:text-dark-on-error-container">
+          <span>{t("view.trashedBanner")}</span>
+          {note.trashedFromPath && (
+            <span className="text-label-sm opacity-80 truncate">
+              · {t("view.trashedFromPath", { path: note.trashedFromPath })}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -2463,8 +2474,12 @@ export const NotesView: React.FC<PluginViewProps> = ({
     const paneTitleRef = paneId === "right" ? rightTitleInputRef : leftTitleInputRef;
     const isFocused = !isSplitMode || state.focusedPane === paneId;
     const paneLocked = Boolean(paneNote && notesStore.isNoteLocked(paneNote));
-    const paneFolderName = paneNote ? notesStore.getFolderName(paneNote.folderId) : "";
     const paneFolderPath = paneNote ? notesStore.getFolderPath(paneNote.folderId) : [];
+    const paneFolderName = paneNote
+      ? paneNote.trashed && paneNote.trashedFromPath && paneFolderPath.length === 0
+        ? paneNote.trashedFromPath
+        : notesStore.getFolderName(paneNote.folderId)
+      : "";
     const paneWordCount = paneNote && !paneLocked ? countWords(paneNote.content) : 0;
     const paneReadingMinutes = estimateReadingMinutes(paneWordCount);
     const { docTabs, activeTabIndex } = buildPaneTabs(paneGroup);

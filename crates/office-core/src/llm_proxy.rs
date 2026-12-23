@@ -145,6 +145,18 @@ pub enum StreamEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalProviderDiscovery {
+    pub kind: String, // "ollama" | "lmstudio"
+    pub name: String,
+    pub base_url: String,
+    pub online: bool,
+    pub version: Option<String>,
+    pub models: Vec<FetchedModelInfo>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HttpProxyResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
@@ -214,7 +226,7 @@ impl LlmProxy {
 
         let models_json = serde_json::to_string(&provider.models)?;
         let headers_json = serde_json::to_string(&provider.headers)?;
-        let mode = normalize_mode(&provider.mode);
+        let mode = normalize_mode_for_protocol(&provider.mode, &provider.protocol);
         let timeout_secs = provider.timeout_secs.unwrap_or(60) as i64;
         let proxy_url = normalize_optional_str(provider.proxy_url.as_deref());
         let now = Utc::now().timestamp_millis();
@@ -335,7 +347,11 @@ impl LlmProxy {
             updated_at,
         ) in rows
         {
-            let (has_api_key, key_storage) = self.inspect_api_key(&id);
+            let (has_api_key, key_storage) = if crate::cli_agent::is_cli_protocol(&protocol) {
+                (false, "none".to_string())
+            } else {
+                self.inspect_api_key(&id)
+            };
             views.push(AiProviderView {
                 id,
                 name,
@@ -356,8 +372,20 @@ impl LlmProxy {
         Ok(views)
     }
 
+    pub async fn discover_local_providers(&self) -> AppResult<Vec<LocalProviderDiscovery>> {
+        let client = build_direct_http_client(Some(3))?;
+        let (ollama, lmstudio) = tokio::join!(
+            probe_ollama_local(&client),
+            probe_lmstudio_local(&client),
+        );
+        Ok(vec![ollama, lmstudio])
+    }
+
     pub async fn fetch_models(&self, req: FetchModelsRequest) -> AppResult<FetchModelsResult> {
         validate_protocol(&req.protocol)?;
+        if crate::cli_agent::is_cli_protocol(&req.protocol) {
+            return crate::cli_agent::fetch_cli_models(&req.protocol, &req.base_url).await;
+        }
         if req.base_url.trim().is_empty() {
             return Err(AppError::Validation("base_url cannot be empty".into()));
         }
@@ -519,6 +547,38 @@ impl LlmProxy {
         req: TestConnectionRequest,
     ) -> AppResult<TestConnectionResult> {
         validate_protocol(&req.protocol)?;
+        if crate::cli_agent::is_cli_protocol(&req.protocol) {
+            let stored = match req
+                .provider_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(pid) => self.get_provider(pid)?,
+                None => None,
+            };
+            let effective_headers = req
+                .headers
+                .as_ref()
+                .or_else(|| stored.as_ref().map(|p| &p.headers));
+            let effective_proxy = req
+                .proxy_url
+                .as_deref()
+                .or_else(|| stored.as_ref().and_then(|p| p.proxy_url.as_deref()));
+            let effective_timeout = req
+                .timeout_secs
+                .or_else(|| stored.as_ref().and_then(|p| p.timeout_secs))
+                .or(Some(30));
+            return crate::cli_agent::test_cli_connection(
+                &req.protocol,
+                &req.base_url,
+                req.model_id.trim(),
+                effective_timeout,
+                effective_proxy,
+                effective_headers,
+            )
+            .await;
+        }
         if req.base_url.trim().is_empty() {
             return Err(AppError::Validation("base_url cannot be empty".into()));
         }
@@ -729,6 +789,26 @@ impl LlmProxy {
             )));
         }
 
+        let token = CancellationToken::new();
+        {
+            let mut map = self
+                .active_requests
+                .lock()
+                .map_err(|_| AppError::Internal("Active requests lock poisoned".into()))?;
+            map.insert(request_id.clone(), token.clone());
+        }
+        let _guard = ActiveRequestGuard {
+            active_requests: Arc::clone(&self.active_requests),
+            request_id: request_id.clone(),
+        };
+
+        if crate::cli_agent::is_cli_protocol(&provider.protocol) {
+            return crate::cli_agent::stream_cli_request(
+                request_id, &provider, body, token, on_event,
+            )
+            .await;
+        }
+
         let target_url = resolve_endpoint_url(&provider.base_url, endpoint_path)?;
         let api_key = self.load_api_key(provider_id)?;
 
@@ -741,19 +821,6 @@ impl LlmProxy {
             build_streaming_http_client(provider.timeout_secs, provider.proxy_url.as_deref())?
         } else {
             self.client.clone()
-        };
-
-        let token = CancellationToken::new();
-        {
-            let mut map = self
-                .active_requests
-                .lock()
-                .map_err(|_| AppError::Internal("Active requests lock poisoned".into()))?;
-            map.insert(request_id.clone(), token.clone());
-        }
-        let _guard = ActiveRequestGuard {
-            active_requests: Arc::clone(&self.active_requests),
-            request_id: request_id.clone(),
         };
 
         let mut headers = HeaderMap::new();
@@ -1182,6 +1249,42 @@ impl LlmProxy {
         Ok(None)
     }
 
+    pub(crate) fn export_provider_secrets(
+        &self,
+        provider_ids: &[String],
+    ) -> AppResult<HashMap<String, String>> {
+        let mut out = HashMap::new();
+        for pid in provider_ids {
+            let trimmed = pid.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(secret) = self.load_api_key(trimmed)? {
+                if !secret.is_empty() {
+                    out.insert(trimmed.to_string(), secret);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn import_provider_secret(&self, provider_id: &str, api_key: &str) -> AppResult<()> {
+        let pid = provider_id.trim();
+        let key = api_key.trim();
+        if pid.is_empty() || key.is_empty() {
+            return Ok(());
+        }
+        self.store_api_key(pid, key)
+    }
+
+    pub(crate) fn delete_provider_secret(&self, provider_id: &str) -> AppResult<()> {
+        let pid = provider_id.trim();
+        if pid.is_empty() {
+            return Ok(());
+        }
+        self.delete_api_key(pid)
+    }
+
     fn inspect_api_key(&self, provider_id: &str) -> (bool, String) {
         if let Ok(fallback) = self.fallback_keys.lock() {
             if let Some(val) = fallback.get(provider_id) {
@@ -1300,7 +1403,7 @@ pub fn build_http_client(
 /// Builds a direct `reqwest::Client` that bypasses all environment and OS system proxies.
 pub fn build_direct_http_client(timeout_secs: Option<u64>) -> AppResult<reqwest::Client> {
     let total_secs = timeout_secs.unwrap_or(60).max(1);
-    let connect_secs = total_secs.min(20).max(5);
+    let connect_secs = total_secs.clamp(1, 20);
     reqwest::Client::builder()
         .user_agent("UniversalOffice/1.0")
         .connect_timeout(Duration::from_secs(connect_secs))
@@ -1501,7 +1604,15 @@ fn build_validated_proxy(proxy_url: Option<&str>) -> AppResult<Option<reqwest::P
 }
 
 fn validate_protocol(protocol: &str) -> AppResult<()> {
-    if !matches!(protocol, "openai_compatible" | "anthropic" | "google") {
+    if !matches!(
+        protocol,
+        "openai_compatible"
+            | "anthropic"
+            | "google"
+            | "cli_claude"
+            | "cli_codex"
+            | "cli_gemini"
+    ) {
         return Err(AppError::Validation(format!(
             "Unsupported AI provider protocol: '{protocol}'"
         )));
@@ -1512,8 +1623,17 @@ fn validate_protocol(protocol: &str) -> AppResult<()> {
 fn normalize_mode(mode: &str) -> &'static str {
     match mode.trim() {
         "local" => "local",
+        "cli" => "cli",
         _ => "cloud",
     }
+}
+
+fn normalize_mode_for_protocol(mode: &str, protocol: &str) -> &'static str {
+    let trimmed = mode.trim();
+    if trimmed.is_empty() && crate::cli_agent::is_cli_protocol(protocol) {
+        return "cli";
+    }
+    normalize_mode(trimmed)
 }
 
 fn normalize_optional_str(value: Option<&str>) -> Option<String> {
@@ -1537,9 +1657,9 @@ fn validate_provider_config(provider: &AiProviderConfig) -> AppResult<()> {
     validate_protocol(&provider.protocol)?;
 
     let mode = provider.mode.trim();
-    if !mode.is_empty() && !matches!(mode, "cloud" | "local") {
+    if !mode.is_empty() && !matches!(mode, "cloud" | "local" | "cli") {
         return Err(AppError::Validation(format!(
-            "Unsupported provider mode '{mode}' (expected 'cloud' or 'local')"
+            "Unsupported provider mode '{mode}' (expected 'cloud', 'local', or 'cli')"
         )));
     }
 
@@ -1551,16 +1671,29 @@ fn validate_provider_config(provider: &AiProviderConfig) -> AppResult<()> {
         }
     }
 
-    // Validate base_url (allowing trailing '#' verbatim marker)
-    let _ = resolve_endpoint_url(&provider.base_url, "")?;
+    let is_cli = crate::cli_agent::is_cli_protocol(&provider.protocol);
+    if is_cli {
+        crate::cli_agent::validate_cli_base_url(&provider.base_url)?;
+    } else {
+        // Validate base_url (allowing trailing '#' verbatim marker)
+        let _ = resolve_endpoint_url(&provider.base_url, "")?;
+    }
 
     // Validate proxy_url if present
     let _ = build_validated_proxy(provider.proxy_url.as_deref())?;
 
-    // Validate custom headers
+    // Validate custom headers (or allowlisted CLI environment paths)
     for (k, v) in &provider.headers {
         let key = k.trim();
         if key.is_empty() {
+            continue;
+        }
+        if is_cli && crate::cli_agent::is_cli_env_whitelist_key(key) {
+            if v.chars().any(|c| c.is_control()) {
+                return Err(AppError::Validation(format!(
+                    "Invalid CLI environment value for {key}"
+                )));
+            }
             continue;
         }
         HeaderName::from_bytes(key.as_bytes())
@@ -1642,6 +1775,162 @@ fn is_ollama_base_url(base_url: &str) -> bool {
         .is_some_and(|u| u.port() == Some(11434))
 }
 
+async fn probe_ollama_local(client: &reqwest::Client) -> LocalProviderDiscovery {
+    const BASE_URL: &str = "http://127.0.0.1:11434/v1";
+    let tags_fut = client
+        .get("http://127.0.0.1:11434/api/tags")
+        .header(ACCEPT, "application/json")
+        .send();
+    let version_fut = client
+        .get("http://127.0.0.1:11434/api/version")
+        .header(ACCEPT, "application/json")
+        .send();
+
+    let (tags_res, version_res) = tokio::join!(tags_fut, version_fut);
+
+    let version = match version_res {
+        Ok(resp) if resp.status().is_success() => resp
+            .json::<JsonValue>()
+            .await
+            .ok()
+            .and_then(|v| v.get("version").and_then(JsonValue::as_str).map(str::to_string)),
+        _ => None,
+    };
+
+    match tags_res {
+        Ok(resp) if resp.status().is_success() => match resp.json::<JsonValue>().await {
+            Ok(json_val) => LocalProviderDiscovery {
+                kind: "ollama".to_string(),
+                name: "Ollama 本地模型".to_string(),
+                base_url: BASE_URL.to_string(),
+                online: true,
+                version,
+                models: dedupe_and_sort_models(parse_ollama_tags_models(&json_val)),
+                error: None,
+            },
+            Err(err) => LocalProviderDiscovery {
+                kind: "ollama".to_string(),
+                name: "Ollama 本地模型".to_string(),
+                base_url: BASE_URL.to_string(),
+                online: true,
+                version,
+                models: Vec::new(),
+                error: Some(format!("Ollama 响应解析失败：{err}")),
+            },
+        },
+        Ok(resp) => LocalProviderDiscovery {
+            kind: "ollama".to_string(),
+            name: "Ollama 本地模型".to_string(),
+            base_url: BASE_URL.to_string(),
+            online: false,
+            version,
+            models: Vec::new(),
+            error: Some(format!("Ollama 返回状态 HTTP {}", resp.status().as_u16())),
+        },
+        Err(err) => LocalProviderDiscovery {
+            kind: "ollama".to_string(),
+            name: "Ollama 本地模型".to_string(),
+            base_url: BASE_URL.to_string(),
+            online: false,
+            version: None,
+            models: Vec::new(),
+            error: Some(if err.is_timeout() {
+                "连接本机 Ollama 超时（127.0.0.1:11434）".to_string()
+            } else {
+                "未检测到运行中的 Ollama 服务（默认端口 11434）".to_string()
+            }),
+        },
+    }
+}
+
+async fn probe_lmstudio_local(client: &reqwest::Client) -> LocalProviderDiscovery {
+    const BASE_URL: &str = "http://127.0.0.1:1234/v1";
+    match client
+        .get("http://127.0.0.1:1234/v1/models")
+        .header(ACCEPT, "application/json")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<JsonValue>().await {
+            Ok(json_val) => LocalProviderDiscovery {
+                kind: "lmstudio".to_string(),
+                name: "LM Studio 本地模型".to_string(),
+                base_url: BASE_URL.to_string(),
+                online: true,
+                version: None,
+                models: dedupe_and_sort_models(parse_openai_models(&json_val)),
+                error: None,
+            },
+            Err(err) => LocalProviderDiscovery {
+                kind: "lmstudio".to_string(),
+                name: "LM Studio 本地模型".to_string(),
+                base_url: BASE_URL.to_string(),
+                online: true,
+                version: None,
+                models: Vec::new(),
+                error: Some(format!("LM Studio 响应解析失败：{err}")),
+            },
+        },
+        Ok(resp) => LocalProviderDiscovery {
+            kind: "lmstudio".to_string(),
+            name: "LM Studio 本地模型".to_string(),
+            base_url: BASE_URL.to_string(),
+            online: false,
+            version: None,
+            models: Vec::new(),
+            error: Some(format!(
+                "LM Studio 返回状态 HTTP {}",
+                resp.status().as_u16()
+            )),
+        },
+        Err(err) => LocalProviderDiscovery {
+            kind: "lmstudio".to_string(),
+            name: "LM Studio 本地模型".to_string(),
+            base_url: BASE_URL.to_string(),
+            online: false,
+            version: None,
+            models: Vec::new(),
+            error: Some(if err.is_timeout() {
+                "连接本机 LM Studio 超时（127.0.0.1:1234）".to_string()
+            } else {
+                "未检测到运行中的 LM Studio 本地服务器（默认端口 1234）".to_string()
+            }),
+        },
+    }
+}
+
+fn parse_ollama_tags_models(json_val: &JsonValue) -> Vec<FetchedModelInfo> {
+    let mut out = Vec::new();
+    if let Some(arr) = json_val.get("models").and_then(JsonValue::as_array) {
+        for item in arr {
+            let id = item
+                .get("name")
+                .or_else(|| item.get("model"))
+                .and_then(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(id) = id else { continue };
+            let owned_by = item
+                .get("details")
+                .and_then(|d| d.get("family"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            let size_label = item
+                .get("size")
+                .and_then(JsonValue::as_u64)
+                .map(format_byte_size);
+            out.push(FetchedModelInfo {
+                id: id.to_string(),
+                name: Some(id.to_string()),
+                owned_by,
+                context_window: None,
+                size_label,
+            });
+        }
+    }
+    out
+}
+
 async fn fetch_ollama_tags(
     client: &reqwest::Client,
     base_url: &str,
@@ -1661,32 +1950,7 @@ async fn fetch_ollama_tags(
         return Ok(Vec::new());
     }
     let json_val: JsonValue = resp.json().await?;
-    let mut out = Vec::new();
-    if let Some(arr) = json_val.get("models").and_then(JsonValue::as_array) {
-        for item in arr {
-            let id = item
-                .get("name")
-                .or_else(|| item.get("model"))
-                .and_then(JsonValue::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let Some(id) = id else { continue };
-            let owned_by = item
-                .get("details")
-                .and_then(|d| d.get("family"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_string);
-            let size_label = item.get("size").and_then(JsonValue::as_u64).map(format_byte_size);
-            out.push(FetchedModelInfo {
-                id: id.to_string(),
-                name: Some(id.to_string()),
-                owned_by,
-                context_window: None,
-                size_label,
-            });
-        }
-    }
-    Ok(out)
+    Ok(parse_ollama_tags_models(&json_val))
 }
 
 fn parse_openai_models(json_val: &JsonValue) -> Vec<FetchedModelInfo> {

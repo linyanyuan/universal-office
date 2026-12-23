@@ -18,3 +18,10 @@ html:not(.dark)[data-uo-light-palette="eyecare"] body,
 html:not(.dark)[data-uo-light-palette="eyecare"] #root {
   background-color: #FAF6EC;
 }
+
+html.uo-overlay-mode,
+html.uo-overlay-mode body,
+html.uo-overlay-mode #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}

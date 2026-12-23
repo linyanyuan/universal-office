@@ -1,6 +1,8 @@
 pub mod crypto;
 pub mod local_folder;
 pub mod notes_codec;
+pub mod plugin_kv_codec;
+pub mod profile_codec;
 pub mod s3;
 pub mod webdav;
 
@@ -17,6 +19,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::llm_proxy::LlmProxy;
 use crate::secret_vault::SecretVault;
 use crate::storage::Storage;
 use crate::sync::crypto::E2eeMeta;
@@ -27,6 +30,8 @@ use crate::sync::notes_codec::{
     remove_note_search_index, sanitize_filename, save_notes_state, sync_note_search_index,
     vault_lock_sha256, NotesPersistedState, SyncFolderRecord, SyncNoteRecord,
 };
+use crate::sync::plugin_kv_codec::{is_transient_kv_key, sync_all_plugin_kv, RemotePluginKvEntry};
+use crate::sync::profile_codec::sync_workspace_profile;
 use crate::sync::s3::S3Adapter;
 use crate::sync::webdav::WebDavAdapter;
 
@@ -39,7 +44,144 @@ const KEY_E2EE_PASSPHRASE: &str = "sync:e2ee_passphrase";
 const ENTITY_TYPE_NOTE: &str = "note";
 const ENTITY_TYPE_FOLDERS: &str = "folders";
 const ENTITY_TYPE_VAULT_LOCK: &str = "vault_lock";
+const HOST_META_RECONCILE_SUMMARY_KEY: &str = "sync.reconcile_summary.v1";
+const HOST_META_RECONCILE_DISMISSED_SIG_KEY: &str = "sync.reconcile_dismissed_sig.v1";
+const OVERSIZED_PLUGIN_WARNING_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_SYNC_LOGS: usize = 20;
+
+fn compute_reconcile_signature(summary: &SyncReconcileSummary) -> Option<String> {
+    if summary.missing_extensions.is_empty() && summary.remote_only_plugin_data.is_empty() {
+        return None;
+    }
+    let mut ext_ids: Vec<&str> = summary
+        .missing_extensions
+        .iter()
+        .map(|e| e.id.as_str())
+        .collect();
+    ext_ids.sort_unstable();
+    ext_ids.dedup();
+
+    let mut data_ids: Vec<&str> = summary
+        .remote_only_plugin_data
+        .iter()
+        .map(|d| d.plugin_id.as_str())
+        .collect();
+    data_ids.sort_unstable();
+    data_ids.dedup();
+
+    let payload = serde_json::json!({
+        "missingExtensions": ext_ids,
+        "remoteOnlyPluginData": data_ids,
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    Some(crate::sync::notes_codec::sha256_hex(&bytes))
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_enabled_plugin_data_ids() -> Vec<String> {
+    vec![
+        "com.uoffice.notes".to_string(),
+        "com.uoffice.ledger".to_string(),
+        "com.uoffice.todo".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncScopeConfig {
+    #[serde(default = "default_true")]
+    pub workspace_extensions: bool,
+    #[serde(default = "default_true")]
+    pub workspace_appearance: bool,
+    #[serde(default = "default_true")]
+    pub workspace_shortcuts: bool,
+    #[serde(default = "default_true")]
+    pub ai_providers: bool,
+    #[serde(default = "default_true")]
+    pub ai_secrets_e2ee: bool,
+    #[serde(default = "default_enabled_plugin_data_ids")]
+    pub enabled_plugin_data_ids: Vec<String>,
+    #[serde(default)]
+    pub disabled_plugin_data_ids: Vec<String>,
+}
+
+impl Default for SyncScopeConfig {
+    fn default() -> Self {
+        Self {
+            workspace_extensions: true,
+            workspace_appearance: true,
+            workspace_shortcuts: true,
+            ai_providers: true,
+            ai_secrets_e2ee: true,
+            enabled_plugin_data_ids: default_enabled_plugin_data_ids(),
+            disabled_plugin_data_ids: Vec::new(),
+        }
+    }
+}
+
+pub fn is_plugin_data_enabled(scope: &SyncScopeConfig, plugin_id: &str) -> bool {
+    if scope.disabled_plugin_data_ids.iter().any(|x| x == plugin_id) {
+        return false;
+    }
+    if scope.enabled_plugin_data_ids.iter().any(|x| x == plugin_id) {
+        return true;
+    }
+    if plugin_id.ends_with(".todo") {
+        return true;
+    }
+    false
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPluginStorageStat {
+    pub plugin_id: String,
+    pub key_count: usize,
+    pub total_bytes: u64,
+    pub sync_mode: String,
+    pub oversized_warning: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorkspaceExtensionEntry {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncRemotePluginDataSummary {
+    pub plugin_id: String,
+    pub key_count: usize,
+    pub total_bytes: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReconcileSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    #[serde(default)]
+    pub missing_extensions: Vec<SyncWorkspaceExtensionEntry>,
+    #[serde(default)]
+    pub remote_only_plugin_data: Vec<SyncRemotePluginDataSummary>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -137,6 +279,8 @@ pub struct SyncConfigView {
     pub webdav: WebDavSyncConfig,
     pub s3: S3SyncConfig,
     pub local_folder: LocalFolderSyncConfig,
+    #[serde(default)]
+    pub scope: SyncScopeConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +301,8 @@ pub struct SyncConfigInput {
     pub clear_s3_secret_key: Option<bool>,
     pub e2ee_passphrase: Option<String>,
     pub clear_e2ee_passphrase: Option<bool>,
+    #[serde(default)]
+    pub scope: Option<SyncScopeConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +329,14 @@ pub struct SyncRunResult {
     pub conflict_titles: Vec<String>,
     #[serde(default)]
     pub local_changed: bool,
+    #[serde(default)]
+    pub changed_plugin_ids: Vec<String>,
+    #[serde(default)]
+    pub profile_changed: bool,
+    #[serde(default)]
+    pub ai_providers_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconcile: Option<SyncReconcileSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,17 +351,19 @@ pub struct SyncStatusView {
 /// Persisted in SQLite `sync_config` table (NEVER holds secrets).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredSyncConfig {
-    enabled: bool,
-    provider: SyncProviderKind,
-    auto_sync: bool,
-    interval_mins: u32,
-    e2ee_enabled: bool,
-    device_id: String,
-    device_name: String,
-    webdav: WebDavSyncConfig,
-    s3: S3SyncConfig,
-    local_folder: LocalFolderSyncConfig,
+pub(crate) struct StoredSyncConfig {
+    pub(crate) enabled: bool,
+    pub(crate) provider: SyncProviderKind,
+    pub(crate) auto_sync: bool,
+    pub(crate) interval_mins: u32,
+    pub(crate) e2ee_enabled: bool,
+    pub(crate) device_id: String,
+    pub(crate) device_name: String,
+    pub(crate) webdav: WebDavSyncConfig,
+    pub(crate) s3: S3SyncConfig,
+    pub(crate) local_folder: LocalFolderSyncConfig,
+    #[serde(default)]
+    pub(crate) scope: SyncScopeConfig,
 }
 
 impl StoredSyncConfig {
@@ -223,6 +379,7 @@ impl StoredSyncConfig {
             webdav: WebDavSyncConfig::default(),
             s3: S3SyncConfig::default(),
             local_folder: LocalFolderSyncConfig::default(),
+            scope: SyncScopeConfig::default(),
         }
     }
 
@@ -267,20 +424,22 @@ struct RemoteNoteEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RemoteManifest {
-    version: u32,
-    updated_at: i64,
-    device_id: String,
+pub(crate) struct RemoteManifest {
+    pub(crate) version: u32,
+    pub(crate) updated_at: i64,
+    pub(crate) device_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    folders_sha256: Option<String>,
+    pub(crate) folders_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    folders_updated_at: Option<i64>,
+    pub(crate) folders_updated_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    vault_lock_sha256: Option<String>,
+    pub(crate) vault_lock_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    vault_lock_updated_at: Option<i64>,
+    pub(crate) vault_lock_updated_at: Option<i64>,
     #[serde(default)]
     notes: HashMap<String, RemoteNoteEntry>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) plugin_kv: HashMap<String, HashMap<String, RemotePluginKvEntry>>,
 }
 
 impl RemoteManifest {
@@ -294,20 +453,21 @@ impl RemoteManifest {
             vault_lock_sha256: None,
             vault_lock_updated_at: None,
             notes: HashMap::new(),
+            plugin_kv: HashMap::new(),
         }
     }
 }
 
 #[derive(Debug, Clone)]
-struct BaseEntityRow {
-    rev: i64,
-    sha256: String,
-    updated_at: i64,
-    deleted_at: Option<i64>,
-    remote_etag: Option<String>,
+pub(crate) struct BaseEntityRow {
+    pub(crate) rev: i64,
+    pub(crate) sha256: String,
+    pub(crate) updated_at: i64,
+    pub(crate) deleted_at: Option<i64>,
+    pub(crate) remote_etag: Option<String>,
 }
 
-enum SyncRemote {
+pub(crate) enum SyncRemote {
     WebDav(WebDavAdapter),
     S3(S3Adapter),
     LocalFolder(LocalFolderAdapter),
@@ -322,7 +482,7 @@ impl SyncRemote {
         }
     }
 
-    async fn get_bytes(&self, rel_path: &str) -> AppResult<Option<Vec<u8>>> {
+    pub(crate) async fn get_bytes(&self, rel_path: &str) -> AppResult<Option<Vec<u8>>> {
         match self {
             SyncRemote::WebDav(a) => a.get_bytes(rel_path).await,
             SyncRemote::S3(a) => a.get_bytes(rel_path).await,
@@ -330,7 +490,7 @@ impl SyncRemote {
         }
     }
 
-    async fn put_bytes(&self, rel_path: &str, data: &[u8]) -> AppResult<Option<String>> {
+    pub(crate) async fn put_bytes(&self, rel_path: &str, data: &[u8]) -> AppResult<Option<String>> {
         match self {
             SyncRemote::WebDav(a) => a.put_bytes(rel_path, data).await,
             SyncRemote::S3(a) => a.put_bytes(rel_path, data).await,
@@ -338,7 +498,7 @@ impl SyncRemote {
         }
     }
 
-    async fn delete(&self, rel_path: &str) -> AppResult<()> {
+    pub(crate) async fn delete(&self, rel_path: &str) -> AppResult<()> {
         match self {
             SyncRemote::WebDav(a) => a.delete(rel_path).await,
             SyncRemote::S3(a) => a.delete(rel_path).await,
@@ -353,7 +513,7 @@ impl SyncRemote {
         }
     }
 
-    fn meta_prefix(&self, e2ee_enabled: bool) -> &'static str {
+    pub(crate) fn meta_prefix(&self, e2ee_enabled: bool) -> &'static str {
         match self {
             SyncRemote::LocalFolder(a) => {
                 if a.export_readable_markdown() && !e2ee_enabled {
@@ -363,6 +523,23 @@ impl SyncRemote {
                 }
             }
             _ => "meta",
+        }
+    }
+
+    pub(crate) fn workspace_profile_path(&self, e2ee_enabled: bool) -> String {
+        format!("{}/workspace-profile.json", self.meta_prefix(e2ee_enabled))
+    }
+
+    pub(crate) fn ai_secrets_path(&self, e2ee_enabled: bool) -> String {
+        format!("{}/ai-secrets.uoe1", self.meta_prefix(e2ee_enabled))
+    }
+
+    pub(crate) fn plugin_kv_object_path(&self, plugin_id: &str, key_hash: &str) -> String {
+        match self {
+            SyncRemote::LocalFolder(_) => {
+                format!("{SYNC_META_DIR}/plugins/{plugin_id}/kv/{key_hash}.json")
+            }
+            _ => format!("plugins/{plugin_id}/kv/{key_hash}.json"),
         }
     }
 
@@ -395,6 +572,7 @@ impl Drop for SyncingGuard {
 #[derive(Debug)]
 pub struct SyncEngine {
     storage: Arc<Storage>,
+    llm: Option<Arc<LlmProxy>>,
     syncing: Arc<AtomicBool>,
     fallback_secrets: Mutex<HashMap<String, String>>,
     #[allow(dead_code)]
@@ -417,8 +595,18 @@ impl SyncEngine {
         secret_vault: Arc<SecretVault>,
         use_os_keyring: bool,
     ) -> AppResult<Self> {
+        Self::with_llm(storage, secret_vault, use_os_keyring, None)
+    }
+
+    pub fn with_llm(
+        storage: Arc<Storage>,
+        secret_vault: Arc<SecretVault>,
+        use_os_keyring: bool,
+        llm: Option<Arc<LlmProxy>>,
+    ) -> AppResult<Self> {
         Ok(Self {
             storage,
+            llm,
             syncing: Arc::new(AtomicBool::new(false)),
             fallback_secrets: Mutex::new(HashMap::new()),
             secret_vault,
@@ -471,6 +659,8 @@ impl SyncEngine {
         let mut local_folder = input.local_folder;
         local_folder.path = local_folder.path.trim().to_string();
 
+        let scope = input.scope.unwrap_or_else(|| prev.scope.clone());
+
         let next = StoredSyncConfig {
             enabled: input.enabled,
             provider: input.provider,
@@ -482,6 +672,7 @@ impl SyncEngine {
             webdav,
             s3,
             local_folder,
+            scope,
         };
 
         // Update secrets in OS keyring (or in-memory fallback in tests); NEVER store in SQLite.
@@ -526,6 +717,7 @@ impl SyncEngine {
                 webdav: inp.webdav,
                 s3: inp.s3,
                 local_folder: inp.local_folder,
+                scope: inp.scope.unwrap_or(stored.scope),
             };
             let wp = self.resolve_effective_secret(
                 KEY_WEBDAV_PASSWORD,
@@ -594,6 +786,154 @@ impl SyncEngine {
         })
     }
 
+    pub fn list_plugin_storage_stats(&self) -> AppResult<Vec<SyncPluginStorageStat>> {
+        let namespaces = self.storage.kv_namespace_stats()?;
+        let mut stats = Vec::new();
+        for (ns, _, _) in namespaces {
+            if ns == "com.uoffice.host" {
+                continue;
+            }
+            let rows = self.storage.kv_list_namespace(&ns)?;
+            let mut key_count = 0usize;
+            let mut total_bytes = 0u64;
+            for (key, value_json, _) in rows {
+                if is_transient_kv_key(&key) {
+                    continue;
+                }
+                key_count += 1;
+                total_bytes = total_bytes.saturating_add(value_json.len() as u64);
+            }
+            if key_count == 0 {
+                continue;
+            }
+            let sync_mode = match ns.as_str() {
+                "com.uoffice.notes" | "com.uoffice.ledger" | "com.uoffice.official-doc" => {
+                    "fine_grained".to_string()
+                }
+                _ => "generic_kv".to_string(),
+            };
+            stats.push(SyncPluginStorageStat {
+                plugin_id: ns,
+                key_count,
+                total_bytes,
+                sync_mode,
+                oversized_warning: total_bytes > OVERSIZED_PLUGIN_WARNING_BYTES,
+            });
+        }
+        stats.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+        Ok(stats)
+    }
+
+    pub fn get_reconcile_summary(&self) -> AppResult<SyncReconcileSummary> {
+        self.storage.with_main_db(|conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM host_meta WHERE key = ?1",
+                    params![HOST_META_RECONCILE_SUMMARY_KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let summary: SyncReconcileSummary = match raw {
+                Some(text) => serde_json::from_str(&text).unwrap_or_default(),
+                None => return Ok(SyncReconcileSummary::default()),
+            };
+            let Some(current_sig) = compute_reconcile_signature(&summary) else {
+                return Ok(SyncReconcileSummary::default());
+            };
+            let dismissed_sig: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM host_meta WHERE key = ?1",
+                    params![HOST_META_RECONCILE_DISMISSED_SIG_KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if dismissed_sig.as_deref() == Some(current_sig.as_str()) {
+                return Ok(SyncReconcileSummary::default());
+            }
+            Ok(summary)
+        })
+    }
+
+    pub fn dismiss_reconcile(&self) -> AppResult<()> {
+        self.storage.with_main_db(|conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM host_meta WHERE key = ?1",
+                    params![HOST_META_RECONCILE_SUMMARY_KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(text) = raw {
+                if let Ok(summary) = serde_json::from_str::<SyncReconcileSummary>(&text) {
+                    if let Some(sig) = compute_reconcile_signature(&summary) {
+                        conn.execute(
+                            "INSERT INTO host_meta (key, value) VALUES (?1, ?2)
+                             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            params![HOST_META_RECONCILE_DISMISSED_SIG_KEY, sig],
+                        )?;
+                    }
+                }
+            }
+            conn.execute(
+                "DELETE FROM host_meta WHERE key = ?1",
+                params![HOST_META_RECONCILE_SUMMARY_KEY],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn save_reconcile_summary(
+        &self,
+        summary: &SyncReconcileSummary,
+    ) -> AppResult<SyncReconcileSummary> {
+        let new_sig = compute_reconcile_signature(summary);
+        self.storage.with_main_db(|conn| {
+            let dismissed_sig: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM host_meta WHERE key = ?1",
+                    params![HOST_META_RECONCILE_DISMISSED_SIG_KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            match new_sig {
+                None => {
+                    conn.execute(
+                        "DELETE FROM host_meta WHERE key = ?1",
+                        params![HOST_META_RECONCILE_DISMISSED_SIG_KEY],
+                    )?;
+                    conn.execute(
+                        "DELETE FROM host_meta WHERE key = ?1",
+                        params![HOST_META_RECONCILE_SUMMARY_KEY],
+                    )?;
+                    Ok(SyncReconcileSummary::default())
+                }
+                Some(ref sig) if dismissed_sig.as_deref() == Some(sig.as_str()) => {
+                    conn.execute(
+                        "DELETE FROM host_meta WHERE key = ?1",
+                        params![HOST_META_RECONCILE_SUMMARY_KEY],
+                    )?;
+                    Ok(SyncReconcileSummary::default())
+                }
+                Some(_) => {
+                    if dismissed_sig.is_some() {
+                        conn.execute(
+                            "DELETE FROM host_meta WHERE key = ?1",
+                            params![HOST_META_RECONCILE_DISMISSED_SIG_KEY],
+                        )?;
+                    }
+                    let json = serde_json::to_string(summary)?;
+                    conn.execute(
+                        "INSERT INTO host_meta (key, value) VALUES (?1, ?2)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        params![HOST_META_RECONCILE_SUMMARY_KEY, json],
+                    )?;
+                    Ok(summary.clone())
+                }
+            }
+        })
+    }
+
     pub async fn run_now(&self) -> AppResult<SyncRunResult> {
         if self
             .syncing
@@ -637,6 +977,10 @@ impl SyncEngine {
                         .unwrap_or_else(|| err.to_string()),
                     conflict_titles: Vec::new(),
                     local_changed: false,
+                    changed_plugin_ids: Vec::new(),
+                    profile_changed: false,
+                    ai_providers_changed: false,
+                    reconcile: None,
                 };
                 let _ = self.record_sync_log(&fail_result);
                 Err(err)
@@ -690,9 +1034,14 @@ impl SyncEngine {
         let mut remote_manifest_dirty = !remote_manifest_existed;
         let mut touched_search_notes: Vec<SyncNoteRecord> = Vec::new();
         let mut removed_search_ids: Vec<String> = Vec::new();
+        let mut next_base_entities: HashMap<(String, String), BaseEntityRow> = HashMap::new();
+        let now_ms = Utc::now().timestamp_millis();
 
+        let notes_sync_enabled = is_plugin_data_enabled(&cfg.scope, "com.uoffice.notes");
+
+        if notes_sync_enabled {
         // 3. Sync folders first so folder paths are accurate when exporting/importing notes.
-        let (folders_changed_local, folders_changed_remote, next_folders_sha) = self
+        let (folders_changed_local, folders_changed_remote, mut next_folders_sha) = self
             .sync_folders(
                 &remote,
                 &folders_path,
@@ -729,14 +1078,21 @@ impl SyncEngine {
 
         // 5. If LocalFolder readable markdown mode, scan `.md` files on disk so external edits,
         //    additions, and deletions (e.g. via Syncthing or external editors) are merged!
+        //    IMPORTANT: Do NOT mutate `local_state.folders` during scanning; only recreate folders
+        //    from `rel_dir` in Step 6 if an active (non-trashed) remote note is actually adopted.
         let mut scanned_notes_cache: HashMap<String, (SyncNoteRecord, String)> = HashMap::new();
+        let default_folder_id_for_md = local_state
+            .folders
+            .first()
+            .map(|f| f.id.clone())
+            .unwrap_or_else(|| "default".to_string());
         if readable_md_mode {
             if let SyncRemote::LocalFolder(ref folder_adapter) = remote {
-                let default_folder_id = local_state
-                    .folders
-                    .first()
-                    .map(|f| f.id.clone())
-                    .unwrap_or_else(|| "default".to_string());
+                let existing_path_to_id: HashMap<String, String> =
+                    build_folder_path_map(&local_state.folders)
+                        .into_iter()
+                        .map(|(fid, rel)| (rel.to_ascii_lowercase(), fid))
+                        .collect();
                 let scanned = folder_adapter.scan_markdown_files()?;
                 let mut seen_ids = HashSet::new();
 
@@ -747,9 +1103,12 @@ impl SyncEngine {
                         .map(|(d, _)| d)
                         .unwrap_or("");
                     let fallback_fid = if rel_dir.is_empty() || rel_dir == "_trash" {
-                        default_folder_id.clone()
+                        default_folder_id_for_md.clone()
                     } else {
-                        ensure_folder_for_rel_dir(&mut local_state.folders, rel_dir, &default_folder_id)
+                        existing_path_to_id
+                            .get(&rel_dir.to_ascii_lowercase())
+                            .cloned()
+                            .unwrap_or_default()
                     };
                     let Ok(mut decoded) = decode_note_markdown_with_hints(
                         &file.content,
@@ -846,8 +1205,6 @@ impl SyncEngine {
         }
 
         let folder_paths = build_folder_path_map(&local_state.folders);
-        let now_ms = Utc::now().timestamp_millis();
-        let mut next_base_entities: HashMap<(String, String), BaseEntityRow> = HashMap::new();
 
         for note_id in sorted_ids {
             let base = base_entities.get(&(ENTITY_TYPE_NOTE.to_string(), note_id.clone()));
@@ -937,7 +1294,24 @@ impl SyncEngine {
                             .await?
                         {
                             downloaded_note.enforce_private_invariant();
+                            let folder_rebound = readable_md_mode
+                                && !downloaded_note.trashed
+                                && attach_folder_for_adopted_md_note(
+                                    &mut local_state.folders,
+                                    &mut downloaded_note,
+                                    scanned_notes_cache
+                                        .get(&note_id)
+                                        .map(|(_, p)| p.as_str())
+                                        .or(remote_entry.rel_path.as_deref()),
+                                    &default_folder_id_for_md,
+                                );
                             let dl_sha = note_content_sha256(&downloaded_note);
+                            if folder_rebound {
+                                if let Some(entry) = remote_manifest.notes.get_mut(&note_id) {
+                                    entry.sha256 = dl_sha.clone();
+                                    remote_manifest_dirty = true;
+                                }
+                            }
                             local_notes_map.insert(note_id.clone(), downloaded_note.clone());
                             touched_search_notes.push(downloaded_note.clone());
                             next_base_entities.insert(
@@ -968,7 +1342,23 @@ impl SyncEngine {
                             .await?
                         {
                             remote_note.enforce_private_invariant();
+                            let folder_rebound = readable_md_mode
+                                && !remote_note.trashed
+                                && attach_folder_for_adopted_md_note(
+                                    &mut local_state.folders,
+                                    &mut remote_note,
+                                    scanned_notes_cache
+                                        .get(&note_id)
+                                        .map(|(_, p)| p.as_str())
+                                        .or(remote_entry.rel_path.as_deref()),
+                                    &default_folder_id_for_md,
+                                );
                             let remote_sha = note_content_sha256(&remote_note);
+                            if folder_rebound {
+                                if let Some(entry) = remote_manifest.notes.get_mut(&note_id) {
+                                    entry.sha256 = remote_sha.clone();
+                                }
+                            }
 
                             let ts_label = Local::now().format("%Y-%m-%d %H:%M").to_string();
                             let conflict_id = format!("note-conflict-{}", Uuid::new_v4());
@@ -1170,7 +1560,24 @@ impl SyncEngine {
                             .await?
                         {
                             downloaded_note.enforce_private_invariant();
+                            let folder_rebound = readable_md_mode
+                                && !downloaded_note.trashed
+                                && attach_folder_for_adopted_md_note(
+                                    &mut local_state.folders,
+                                    &mut downloaded_note,
+                                    scanned_notes_cache
+                                        .get(&note_id)
+                                        .map(|(_, p)| p.as_str())
+                                        .or(remote_entry.rel_path.as_deref()),
+                                    &default_folder_id_for_md,
+                                );
                             let dl_sha = note_content_sha256(&downloaded_note);
+                            if folder_rebound {
+                                if let Some(entry) = remote_manifest.notes.get_mut(&note_id) {
+                                    entry.sha256 = dl_sha.clone();
+                                    remote_manifest_dirty = true;
+                                }
+                            }
                             local_notes_map.insert(note_id.clone(), downloaded_note.clone());
                             touched_search_notes.push(downloaded_note.clone());
                             next_base_entities.insert(
@@ -1234,16 +1641,18 @@ impl SyncEngine {
             }
         }
 
-        // 8. Upload updated manifest to remote.
-        if remote_manifest_dirty {
-            remote_manifest.updated_at = Utc::now().timestamp_millis();
-            remote_manifest.device_id = cfg.device_id.clone();
-            let raw_manifest = serde_json::to_vec_pretty(&remote_manifest)?;
-            let encoded = encode_payload(&raw_manifest, e2ee_key.as_ref())?;
-            remote.put_bytes(&manifest_path, &encoded).await?;
+        // 7b. Reconcile folders.json & base folders sha if Step 6/7 added new folders for adopted notes.
+        let final_folders_sha = folders_sha256(&local_state.folders);
+        if final_folders_sha != next_folders_sha {
+            let bytes = serde_json::to_vec_pretty(&local_state.folders)?;
+            let payload = encode_payload(&bytes, e2ee_key.as_ref())?;
+            remote.put_bytes(&folders_path, &payload).await?;
+            remote_manifest.folders_sha256 = Some(final_folders_sha.clone());
+            remote_manifest.folders_updated_at = Some(Utc::now().timestamp_millis());
+            remote_manifest_dirty = true;
+            next_folders_sha = final_folders_sha;
         }
 
-        // 9. Persist updated base snapshot in SQLite `sync_entities`.
         next_base_entities.insert(
             (ENTITY_TYPE_FOLDERS.to_string(), "all".to_string()),
             BaseEntityRow {
@@ -1266,8 +1675,86 @@ impl SyncEngine {
                 },
             );
         }
+        } else {
+            // Preserve existing notes/folders/vault_lock sync base while notes sync is disabled.
+            for ((etype, eid), row) in &base_entities {
+                if etype == ENTITY_TYPE_NOTE
+                    || etype == ENTITY_TYPE_FOLDERS
+                    || etype == ENTITY_TYPE_VAULT_LOCK
+                {
+                    next_base_entities.insert((etype.clone(), eid.clone()), row.clone());
+                }
+            }
+        }
+
+        // 7c. Sync per-plugin KV data (Ledger L2 merge, Official-Doc index L2 merge, Todo & 3rd-party KV).
+        let kv_outcome = sync_all_plugin_kv(
+            &self.storage,
+            &remote,
+            cfg,
+            e2ee_key.as_ref(),
+            &mut remote_manifest,
+            remote_manifest_existed,
+            &base_entities,
+            &mut next_base_entities,
+        )
+        .await?;
+        uploaded += kv_outcome.uploaded;
+        downloaded += kv_outcome.downloaded;
+        deleted += kv_outcome.deleted;
+        conflicts += kv_outcome.conflicts;
+        skipped += kv_outcome.skipped;
+        conflict_titles.extend(kv_outcome.conflict_titles);
+        if kv_outcome.remote_manifest_dirty {
+            remote_manifest_dirty = true;
+        }
+
+        // 7d. Sync workspace profile (extensions, appearance, shortcuts, cloud AI providers)
+        //     and E2EE-only AI provider secrets (metadata sync, like folders & vault_lock,
+        //     tracked via `profile_changed` / `ai_providers_changed` without inflating item counters).
+        let profile_outcome = sync_workspace_profile(
+            &self.storage,
+            self.llm.as_deref(),
+            &remote,
+            cfg,
+            e2ee_key.as_ref(),
+            &base_entities,
+            &mut next_base_entities,
+        )
+        .await?;
+
+        let mut changed_plugin_ids = kv_outcome.changed_plugin_ids;
+        if local_state_dirty && !changed_plugin_ids.iter().any(|id| id == "com.uoffice.notes") {
+            changed_plugin_ids.push("com.uoffice.notes".to_string());
+            changed_plugin_ids.sort();
+        }
+        let any_local_changed = local_state_dirty
+            || !changed_plugin_ids.is_empty()
+            || profile_outcome.profile_changed
+            || profile_outcome.ai_providers_changed;
+
+        // 8. Upload updated manifest to remote.
+        if remote_manifest_dirty {
+            remote_manifest.updated_at = Utc::now().timestamp_millis();
+            remote_manifest.device_id = cfg.device_id.clone();
+            let raw_manifest = serde_json::to_vec_pretty(&remote_manifest)?;
+            let encoded = encode_payload(&raw_manifest, e2ee_key.as_ref())?;
+            remote.put_bytes(&manifest_path, &encoded).await?;
+        }
+
+        // 9. Persist updated base snapshot in SQLite `sync_entities` & reconcile summary in `host_meta`.
         base_entities.clear();
         self.replace_base_entities(&next_base_entities)?;
+
+        let raw_reconcile = SyncReconcileSummary {
+            remote_device_name: profile_outcome.remote_device_name,
+            updated_at: profile_outcome
+                .remote_updated_at
+                .or(Some(remote_manifest.updated_at)),
+            missing_extensions: profile_outcome.missing_extensions,
+            remote_only_plugin_data: kv_outcome.remote_only_plugin_data,
+        };
+        let reconcile = self.save_reconcile_summary(&raw_reconcile)?;
 
         let duration_ms = started.elapsed().as_millis() as u64;
         let message = if conflicts > 0 {
@@ -1275,7 +1762,15 @@ impl SyncEngine {
                 "同步完成：上传 {uploaded}，下载 {downloaded}，删除 {deleted}，发现 {conflicts} 个冲突（已自动保留冲突副本）"
             )
         } else if uploaded == 0 && downloaded == 0 && deleted == 0 {
-            "已是最新状态，无需变更".to_string()
+            if profile_outcome.profile_changed
+                || profile_outcome.ai_providers_changed
+                || profile_outcome.uploaded > 0
+                || profile_outcome.downloaded > 0
+            {
+                "工作区配置已同步".to_string()
+            } else {
+                "已是最新状态，无需变更".to_string()
+            }
         } else {
             format!("同步完成：上传 {uploaded}，下载 {downloaded}，删除 {deleted}，跳过 {skipped}")
         };
@@ -1292,7 +1787,11 @@ impl SyncEngine {
             timestamp: Utc::now().timestamp_millis(),
             message,
             conflict_titles,
-            local_changed: local_state_dirty,
+            local_changed: any_local_changed,
+            changed_plugin_ids,
+            profile_changed: profile_outcome.profile_changed,
+            ai_providers_changed: profile_outcome.ai_providers_changed,
+            reconcile: Some(reconcile),
         })
     }
 
@@ -1357,7 +1856,7 @@ impl SyncEngine {
         };
 
         if remote_sha.is_none() || (local_changed && !remote_changed) {
-            if !local_state.folders.is_empty() {
+            if !local_state.folders.is_empty() || base.is_some() {
                 let bytes = serde_json::to_vec_pretty(&local_state.folders)?;
                 let payload = encode_payload(&bytes, e2ee_key)?;
                 remote.put_bytes(folders_path, &payload).await?;
@@ -1372,7 +1871,7 @@ impl SyncEngine {
             let plain = decode_payload(&raw, e2ee_key)?;
             let remote_folders: Vec<SyncFolderRecord> = serde_json::from_slice(&plain)?;
 
-            if !local_changed && remote_changed || local_state.folders.is_empty() {
+            if (!local_changed && remote_changed) || (local_state.folders.is_empty() && base.is_none()) {
                 let expanded_map: HashMap<String, bool> = local_state
                     .folders
                     .iter()
@@ -1664,6 +2163,7 @@ impl SyncEngine {
             webdav: cfg.webdav.clone(),
             s3: cfg.s3.clone(),
             local_folder: cfg.local_folder.clone(),
+            scope: cfg.scope.clone(),
         }
     }
 
@@ -1957,14 +2457,14 @@ impl SyncEngine {
     }
 }
 
-fn encode_payload(plain: &[u8], e2ee_key: Option<&[u8; 32]>) -> AppResult<Vec<u8>> {
+pub(crate) fn encode_payload(plain: &[u8], e2ee_key: Option<&[u8; 32]>) -> AppResult<Vec<u8>> {
     match e2ee_key {
         Some(key) => crypto::encrypt_bytes(key, plain),
         None => Ok(plain.to_vec()),
     }
 }
 
-fn decode_payload(raw: &[u8], e2ee_key: Option<&[u8; 32]>) -> AppResult<Vec<u8>> {
+pub(crate) fn decode_payload(raw: &[u8], e2ee_key: Option<&[u8; 32]>) -> AppResult<Vec<u8>> {
     match e2ee_key {
         Some(key) => crypto::decrypt_bytes(key, raw),
         None => {
@@ -2024,12 +2524,42 @@ fn choose_readable_md_path(
     }
 }
 
+fn attach_folder_for_adopted_md_note(
+    folders: &mut Vec<SyncFolderRecord>,
+    note: &mut SyncNoteRecord,
+    rel_path: Option<&str>,
+    default_folder_id: &str,
+) -> bool {
+    if note.trashed {
+        return false;
+    }
+    let Some(path) = rel_path else {
+        return false;
+    };
+    let rel_dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    if rel_dir.is_empty() || rel_dir == "_trash" {
+        return false;
+    }
+    let existing_exists = !note.folder_id.is_empty()
+        && folders.iter().any(|f| f.id == note.folder_id);
+    if !existing_exists {
+        let fid = ensure_folder_for_rel_dir(folders, rel_dir, default_folder_id);
+        let changed = note.folder_id != fid;
+        note.folder_id = fid;
+        return changed;
+    }
+    false
+}
+
 fn ensure_referenced_folders_exist(
     folders: &mut Vec<SyncFolderRecord>,
     notes: &[SyncNoteRecord],
 ) {
     let mut existing_ids: HashSet<String> = folders.iter().map(|f| f.id.clone()).collect();
     for note in notes {
+        if note.trashed {
+            continue;
+        }
         if !note.folder_id.is_empty() && !existing_ids.contains(&note.folder_id) {
             folders.push(SyncFolderRecord {
                 id: note.folder_id.clone(),
@@ -2055,4 +2585,1714 @@ fn default_device_name() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Universal Office".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_referenced_folders_exist_skips_trashed_notes() {
+        let mut folders = vec![SyncFolderRecord {
+            id: "default".to_string(),
+            name: "未分类".to_string(),
+            parent_id: None,
+            expanded: true,
+            created_at: 1000,
+            extra: JsonMap::new(),
+        }];
+
+        let notes = vec![
+            SyncNoteRecord {
+                id: "note-trashed".to_string(),
+                folder_id: "folder-deleted".to_string(),
+                title: "已删除文件夹中的回收站笔记".to_string(),
+                content: "content".to_string(),
+                tags: vec![],
+                starred: false,
+                pinned: false,
+                trashed: true,
+                is_private: None,
+                encrypted_content: None,
+                created_at: 1000,
+                updated_at: 2000,
+                extra: JsonMap::new(),
+            },
+            SyncNoteRecord {
+                id: "note-active".to_string(),
+                folder_id: "folder-active".to_string(),
+                title: "正常笔记".to_string(),
+                content: "content".to_string(),
+                tags: vec![],
+                starred: false,
+                pinned: false,
+                trashed: false,
+                is_private: None,
+                encrypted_content: None,
+                created_at: 1000,
+                updated_at: 2000,
+                extra: JsonMap::new(),
+            },
+        ];
+
+        ensure_referenced_folders_exist(&mut folders, &notes);
+
+        let folder_ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+        assert!(
+            !folder_ids.contains("folder-deleted"),
+            "trashed note must not resurrect deleted folder"
+        );
+        assert!(
+            folder_ids.contains("folder-active"),
+            "active note must still recreate missing folder"
+        );
+    }
+
+    #[test]
+    fn local_folder_sync_does_not_resurrect_deleted_folder_or_emptied_tree() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let root = std::env::temp_dir().join(format!(
+            "uoffice-sync-del-folder-{}",
+            Uuid::new_v4()
+        ));
+        let data_dir = root.join("data");
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let storage = Arc::new(Storage::new(data_dir).expect("storage"));
+        let sync_mgr = SyncEngine::with_keyring_enabled(Arc::clone(&storage), false).expect("sync engine");
+
+        // 1. Seed initial state: 1 folder "Work" + 1 active note inside it.
+        let mut initial_state = NotesPersistedState {
+            folders: vec![SyncFolderRecord {
+                id: "f-work".to_string(),
+                name: "Work".to_string(),
+                parent_id: None,
+                expanded: true,
+                created_at: 1000,
+                extra: JsonMap::new(),
+            }],
+            notes: vec![SyncNoteRecord {
+                id: "n-1".to_string(),
+                folder_id: "f-work".to_string(),
+                title: "Plan".to_string(),
+                content: "Initial body".to_string(),
+                tags: vec![],
+                starred: false,
+                pinned: false,
+                trashed: false,
+                is_private: None,
+                encrypted_content: None,
+                created_at: 1000,
+                updated_at: 1000,
+                extra: JsonMap::new(),
+            }],
+            active_note_id: "n-1".to_string(),
+            vault_lock: None,
+            ..NotesPersistedState::default()
+        };
+        save_notes_state(&storage, &mut initial_state).unwrap();
+
+        let cfg = SyncConfigInput {
+            enabled: true,
+            provider: SyncProviderKind::LocalFolder,
+            device_name: Some("TestPC".to_string()),
+            auto_sync: false,
+            interval_mins: 60,
+            e2ee_enabled: false,
+            webdav_password: None,
+            clear_webdav_password: None,
+            s3_secret_key: None,
+            clear_s3_secret_key: None,
+            e2ee_passphrase: None,
+            clear_e2ee_passphrase: Some(false),
+            local_folder: LocalFolderSyncConfig {
+                path: sync_dir.to_string_lossy().to_string(),
+                export_readable_markdown: true,
+            },
+            webdav: WebDavSyncConfig::default(),
+            s3: S3SyncConfig::default(),
+            scope: None,
+        };
+        sync_mgr.save_config(cfg).unwrap();
+
+        rt.block_on(async {
+            // Sync 1: exports Work/Plan.md and folders.json=[Work].
+            let r1 = sync_mgr.run_now().await.expect("sync 1");
+            assert!(r1.ok, "sync 1 failed: {}", r1.message);
+            assert!(sync_dir.join("Work").join("Plan.md").exists());
+
+            // 2. Cascade delete "Work" locally: folders=[], note moved to trash.
+            let mut after_del = load_notes_state(&storage).unwrap();
+            after_del.folders.clear();
+            after_del.notes[0].trashed = true;
+            after_del.notes[0].updated_at = 2000;
+            after_del.active_note_id.clear();
+            save_notes_state(&storage, &mut after_del).unwrap();
+
+            // Sync 2: must upload folders=[] and move Plan.md to _trash without resurrecting "Work".
+            let r2 = sync_mgr.run_now().await.expect("sync 2");
+            assert!(r2.ok, "sync 2 failed: {}", r2.message);
+            let state_after_s2 = load_notes_state(&storage).unwrap();
+            assert!(
+                state_after_s2.folders.is_empty(),
+                "deleted last folder must not resurrect on sync 2, got: {:?}",
+                state_after_s2.folders
+            );
+            assert!(state_after_s2.notes[0].trashed);
+            assert!(sync_dir.join("_trash").join("Plan.md").exists());
+            assert!(!sync_dir.join("Work").join("Plan.md").exists());
+
+            // Sync 3: repeated sync must STILL keep folders empty!
+            let r3 = sync_mgr.run_now().await.expect("sync 3");
+            assert!(r3.ok, "sync 3 failed: {}", r3.message);
+            let state_after_s3 = load_notes_state(&storage).unwrap();
+            assert!(
+                state_after_s3.folders.is_empty(),
+                "deleted last folder must not resurrect on sync 3, got: {:?}",
+                state_after_s3.folders
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn local_folder_sync_adopts_external_md_in_new_subdir_and_updates_folders_sha() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let root = std::env::temp_dir().join(format!(
+            "uoffice-sync-ext-subdir-{}",
+            Uuid::new_v4()
+        ));
+        let data_dir = root.join("data");
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let storage = Arc::new(Storage::new(data_dir).expect("storage"));
+        let sync_mgr = SyncEngine::with_keyring_enabled(Arc::clone(&storage), false).expect("sync engine");
+
+        let mut initial_state = NotesPersistedState {
+            folders: vec![SyncFolderRecord {
+                id: "default".to_string(),
+                name: "我的笔记".to_string(),
+                parent_id: None,
+                expanded: true,
+                created_at: 1000,
+                extra: JsonMap::new(),
+            }],
+            notes: vec![],
+            active_note_id: String::new(),
+            vault_lock: None,
+            ..NotesPersistedState::default()
+        };
+        save_notes_state(&storage, &mut initial_state).unwrap();
+
+        let cfg = SyncConfigInput {
+            enabled: true,
+            provider: SyncProviderKind::LocalFolder,
+            device_name: Some("TestPC".to_string()),
+            auto_sync: false,
+            interval_mins: 60,
+            e2ee_enabled: false,
+            webdav_password: None,
+            clear_webdav_password: None,
+            s3_secret_key: None,
+            clear_s3_secret_key: None,
+            e2ee_passphrase: None,
+            clear_e2ee_passphrase: Some(false),
+            local_folder: LocalFolderSyncConfig {
+                path: sync_dir.to_string_lossy().to_string(),
+                export_readable_markdown: true,
+            },
+            webdav: WebDavSyncConfig::default(),
+            s3: S3SyncConfig::default(),
+            scope: None,
+        };
+        sync_mgr.save_config(cfg).unwrap();
+
+        rt.block_on(async {
+            let r1 = sync_mgr.run_now().await.expect("sync 1");
+            assert!(r1.ok);
+
+            // External editor drops a brand-new `.md` inside a new subdirectory `ProjectX`.
+            let ext_dir = sync_dir.join("ProjectX");
+            std::fs::create_dir_all(&ext_dir).unwrap();
+            std::fs::write(ext_dir.join("spec.md"), "# Spec\nHello external subdir").unwrap();
+
+            let r2 = sync_mgr.run_now().await.expect("sync 2");
+            assert!(r2.ok, "sync 2 failed: {}", r2.message);
+            assert_eq!(r2.downloaded, 1);
+
+            let state_after_s2 = load_notes_state(&storage).unwrap();
+            let project_folder = state_after_s2
+                .folders
+                .iter()
+                .find(|f| f.name == "ProjectX")
+                .expect("ProjectX folder must be created for adopted external note");
+            let adopted = state_after_s2
+                .notes
+                .iter()
+                .find(|n| n.title == "spec")
+                .expect("external note adopted");
+            assert_eq!(adopted.folder_id, project_folder.id);
+
+            // Sync 3 must be a clean no-op (no stale folders sha or duplicate downloads).
+            let r3 = sync_mgr.run_now().await.expect("sync 3");
+            assert!(r3.ok);
+            assert_eq!(r3.downloaded, 0, "must not re-download adopted note");
+            assert_eq!(r3.uploaded, 0, "must not re-upload unchanged note");
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn make_test_local_folder_input(
+        sync_dir: &std::path::Path,
+        device_name: &str,
+        e2ee_enabled: bool,
+        passphrase: Option<&str>,
+        scope: Option<SyncScopeConfig>,
+    ) -> SyncConfigInput {
+        SyncConfigInput {
+            enabled: true,
+            provider: SyncProviderKind::LocalFolder,
+            device_name: Some(device_name.to_string()),
+            auto_sync: false,
+            interval_mins: 60,
+            e2ee_enabled,
+            webdav_password: None,
+            clear_webdav_password: None,
+            s3_secret_key: None,
+            clear_s3_secret_key: None,
+            e2ee_passphrase: passphrase.map(ToString::to_string),
+            clear_e2ee_passphrase: None,
+            local_folder: LocalFolderSyncConfig {
+                path: sync_dir.to_string_lossy().to_string(),
+                export_readable_markdown: !e2ee_enabled,
+            },
+            webdav: WebDavSyncConfig::default(),
+            s3: S3SyncConfig::default(),
+            scope,
+        }
+    }
+
+    #[test]
+    fn default_sync_scope_config_and_helpers() {
+        let scope = SyncScopeConfig::default();
+        assert!(scope.workspace_extensions);
+        assert!(scope.workspace_appearance);
+        assert!(scope.workspace_shortcuts);
+        assert!(scope.ai_providers);
+        assert!(scope.ai_secrets_e2ee);
+        assert!(is_plugin_data_enabled(&scope, "com.uoffice.notes"));
+        assert!(is_plugin_data_enabled(&scope, "com.uoffice.ledger"));
+        assert!(is_plugin_data_enabled(&scope, "com.uoffice.todo"));
+        assert!(is_plugin_data_enabled(&scope, "com.community.todo"));
+        assert!(!is_plugin_data_enabled(&scope, "com.community.pomodoro"));
+
+        let mut custom = scope.clone();
+        custom
+            .disabled_plugin_data_ids
+            .push("com.community.todo".to_string());
+        assert!(!is_plugin_data_enabled(&custom, "com.community.todo"));
+
+        // Transient key filter must NOT exclude real official-doc drafts!
+        assert!(!is_transient_kv_key("official-doc.draft.v3:doc-1"));
+        assert!(!is_transient_kv_key("official-doc.index.v3"));
+        assert!(!is_transient_kv_key("ledger.state.v2"));
+        assert!(is_transient_kv_key("todo.cache.v1"));
+        assert!(is_transient_kv_key("todo.tmp.1"));
+        assert!(is_transient_kv_key("doc.snapshots.v1"));
+        assert!(is_transient_kv_key("app.legacy_state"));
+        assert!(is_transient_kv_key("todo.items.sync-conflict-12345"));
+        assert!(is_transient_kv_key("foo.cache"));
+        assert!(is_transient_kv_key("foo.tmp"));
+    }
+
+    #[tokio::test]
+    async fn generic_third_party_plugin_kv_sync_and_conflict_preservation() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-kv-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+
+        // Device A writes community Todo KV (auto-opted-in via `.todo` suffix) + a transient cache key.
+        core_a
+            .storage()
+            .kv_set(
+                "com.community.todo",
+                "todo.items.v1",
+                &serde_json::json!({ "items": ["Buy milk"] }),
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set(
+                "com.community.todo",
+                "todo.cache.ui",
+                &serde_json::json!({ "scroll": 42 }),
+            )
+            .unwrap();
+
+        let stats_a = core_a.sync_list_plugin_storage_stats().unwrap();
+        let todo_stat = stats_a
+            .iter()
+            .find(|s| s.plugin_id == "com.community.todo")
+            .expect("todo storage stat");
+        assert_eq!(todo_stat.key_count, 1, "transient cache key excluded from stats");
+        assert_eq!(todo_stat.sync_mode, "generic_kv");
+        assert!(!todo_stat.oversized_warning);
+
+        let r1 = core_a.sync_run_now().await.unwrap();
+        assert!(r1.ok);
+
+        // Device B syncs and receives `todo.items.v1` (and NOT `todo.cache.ui`).
+        let r2 = core_b.sync_run_now().await.unwrap();
+        assert!(r2.ok);
+        assert!(r2.changed_plugin_ids.contains(&"com.community.todo".to_string()));
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.community.todo", "todo.items.v1")
+                .unwrap(),
+            Some(serde_json::json!({ "items": ["Buy milk"] }))
+        );
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.community.todo", "todo.cache.ui")
+                .unwrap(),
+            None
+        );
+
+        // Reconcile summary should report `com.community.todo` in remote_only_plugin_data
+        // since it is not installed locally in `installed_plugins`.
+        let reconcile = core_b.sync_get_reconcile_summary().unwrap();
+        assert!(reconcile
+            .remote_only_plugin_data
+            .iter()
+            .any(|p| p.plugin_id == "com.community.todo"));
+
+        // Concurrent edits on both devices -> conflict preservation.
+        core_a
+            .storage()
+            .kv_set_raw(
+                "com.community.todo",
+                "todo.items.v1",
+                r#"{"items":["Buy milk","Call Alice"]}"#,
+                10_000,
+            )
+            .unwrap();
+        core_b
+            .storage()
+            .kv_set_raw(
+                "com.community.todo",
+                "todo.items.v1",
+                r#"{"items":["Buy milk","Call Bob"]}"#,
+                20_000,
+            )
+            .unwrap();
+
+        let r3 = core_a.sync_run_now().await.unwrap();
+        assert!(r3.ok);
+
+        let r4 = core_b.sync_run_now().await.unwrap();
+        assert!(r4.ok);
+        assert_eq!(r4.conflicts, 1);
+        assert!(!r4.conflict_titles.is_empty());
+
+        // Main key kept newer version (Device B, ts=20_000), losing version (Device A) saved in `.sync-conflict-*`.
+        let main_val = core_b
+            .storage()
+            .kv_get("com.community.todo", "todo.items.v1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            main_val,
+            serde_json::json!({ "items": ["Buy milk", "Call Bob"] })
+        );
+        let all_rows = core_b
+            .storage()
+            .kv_list_namespace("com.community.todo")
+            .unwrap();
+        let conflict_row = all_rows
+            .iter()
+            .find(|(k, _, _)| k.starts_with("todo.items.v1.sync-conflict-"))
+            .expect("losing value must be preserved in .sync-conflict-* key");
+        assert!(conflict_row.1.contains("Call Alice"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ledger_v2_concurrent_transaction_merge_preserves_both_devices() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-ledger-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+
+        // Initial shared ledger state on Device A.
+        let initial = serde_json::json!({
+            "version": 2,
+            "books": [{ "id": "book-1", "name": "Daily", "updatedAt": 1000 }],
+            "transactions": [{ "id": "tx-0", "bookId": "book-1", "date": "2026-04-01", "amount": 10, "updatedAt": 1000 }],
+            "activeBookId": "book-1",
+            "activeMonth": "2026-04",
+            "initialized": true
+        });
+        core_a
+            .storage()
+            .kv_set("com.uoffice.ledger", "ledger.state.v2", &initial)
+            .unwrap();
+
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        assert!(core_b.sync_run_now().await.unwrap().ok);
+
+        // Device A adds tx-a; Device B concurrently adds tx-b and switches activeMonth locally.
+        let state_a = serde_json::json!({
+            "version": 2,
+            "books": [
+                { "id": "book-1", "name": "Daily", "updatedAt": 1000 },
+                { "id": "book-a", "name": "Travel A", "updatedAt": 2000 }
+            ],
+            "transactions": [
+                { "id": "tx-0", "bookId": "book-1", "date": "2026-04-01", "amount": 10, "updatedAt": 1000 },
+                { "id": "tx-a", "bookId": "book-1", "date": "2026-04-02", "amount": 55, "updatedAt": 2000 }
+            ],
+            "activeBookId": "book-a",
+            "activeMonth": "2026-04",
+            "initialized": true
+        });
+        let state_b = serde_json::json!({
+            "version": 2,
+            "books": [
+                { "id": "book-1", "name": "Daily", "updatedAt": 1000 },
+                { "id": "book-b", "name": "Project B", "updatedAt": 2100 }
+            ],
+            "transactions": [
+                { "id": "tx-0", "bookId": "book-1", "date": "2026-04-01", "amount": 10, "updatedAt": 1000 },
+                { "id": "tx-b", "bookId": "book-1", "date": "2026-04-03", "amount": 88, "updatedAt": 2100 }
+            ],
+            "activeBookId": "book-b",
+            "activeMonth": "2026-03",
+            "initialized": true
+        });
+        core_a
+            .storage()
+            .kv_set("com.uoffice.ledger", "ledger.state.v2", &state_a)
+            .unwrap();
+        core_b
+            .storage()
+            .kv_set("com.uoffice.ledger", "ledger.state.v2", &state_b)
+            .unwrap();
+
+        // A uploads first, then B syncs -> smart L2 merge combines both without data loss!
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        let rb = core_b.sync_run_now().await.unwrap();
+        assert!(rb.ok);
+        assert_eq!(rb.conflicts, 0, "L2 merge should resolve cleanly without conflict copy");
+
+        let merged_b = core_b
+            .storage()
+            .kv_get("com.uoffice.ledger", "ledger.state.v2")
+            .unwrap()
+            .unwrap();
+        let tx_ids_b: HashSet<&str> = merged_b["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert!(tx_ids_b.contains("tx-0"));
+        assert!(tx_ids_b.contains("tx-a"));
+        assert!(tx_ids_b.contains("tx-b"));
+        assert_eq!(merged_b["activeBookId"], "book-b");
+        assert_eq!(merged_b["activeMonth"], "2026-03");
+
+        // A syncs again and receives the merged ledger including tx-b.
+        let ra2 = core_a.sync_run_now().await.unwrap();
+        assert!(ra2.ok);
+        let merged_a = core_a
+            .storage()
+            .kv_get("com.uoffice.ledger", "ledger.state.v2")
+            .unwrap()
+            .unwrap();
+        let tx_ids_a: HashSet<&str> = merged_a["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert!(tx_ids_a.contains("tx-a"));
+        assert!(tx_ids_a.contains("tx-b"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn workspace_profile_reconcile_and_e2ee_ai_secrets_guard() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-profile-{}", Uuid::new_v4()));
+        let plain_sync_dir = root.join("sync-plain");
+        let e2ee_sync_dir = root.join("sync-e2ee");
+        std::fs::create_dir_all(&plain_sync_dir).unwrap();
+        std::fs::create_dir_all(&e2ee_sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        // Seed Device A with:
+        // 1. An installed non-builtin plugin (missing on Device B)
+        core_a
+            .storage()
+            .with_main_db(|conn| {
+                conn.execute(
+                    "INSERT INTO installed_plugins (
+                        plugin_id, version, is_builtin, enabled, install_path,
+                        manifest_json, sha256, sort_order, installed_at, updated_at
+                     ) VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, 10, 1000, 2000)",
+                    params![
+                        "com.example.kanban",
+                        "1.2.0",
+                        "/tmp/kanban",
+                        r#"{"id":"com.example.kanban","kind":"app","name":"Kanban Board","platforms":["windows","macos"],"sourceUrl":"https://registry.example.com/kanban.uop"}"#,
+                        "abc123"
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 2. Appearance + shortcuts prefs on Device A (including device-local fields that MUST NOT leak)
+        core_a
+            .storage()
+            .kv_set(
+                "com.uoffice.host",
+                "preferences.v1",
+                &serde_json::json!({
+                    "version": 1,
+                    "locale": "en-US",
+                    "themePreference": "dark",
+                    "lightPalette": "eyecare",
+                    "accentColor": "emerald",
+                    "activeThemeRef": { "source": "plugin", "pluginId": "com.uoffice.theme-bamboo", "themeId": "bamboo" },
+                    "bootThemeVars": { "shouldNotSync": true },
+                    "uiZoom": 120,
+                    "keybindings": { "commandPalette": "Ctrl+K" },
+                    "actionRingEnabled": true,
+                    "actionRingMiddleClick": false
+                }),
+            )
+            .unwrap();
+
+        // 3. Cloud AI provider (with API key) + local CLI & localhost providers (MUST NOT sync!)
+        core_a
+            .ai_provider_save(
+                &crate::AiProviderConfig {
+                    id: "cloud-custom".into(),
+                    name: "Cloud Custom".into(),
+                    protocol: "openai_compatible".into(),
+                    base_url: "https://api.example.com/v1".into(),
+                    models: vec!["gpt-4.1".into()],
+                    default_model: "gpt-4.1".into(),
+                    enabled: true,
+                    mode: "cloud".into(),
+                    headers: HashMap::new(),
+                    timeout_secs: Some(60),
+                    proxy_url: None,
+                },
+                Some("sk-super-secret-cloud-key"),
+                false,
+            )
+            .unwrap();
+        core_a
+            .ai_provider_save(
+                &crate::AiProviderConfig {
+                    id: "local-cli".into(),
+                    name: "Local Claude CLI".into(),
+                    protocol: "cli_claude".into(),
+                    base_url: "cli://claude".into(),
+                    models: vec!["claude-sonnet".into()],
+                    default_model: "claude-sonnet".into(),
+                    enabled: true,
+                    mode: "cli".into(),
+                    headers: HashMap::new(),
+                    timeout_secs: Some(60),
+                    proxy_url: None,
+                },
+                None,
+                false,
+            )
+            .unwrap();
+        core_a
+            .ai_provider_save(
+                &crate::AiProviderConfig {
+                    id: "local-lmstudio".into(),
+                    name: "LM Studio".into(),
+                    protocol: "openai_compatible".into(),
+                    base_url: "http://127.0.0.1:1234/v1".into(),
+                    models: vec!["qwen".into()],
+                    default_model: "qwen".into(),
+                    enabled: true,
+                    mode: "local".into(),
+                    headers: HashMap::new(),
+                    timeout_secs: Some(60),
+                    proxy_url: None,
+                },
+                Some("sk-local-never-sync"),
+                false,
+            )
+            .unwrap();
+
+        // Part 1: Plaintext sync (`e2ee_enabled = false`) MUST NEVER upload `ai-secrets.uoe1`!
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &plain_sync_dir,
+                "Workstation-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        let plain_res = core_a.sync_run_now().await.unwrap();
+        assert!(plain_res.ok);
+        assert!(
+            !plain_sync_dir
+                .join(".uoffice-sync")
+                .join("ai-secrets.uoe1")
+                .exists(),
+            "ai-secrets.uoe1 MUST NOT be written when e2ee_enabled == false"
+        );
+        assert!(
+            !plain_sync_dir
+                .join(".uoffice-sync")
+                .join("meta")
+                .join("ai-secrets.uoe1")
+                .exists(),
+            "ai-secrets.uoe1 MUST NOT be written when e2ee_enabled == false"
+        );
+        // Verify plaintext workspace-profile.json does NOT contain secret or local providers.
+        let plain_profile_text = std::fs::read_to_string(
+            plain_sync_dir
+                .join(".uoffice-sync")
+                .join("workspace-profile.json"),
+        )
+        .unwrap();
+        assert!(!plain_profile_text.contains("sk-super-secret-cloud-key"));
+        assert!(!plain_profile_text.contains("local-cli"));
+        assert!(!plain_profile_text.contains("local-lmstudio"));
+        assert!(plain_profile_text.contains("cloud-custom"));
+
+        // Part 2: E2EE sync (`e2ee_enabled = true`, `ai_secrets_e2ee = true`) syncs profile + encrypted secrets!
+        core_b
+            .storage()
+            .kv_set(
+                "com.uoffice.host",
+                "preferences.v1",
+                &serde_json::json!({
+                    "version": 1,
+                    "locale": "zh-CN",
+                    "themePreference": "light",
+                    "activeThemeRef": null,
+                    "bootThemeVars": { "oldLocalCache": true },
+                    "bootThemeArtwork": { "oldBg": "x" },
+                    "uiZoom": 90
+                }),
+            )
+            .unwrap();
+        // Give Device A a newer timestamp on preferences.v1 than Device B for deterministic win.
+        core_a
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "preferences.v1",
+                &core_a
+                    .storage()
+                    .kv_get("com.uoffice.host", "preferences.v1")
+                    .unwrap()
+                    .unwrap()
+                    .to_string(),
+                Utc::now().timestamp_millis() + 50_000,
+            )
+            .unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &e2ee_sync_dir,
+                "Workstation-A",
+                true,
+                Some("strong-passphrase-2026"),
+                None,
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &e2ee_sync_dir,
+                "Laptop-B",
+                true,
+                Some("strong-passphrase-2026"),
+                None,
+            ))
+            .unwrap();
+
+        let ra = core_a.sync_run_now().await.unwrap();
+        assert!(ra.ok);
+
+        // Verify ai-secrets.uoe1 exists and is UOE1 ciphertext (NOT plaintext!).
+        let secrets_bytes = std::fs::read(
+            e2ee_sync_dir
+                .join(".uoffice-sync")
+                .join("meta")
+                .join("ai-secrets.uoe1"),
+        )
+        .expect("encrypted ai-secrets.uoe1 must exist under E2EE");
+        assert!(crypto::is_encrypted_blob(&secrets_bytes));
+        assert!(
+            !String::from_utf8_lossy(&secrets_bytes).contains("sk-super-secret-cloud-key"),
+            "secret must be encrypted on disk"
+        );
+
+        let rb = core_b.sync_run_now().await.unwrap();
+        assert!(rb.ok);
+        assert!(rb.profile_changed);
+        assert!(rb.ai_providers_changed);
+
+        // Verify Device B appearance merged safely: synced fields updated, uiZoom=90 preserved,
+        // and stale bootThemeVars/bootThemeArtwork cleared because activeThemeRef changed!
+        let prefs_b = core_b
+            .storage()
+            .kv_get("com.uoffice.host", "preferences.v1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefs_b["themePreference"], "dark");
+        assert_eq!(prefs_b["locale"], "en-US");
+        assert_eq!(prefs_b["accentColor"], "emerald");
+        assert_eq!(prefs_b["uiZoom"], 90, "device-local uiZoom must be preserved");
+        assert!(
+            prefs_b["bootThemeVars"].is_null(),
+            "stale bootThemeVars must be cleared when activeThemeRef changed"
+        );
+        assert!(
+            prefs_b["bootThemeArtwork"].is_null(),
+            "stale bootThemeArtwork must be cleared when activeThemeRef changed"
+        );
+        assert_eq!(prefs_b["keybindings"]["commandPalette"], "Ctrl+K");
+        assert_eq!(prefs_b["actionRingMiddleClick"], false);
+
+        // Verify Device B received cloud-custom provider + its API key, and NOT local providers!
+        let providers_b = core_b.ai_provider_list().unwrap();
+        let cloud_b = providers_b
+            .iter()
+            .find(|p| p.id == "cloud-custom")
+            .expect("cloud provider synced to Device B");
+        assert!(cloud_b.has_api_key, "E2EE AI secret must be imported into Device B");
+        assert!(
+            !providers_b.iter().any(|p| p.id == "local-cli" || p.id == "local-lmstudio"),
+            "local/CLI providers must never sync"
+        );
+        let exported_b = core_b
+            .llm()
+            .export_provider_secrets(&["cloud-custom".to_string()])
+            .unwrap();
+        assert_eq!(
+            exported_b.get("cloud-custom").map(String::as_str),
+            Some("sk-super-secret-cloud-key")
+        );
+
+        // Verify missing_extensions reconcile summary & dismiss.
+        let reconcile_b = core_b.sync_get_reconcile_summary().unwrap();
+        assert_eq!(reconcile_b.remote_device_name.as_deref(), Some("Workstation-A"));
+        assert!(reconcile_b
+            .missing_extensions
+            .iter()
+            .any(|e| e.id == "com.example.kanban" && !e.local_only));
+
+        core_b.sync_dismiss_reconcile().unwrap();
+        let after_dismiss = core_b.sync_get_reconcile_summary().unwrap();
+        assert!(after_dismiss.missing_extensions.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn turning_off_ai_providers_blocks_e2ee_secret_upload_and_import() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-e2ee-guard-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        core_a
+            .ai_provider_save(
+                &crate::AiProviderConfig {
+                    id: "cloud-secret-guard".into(),
+                    name: "Guard Cloud".into(),
+                    protocol: "openai_compatible".into(),
+                    base_url: "https://api.example.com/v1".into(),
+                    models: vec!["gpt-4.1".into()],
+                    default_model: "gpt-4.1".into(),
+                    enabled: true,
+                    mode: "cloud".into(),
+                    headers: HashMap::new(),
+                    timeout_secs: Some(60),
+                    proxy_url: None,
+                },
+                Some("sk-must-not-upload-when-ai-providers-off"),
+                false,
+            )
+            .unwrap();
+
+        let mut scope_off = SyncScopeConfig::default();
+        scope_off.ai_providers = false;
+        scope_off.ai_secrets_e2ee = true;
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                true,
+                Some("pass-1234"),
+                Some(scope_off.clone()),
+            ))
+            .unwrap();
+
+        let ra = core_a.sync_run_now().await.unwrap();
+        assert!(ra.ok);
+        assert!(
+            !sync_dir
+                .join(".uoffice-sync")
+                .join("meta")
+                .join("ai-secrets.uoe1")
+                .exists(),
+            "ai-secrets.uoe1 MUST NOT be uploaded when scope.ai_providers == false"
+        );
+
+        // Now Device A turns ai_providers ON and uploads the secret; Device B with ai_providers OFF
+        // must NOT import it!
+        let mut scope_on = SyncScopeConfig::default();
+        scope_on.ai_providers = true;
+        scope_on.ai_secrets_e2ee = true;
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                true,
+                Some("pass-1234"),
+                Some(scope_on),
+            ))
+            .unwrap();
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        assert!(sync_dir
+            .join(".uoffice-sync")
+            .join("meta")
+            .join("ai-secrets.uoe1")
+            .exists());
+
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                true,
+                Some("pass-1234"),
+                Some(scope_off),
+            ))
+            .unwrap();
+        assert!(core_b.sync_run_now().await.unwrap().ok);
+        let exported_b = core_b
+            .llm()
+            .export_provider_secrets(&["cloud-secret-guard".to_string()])
+            .unwrap();
+        assert!(
+            exported_b.is_empty(),
+            "Device B with scope.ai_providers == false must NOT import E2EE secrets"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn fresh_device_first_sync_adopts_remote_profile_even_with_newer_local_defaults() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-fresh-dev-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        // Device A configured appearance, shortcuts, extensions KV, and a marketplace plugin
+        // WITHOUT sourceUrl/downloadUrl (real .uop archive manifest) and without `kind`.
+        core_a
+            .storage()
+            .with_main_db(|conn| {
+                conn.execute(
+                    "INSERT INTO installed_plugins (
+                        plugin_id, version, is_builtin, enabled, install_path,
+                        manifest_json, sha256, sort_order, installed_at, updated_at
+                     ) VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, 10, 1000, 2000)",
+                    params![
+                        "com.example.pomodoro",
+                        "1.0.0",
+                        "/tmp/pomodoro",
+                        r#"{"id":"com.example.pomodoro","name":"Pomodoro"}"#,
+                        "sha-pomo"
+                    ],
+                )?;
+                conn.execute(
+                    "INSERT INTO installed_plugins (
+                        plugin_id, version, is_builtin, enabled, install_path,
+                        manifest_json, sha256, sort_order, installed_at, updated_at
+                     ) VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, 11, 1000, 2000)",
+                    params![
+                        "com.example.sideload",
+                        "0.1.0",
+                        "/tmp/sideload",
+                        r#"{"id":"com.example.sideload","name":"Sideload","localOnly":true}"#,
+                        "sha-side"
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        core_a
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "preferences.v1",
+                &serde_json::json!({
+                    "version": 1,
+                    "locale": "en-US",
+                    "themePreference": "dark",
+                    "accentColor": "rose",
+                    "keybindings": { "commandPalette": "Ctrl+Shift+P" },
+                    "actionRingEnabled": true
+                })
+                .to_string(),
+                10_000,
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "marketplace.sources.v1",
+                r#"[{"id":"custom","url":"https://registry.example.com"}]"#,
+                10_000,
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "marketplace.disabled_skills.v1",
+                r#"["skill.noisy"]"#,
+                10_000,
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "rail.order.v1",
+                r#"["com.uoffice.notes","com.uoffice.ledger"]"#,
+                10_000,
+            )
+            .unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+
+        // Fresh Device B boots later with factory defaults whose `updated_at` is MUCH NEWER
+        // than Device A's remote config, and has `rail.order.v1` seeded while `sources` &
+        // `disabled_skills` are None.
+        let future_ts = Utc::now().timestamp_millis() + 600_000;
+        core_b
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "preferences.v1",
+                &serde_json::json!({
+                    "version": 1,
+                    "locale": "zh-CN",
+                    "themePreference": "light",
+                    "accentColor": "blue",
+                    "keybindings": { "commandPalette": "Ctrl+K" },
+                    "actionRingEnabled": false
+                })
+                .to_string(),
+                future_ts,
+            )
+            .unwrap();
+        core_b
+            .storage()
+            .kv_set_raw(
+                "com.uoffice.host",
+                "rail.order.v1",
+                r#"["com.uoffice.notes"]"#,
+                future_ts,
+            )
+            .unwrap();
+
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        let rb = core_b.sync_run_now().await.unwrap();
+        assert!(rb.ok);
+
+        // Device B MUST adopt Device A's appearance, shortcuts, and extensions KV!
+        let prefs_b = core_b
+            .storage()
+            .kv_get("com.uoffice.host", "preferences.v1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefs_b["locale"], "en-US");
+        assert_eq!(prefs_b["themePreference"], "dark");
+        assert_eq!(prefs_b["accentColor"], "rose");
+        assert_eq!(prefs_b["keybindings"]["commandPalette"], "Ctrl+Shift+P");
+        assert_eq!(prefs_b["actionRingEnabled"], true);
+
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.uoffice.host", "marketplace.sources.v1")
+                .unwrap(),
+            Some(serde_json::json!([{"id":"custom","url":"https://registry.example.com"}]))
+        );
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.uoffice.host", "marketplace.disabled_skills.v1")
+                .unwrap(),
+            Some(serde_json::json!(["skill.noisy"]))
+        );
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.uoffice.host", "rail.order.v1")
+                .unwrap(),
+            Some(serde_json::json!(["com.uoffice.notes", "com.uoffice.ledger"]))
+        );
+
+        // Defect #1 assertions: missing extension without `sourceUrl` has `local_only == false`
+        // and fallback `kind == "plugin"`, while explicit `"localOnly": true` is preserved.
+        let rec_b = core_b.sync_get_reconcile_summary().unwrap();
+        let pomo = rec_b
+            .missing_extensions
+            .iter()
+            .find(|e| e.id == "com.example.pomodoro")
+            .expect("pomodoro missing extension");
+        assert!(!pomo.local_only, "missing sourceUrl must default local_only to false");
+        assert_eq!(pomo.kind, "plugin", "missing kind must fall back to 'plugin'");
+        let side = rec_b
+            .missing_extensions
+            .iter()
+            .find(|e| e.id == "com.example.sideload")
+            .expect("sideload missing extension");
+        assert!(side.local_only, "explicit localOnly: true must be honored");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn reconcile_dismiss_persists_across_syncs_until_remote_set_changes() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-dismiss-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        core_a
+            .storage()
+            .with_main_db(|conn| {
+                conn.execute(
+                    "INSERT INTO installed_plugins (
+                        plugin_id, version, is_builtin, enabled, install_path,
+                        manifest_json, sha256, sort_order, installed_at, updated_at
+                     ) VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, 10, 1000, 2000)",
+                    params![
+                        "com.example.kanban",
+                        "1.0.0",
+                        "/tmp/kanban",
+                        r#"{"id":"com.example.kanban","kind":"plugin","name":"Kanban"}"#,
+                        "sha-k1"
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        let rb1 = core_b.sync_run_now().await.unwrap();
+        assert!(rb1.ok);
+        assert_eq!(
+            rb1.reconcile.as_ref().unwrap().missing_extensions.len(),
+            1
+        );
+
+        // User dismisses reconcile banner on Device B.
+        core_b.sync_dismiss_reconcile().unwrap();
+        assert!(core_b
+            .sync_get_reconcile_summary()
+            .unwrap()
+            .missing_extensions
+            .is_empty());
+
+        // Subsequent sync with unchanged remote set MUST keep banner dismissed!
+        let rb2 = core_b.sync_run_now().await.unwrap();
+        assert!(rb2.ok);
+        assert!(
+            rb2.reconcile.as_ref().unwrap().missing_extensions.is_empty(),
+            "dismissed reconcile must stay suppressed across subsequent syncs"
+        );
+        assert!(core_b
+            .sync_get_reconcile_summary()
+            .unwrap()
+            .missing_extensions
+            .is_empty());
+
+        // Device A installs a second plugin -> remote missing set changes!
+        core_a
+            .storage()
+            .with_main_db(|conn| {
+                conn.execute(
+                    "INSERT INTO installed_plugins (
+                        plugin_id, version, is_builtin, enabled, install_path,
+                        manifest_json, sha256, sort_order, installed_at, updated_at
+                     ) VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, 11, 2000, 3000)",
+                    params![
+                        "com.example.calendar",
+                        "1.0.0",
+                        "/tmp/calendar",
+                        r#"{"id":"com.example.calendar","kind":"plugin","name":"Calendar"}"#,
+                        "sha-c1"
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+
+        // Device B syncs again -> banner MUST re-appear because the remote missing set changed!
+        let rb3 = core_b.sync_run_now().await.unwrap();
+        assert!(rb3.ok);
+        let rec3 = core_b.sync_get_reconcile_summary().unwrap();
+        assert_eq!(rec3.missing_extensions.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn malicious_manifest_rel_path_and_invalid_plugin_ids_are_ignored() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-path-sec-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        // Place a sentinel file outside sync_dir to ensure path traversal can NEVER read it!
+        let outside_secret = root.join("outside-secret.json");
+        std::fs::write(
+            &outside_secret,
+            r#"{"pluginId":"com.community.todo","key":"todo.items.v1","value":{"stolen":true},"updatedAt":9999}"#,
+        )
+        .unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+
+        core_a
+            .storage()
+            .kv_set(
+                "com.community.todo",
+                "todo.items.v1",
+                &serde_json::json!({ "safe": true }),
+            )
+            .unwrap();
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+
+        // Tamper with remote manifest.json:
+        // 1. Replace `relPath` of valid `com.community.todo` entry with a `../outside-secret.json` traversal!
+        // 2. Inject an invalid plugin_id `../../evil` and an entry with an invalid `keyHash`.
+        let manifest_file = sync_dir.join(".uoffice-sync").join("manifest.json");
+        let mut manifest_val: JsonValue =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_file).unwrap()).unwrap();
+        manifest_val["pluginKv"]["com.community.todo"]["todo.items.v1"]["relPath"] =
+            JsonValue::String("../outside-secret.json".to_string());
+        manifest_val["pluginKv"]["com.community.todo"]["todo.badhash"] = serde_json::json!({
+            "key": "todo.badhash",
+            "keyHash": "../../outside-secret",
+            "rev": 1,
+            "sha256": "deadbeef",
+            "updatedAt": 5000,
+            "sizeBytes": 10,
+            "relPath": "../outside-secret.json"
+        });
+        manifest_val["pluginKv"]["../../evil"] = serde_json::json!({
+            "k": {
+                "key": "k",
+                "keyHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "rev": 1,
+                "sha256": "deadbeef",
+                "updatedAt": 5000,
+                "sizeBytes": 10
+            }
+        });
+        std::fs::write(
+            &manifest_file,
+            serde_json::to_vec_pretty(&manifest_val).unwrap(),
+        )
+        .unwrap();
+
+        // Device B syncs: MUST ignore tampered `relPath`, use canonical path, skip invalid
+        // plugin_id and invalid key_hash, and NEVER read `outside-secret.json`!
+        let rb = core_b.sync_run_now().await.unwrap();
+        assert!(rb.ok);
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.community.todo", "todo.items.v1")
+                .unwrap(),
+            Some(serde_json::json!({ "safe": true }))
+        );
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.community.todo", "todo.badhash")
+                .unwrap(),
+            None
+        );
+        let rec_b = core_b.sync_get_reconcile_summary().unwrap();
+        assert!(
+            !rec_b
+                .remote_only_plugin_data
+                .iter()
+                .any(|p| p.plugin_id == "../../evil"),
+            "invalid plugin IDs must be excluded from remote_only_plugin_data"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ledger_tie_break_official_doc_prune_and_bundled_plugin_exclusion() {
+        // Defect #4a: Ledger equal timestamp prefers local, and does NOT inject `initialized: false`.
+        let local_ledger = serde_json::json!({
+            "version": 2,
+            "books": [{ "id": "b1", "name": "Local Book", "updatedAt": 1000 }],
+            "transactions": [{ "id": "tx1", "date": "2026-04-01", "amount": 42, "updatedAt": 1000 }]
+        });
+        let remote_ledger = serde_json::json!({
+            "version": 2,
+            "books": [{ "id": "b1", "name": "Remote Book", "updatedAt": 1000 }],
+            "transactions": [{ "id": "tx1", "date": "2026-04-01", "amount": 99, "updatedAt": 1000 }]
+        });
+        let merged = plugin_kv_codec::try_merge_ledger_state_v2(&local_ledger, &remote_ledger)
+            .expect("ledger merge");
+        assert_eq!(merged["books"][0]["name"], "Local Book");
+        assert_eq!(merged["transactions"][0]["amount"], 42);
+        assert!(
+            merged.get("initialized").is_none(),
+            "must NOT inject initialized: false when absent in both local and remote"
+        );
+
+        // Defect #4b & #7: Official-doc orphan draft pruning & bundled plugins excluded from remote_only_plugin_data.
+        let root = std::env::temp_dir().join(format!("uoffice-sync-odoc-{}", Uuid::new_v4()));
+        let sync_dir = root.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        let mut scope = SyncScopeConfig::default();
+        scope
+            .enabled_plugin_data_ids
+            .push("com.uoffice.official-doc".to_string());
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-A",
+                false,
+                None,
+                Some(scope.clone()),
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &sync_dir,
+                "Device-B",
+                false,
+                None,
+                Some(scope),
+            ))
+            .unwrap();
+
+        // Seed two official-doc drafts + ledger on Device A and sync to Device B.
+        core_a
+            .storage()
+            .kv_set(
+                "com.uoffice.ledger",
+                "ledger.state.v2",
+                &serde_json::json!({ "version": 2, "books": [], "transactions": [] }),
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set(
+                "com.uoffice.official-doc",
+                "official-doc.draft.v3:doc-1",
+                &serde_json::json!({ "id": "doc-1", "title": "Doc 1" }),
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set(
+                "com.uoffice.official-doc",
+                "official-doc.draft.v3:doc-2",
+                &serde_json::json!({ "id": "doc-2", "title": "Doc 2" }),
+            )
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set(
+                "com.uoffice.official-doc",
+                "official-doc.index.v3",
+                &serde_json::json!({
+                    "version": 3,
+                    "activeDraftId": "doc-2",
+                    "items": [
+                        { "id": "doc-1", "title": "Doc 1", "updatedAt": 1000 },
+                        { "id": "doc-2", "title": "Doc 2", "updatedAt": 2000 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        assert!(core_b.sync_run_now().await.unwrap().ok);
+
+        // Defect #7: bundled plugins (`com.uoffice.ledger`, `com.uoffice.official-doc`) MUST NOT
+        // appear in `remote_only_plugin_data`!
+        let rec_b = core_b.sync_get_reconcile_summary().unwrap();
+        assert!(
+            !rec_b.remote_only_plugin_data.iter().any(|p| {
+                p.plugin_id == "com.uoffice.ledger" || p.plugin_id == "com.uoffice.official-doc"
+            }),
+            "bundled core plugins must be excluded from remote_only_plugin_data"
+        );
+
+        // Device A deletes `doc-2` draft (while Device B concurrently modifies index so L2 merge
+        // would otherwise keep `doc-2` as a ghost entry!).
+        core_a
+            .storage()
+            .kv_delete("com.uoffice.official-doc", "official-doc.draft.v3:doc-2")
+            .unwrap();
+        core_a
+            .storage()
+            .kv_set(
+                "com.uoffice.official-doc",
+                "official-doc.index.v3",
+                &serde_json::json!({
+                    "version": 3,
+                    "activeDraftId": "doc-1",
+                    "items": [
+                        { "id": "doc-1", "title": "Doc 1", "updatedAt": 1000 }
+                    ]
+                }),
+            )
+            .unwrap();
+        // Device B edits doc-1 title in index concurrently.
+        core_b
+            .storage()
+            .kv_set(
+                "com.uoffice.official-doc",
+                "official-doc.index.v3",
+                &serde_json::json!({
+                    "version": 3,
+                    "activeDraftId": "doc-2",
+                    "items": [
+                        { "id": "doc-1", "title": "Doc 1 Edited", "updatedAt": 3000 },
+                        { "id": "doc-2", "title": "Doc 2", "updatedAt": 2000 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        assert!(core_b.sync_run_now().await.unwrap().ok);
+
+        // On Device B, `doc-2` draft was deleted AND `official-doc.index.v3` MUST have pruned `doc-2`!
+        assert_eq!(
+            core_b
+                .storage()
+                .kv_get("com.uoffice.official-doc", "official-doc.draft.v3:doc-2")
+                .unwrap(),
+            None
+        );
+        let idx_b = core_b
+            .storage()
+            .kv_get("com.uoffice.official-doc", "official-doc.index.v3")
+            .unwrap()
+            .unwrap();
+        let item_ids: Vec<&str> = idx_b["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["id"].as_str())
+            .collect();
+        assert_eq!(item_ids, vec!["doc-1"], "deleted ghost draft must be pruned from index");
+        assert_eq!(idx_b["activeDraftId"], "doc-1");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ai_provider_local_detection_plaintext_sanitization_and_deletion_propagation() {
+        // Defect #5a: comprehensive `is_local_ai_provider` checks.
+        assert!(profile_codec::is_local_ai_provider("cli_claude", "cli://claude", "cloud"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "https://api.example.com/v1", "local"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "https://api.example.com/v1", "cli"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "http://127.0.0.2:11434/v1", "cloud"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "http://127.255.0.1:8080/v1", "cloud"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "http://0.0.0.0:8000/v1", "cloud"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "http://[::1]:11434/v1", "cloud"));
+        assert!(profile_codec::is_local_ai_provider("openai_compatible", "http://my-mac.local:11434/v1", "cloud"));
+        assert!(!profile_codec::is_local_ai_provider("openai_compatible", "https://api.openai.com/v1", "cloud"));
+
+        let root = std::env::temp_dir().join(format!("uoffice-sync-ai-sec-{}", Uuid::new_v4()));
+        let plain_dir = root.join("sync-plain");
+        let e2ee_dir = root.join("sync-e2ee");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::create_dir_all(&e2ee_dir).unwrap();
+
+        let core_a = crate::OfficeCore::with_options(root.join("dev-a"), false).unwrap();
+        let core_b = crate::OfficeCore::with_options(root.join("dev-b"), false).unwrap();
+
+        // Save a cloud provider with sensitive headers & proxy credentials on Device A.
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".to_string(), "Bearer top-secret-hdr".to_string());
+        headers.insert("X-API-Key".to_string(), "hdr-api-key-secret".to_string());
+        headers.insert("Proxy-Authorization".to_string(), "Basic secret-proxy-auth".to_string());
+        headers.insert("X-Custom-Org".to_string(), "acme-corp".to_string());
+
+        core_a
+            .ai_provider_save(
+                &crate::AiProviderConfig {
+                    id: "cloud-sanitized".into(),
+                    name: "Sanitized Cloud".into(),
+                    protocol: "openai_compatible".into(),
+                    base_url: "https://api.example.com/v1".into(),
+                    models: vec!["gpt-4.1".into()],
+                    default_model: "gpt-4.1".into(),
+                    enabled: true,
+                    mode: "cloud".into(),
+                    headers,
+                    timeout_secs: Some(60),
+                    proxy_url: Some("http://alice:superpass@proxy.example.com:8080".into()),
+                },
+                Some("sk-cloud-key-1"),
+                false,
+            )
+            .unwrap();
+
+        // Defect #5b: Plaintext sync must strip sensitive headers and proxy user:pass@.
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &plain_dir,
+                "Device-A",
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+
+        let plain_profile = std::fs::read_to_string(
+            plain_dir.join(".uoffice-sync").join("workspace-profile.json"),
+        )
+        .unwrap();
+        assert!(!plain_profile.contains("top-secret-hdr"));
+        assert!(!plain_profile.contains("hdr-api-key-secret"));
+        assert!(!plain_profile.contains("secret-proxy-auth"));
+        assert!(!plain_profile.contains("alice:superpass"));
+        assert!(plain_profile.contains("acme-corp"));
+        assert!(plain_profile.contains("proxy.example.com:8080"));
+
+        // Defect #5c: Deletion propagation for cloud provider + E2EE secret without touching local providers!
+        core_b
+            .ai_provider_save(
+                &crate::AiProviderConfig {
+                    id: "local-box".into(),
+                    name: "Local Box".into(),
+                    protocol: "openai_compatible".into(),
+                    base_url: "http://127.0.0.5:11434/v1".into(),
+                    models: vec!["qwen".into()],
+                    default_model: "qwen".into(),
+                    enabled: true,
+                    mode: "local".into(),
+                    headers: HashMap::new(),
+                    timeout_secs: Some(60),
+                    proxy_url: None,
+                },
+                None,
+                false,
+            )
+            .unwrap();
+
+        core_a
+            .sync_save_config(make_test_local_folder_input(
+                &e2ee_dir,
+                "Device-A",
+                true,
+                Some("pass-e2ee-del"),
+                None,
+            ))
+            .unwrap();
+        core_b
+            .sync_save_config(make_test_local_folder_input(
+                &e2ee_dir,
+                "Device-B",
+                true,
+                Some("pass-e2ee-del"),
+                None,
+            ))
+            .unwrap();
+
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+        assert!(core_b.sync_run_now().await.unwrap().ok);
+
+        // Device B received cloud-sanitized and its secret.
+        assert!(core_b
+            .ai_provider_list()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == "cloud-sanitized" && p.has_api_key));
+
+        // Device A deletes cloud-sanitized and syncs.
+        core_a.ai_provider_delete("cloud-sanitized").unwrap();
+        assert!(core_a.sync_run_now().await.unwrap().ok);
+
+        // Device B syncs: cloud-sanitized & its secret MUST be deleted, while local-box MUST survive!
+        assert!(core_b.sync_run_now().await.unwrap().ok);
+        let list_b = core_b.ai_provider_list().unwrap();
+        assert!(
+            !list_b.iter().any(|p| p.id == "cloud-sanitized"),
+            "deleted cloud provider must propagate deletion to Device B"
+        );
+        assert!(
+            list_b.iter().any(|p| p.id == "local-box"),
+            "local provider on Device B must NEVER be deleted by cloud deletion propagation"
+        );
+        let secrets_b = core_b
+            .llm()
+            .export_provider_secrets(&["cloud-sanitized".to_string()])
+            .unwrap();
+        assert!(
+            secrets_b.is_empty(),
+            "deleted cloud provider secret must be removed on Device B"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

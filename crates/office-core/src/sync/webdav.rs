@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use reqwest::{Method, StatusCode};
 use tokio::sync::Semaphore;
@@ -49,13 +49,9 @@ impl WebDavAdapter {
             config.concurrency.clamp(1, 8) as usize
         };
 
-        let remote_root = normalize_rel_path(&config.remote_path);
+        let remote_root = normalize_rel_path(&config.remote_path)?;
 
-        let client = reqwest::Client::builder()
-            .user_agent("UniversalOffice/1.0")
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
-            .build()?;
+        let client = crate::llm_proxy::build_http_client(Some(60), None)?;
 
         Ok(Self {
             client,
@@ -69,6 +65,7 @@ impl WebDavAdapter {
     }
 
     fn build_url(&self, rel_path: &str, trailing_slash: bool) -> AppResult<Url> {
+        let norm_rel = normalize_rel_path(rel_path)?;
         let mut url = self.base_url.clone();
         {
             let mut segments = url
@@ -79,10 +76,7 @@ impl WebDavAdapter {
             for seg in self.remote_root.split('/').filter(|s| !s.is_empty()) {
                 segments.push(seg);
             }
-            for seg in normalize_rel_path(rel_path)
-                .split('/')
-                .filter(|s| !s.is_empty())
-            {
+            for seg in norm_rel.split('/').filter(|s| !s.is_empty()) {
                 segments.push(seg);
             }
             if trailing_slash {
@@ -110,7 +104,7 @@ impl WebDavAdapter {
     }
 
     async fn ensure_parent_dir(&self, rel_path: &str) -> AppResult<()> {
-        let norm = normalize_rel_path(rel_path);
+        let norm = normalize_rel_path(rel_path)?;
         let parent = match norm.rsplit_once('/') {
             Some((dir, _)) => dir.to_string(),
             None => String::new(),
@@ -320,11 +314,21 @@ impl WebDavAdapter {
     }
 }
 
-fn normalize_rel_path(path: &str) -> String {
-    path.trim()
-        .replace('\\', "/")
-        .trim_matches('/')
-        .to_string()
+fn normalize_rel_path(path: &str) -> AppResult<String> {
+    if path.contains('\0') || path.contains('\\') {
+        return Err(AppError::Validation(format!(
+            "WebDAV 路径包含非法字符: {path}"
+        )));
+    }
+    let clean = path.trim().trim_matches('/');
+    for seg in clean.split('/').filter(|s| !s.is_empty()) {
+        if seg == ".." {
+            return Err(AppError::Validation(format!(
+                "WebDAV 路径禁止包含上级目录遍历 (..): {path}"
+            )));
+        }
+    }
+    Ok(clean.to_string())
 }
 
 async fn error_from_response(resp: reqwest::Response, op: &str) -> AppError {
@@ -699,5 +703,29 @@ mod tests {
         assert!(reqs
             .iter()
             .any(|r| r.method == "PUT" && r.path == "/dav/UniversalOffice/meta/manifest.json"));
+    }
+
+    #[test]
+    fn webdav_normalize_rel_path_rejects_traversal_and_invalid_chars() {
+        assert_eq!(
+            normalize_rel_path("/meta/manifest.json/").unwrap(),
+            "meta/manifest.json"
+        );
+        assert!(matches!(
+            normalize_rel_path("../secret.json"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            normalize_rel_path("plugins/../../etc/passwd"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            normalize_rel_path("meta\\manifest.json"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            normalize_rel_path("meta/mani\0fest.json"),
+            Err(AppError::Validation(_))
+        ));
     }
 }

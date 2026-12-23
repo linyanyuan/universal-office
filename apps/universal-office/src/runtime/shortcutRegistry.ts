@@ -279,6 +279,16 @@ export const HOST_SHORTCUT_DESCRIPTORS: ShortcutDescriptor[] = [
     defaultShortcut: "Ctrl+Shift+Tab",
     icon: "arrow-left-right",
   },
+  {
+    id: "host.closePluginTab",
+    category: "tabs",
+    titleZh: "关闭当前应用标签页",
+    titleEn: "Close Current App Tab",
+    descZh: "全局关闭顶栏当前激活的应用或系统标签页（仅剩最后一个标签时保留）",
+    descEn: "Close the active app or system tab in the title bar (keeps the last remaining tab)",
+    defaultShortcut: "Mod+W",
+    icon: "x",
+  },
   ...Array.from({ length: 9 }, (_, i): ShortcutDescriptor => {
     const slot = i + 1;
     return {

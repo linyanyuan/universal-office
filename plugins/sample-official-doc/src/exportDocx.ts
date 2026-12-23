@@ -7,8 +7,16 @@ import {
   Packer,
   PageNumber,
   Paragraph,
+  ShadingType,
   TabStopType,
+  Table,
+  TableBorders,
+  TableCell,
+  TableLayoutType,
+  TableRow,
   TextRun,
+  VerticalAlign,
+  WidthType,
   convertMillimetersToTwip,
 } from "docx";
 import type { HostContext } from "@uoffice/plugin-sdk";
@@ -17,43 +25,166 @@ import {
   resolveEffectiveLayoutPreset,
 } from "./formatEngine";
 import { getOfficialDocLocale, ot } from "./i18n";
-import type { OfficialDraft } from "./types";
+import {
+  resolveOfficialFormatStyle,
+  type OfficialDraft,
+  type OfficialFontProfile,
+  type OfficialH2Style,
+  type OfficialH3Style,
+} from "./types";
 
 const OFFICIAL_RED = "DC2626";
 const INK_BLACK = "18181B";
 const MUTED_INK = "3F3F46";
+const TABLE_HEADER_SHADING = "F4F4F5";
 
-const XIAOBIAOSONG_FONT = {
+/** GB/T 9704-2012: 22 lines/page on 225mm printable height ≈ 28.95pt = 579 twips */
+const BODY_LINE_SPACING = 579;
+/** Printable content width on A4 (210mm - 28mm left - 26mm right = 156mm) */
+const PRINTABLE_WIDTH_TWIP = convertMillimetersToTwip(156);
+
+interface FontFamilySpec {
+  ascii: string;
+  eastAsia: string;
+  hAnsi: string;
+}
+
+interface OfficialFontSet {
+  xiaobiaosong: FontFamilySpec;
+  fangsong: FontFamilySpec;
+  heiti: FontFamilySpec;
+  kaiti: FontFamilySpec;
+  songti: FontFamilySpec;
+}
+
+const FOOTER_SIMSUN_FONT: FontFamilySpec = {
   ascii: "SimSun",
-  eastAsia: "FZXiaoBiaoSong-B05S",
+  eastAsia: "宋体",
   hAnsi: "SimSun",
 };
 
-const FANGSONG_FONT = {
-  ascii: "FangSong_GB2312",
-  eastAsia: "FangSong_GB2312",
-  hAnsi: "FangSong_GB2312",
-};
-
-const HEITI_FONT = {
-  ascii: "SimHei",
-  eastAsia: "SimHei",
-  hAnsi: "SimHei",
-};
-
-const KAITI_FONT = {
-  ascii: "KaiTi_GB2312",
-  eastAsia: "KaiTi_GB2312",
-  hAnsi: "KaiTi_GB2312",
-};
-
-const SONGTI_FONT = {
-  ascii: "SimSun",
-  eastAsia: "SimSun",
-  hAnsi: "SimSun",
-};
+function resolveFontSet(profile: OfficialFontProfile): OfficialFontSet {
+  if (profile === "standard") {
+    return {
+      xiaobiaosong: {
+        ascii: "Times New Roman",
+        eastAsia: "华文中宋",
+        hAnsi: "Times New Roman",
+      },
+      fangsong: {
+        ascii: "Times New Roman",
+        eastAsia: "仿宋",
+        hAnsi: "Times New Roman",
+      },
+      heiti: {
+        ascii: "Times New Roman",
+        eastAsia: "黑体",
+        hAnsi: "Times New Roman",
+      },
+      kaiti: {
+        ascii: "Times New Roman",
+        eastAsia: "楷体",
+        hAnsi: "Times New Roman",
+      },
+      songti: {
+        ascii: "Times New Roman",
+        eastAsia: "宋体",
+        hAnsi: "Times New Roman",
+      },
+    };
+  }
+  return {
+    xiaobiaosong: {
+      ascii: "Times New Roman",
+      eastAsia: "方正小标宋简体",
+      hAnsi: "Times New Roman",
+    },
+    fangsong: {
+      ascii: "Times New Roman",
+      eastAsia: "仿宋_GB2312",
+      hAnsi: "Times New Roman",
+    },
+    heiti: {
+      ascii: "Times New Roman",
+      eastAsia: "黑体",
+      hAnsi: "Times New Roman",
+    },
+    kaiti: {
+      ascii: "Times New Roman",
+      eastAsia: "楷体_GB2312",
+      hAnsi: "Times New Roman",
+    },
+    songti: {
+      ascii: "Times New Roman",
+      eastAsia: "宋体",
+      hAnsi: "Times New Roman",
+    },
+  };
+}
 
 const MANUAL_INDENT_RE = /^(?:\u3000|\t| {2,})/;
+const ATTACH_HEADER_RE = /^\u3000{0,2}附件[：:]/;
+const ATTACH_ITEM_RE = /^\u3000{0,2}\d+[.．]/;
+const H4_FALLBACK_RE = /^\u3000{0,2}（\d+）/;
+const WINDOWS_RESERVED_NAME_RE =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+const NO_BORDER_SIDE = {
+  style: BorderStyle.NONE,
+  size: 0,
+  color: "auto",
+} as const;
+
+const ZERO_CELL_MARGINS = {
+  top: 0,
+  bottom: 0,
+  left: 0,
+  right: 0,
+} as const;
+
+/**
+ * Sanitizes an export filename stem cleanly across Windows/macOS/Linux:
+ * merges multi-line CJK titles seamlessly without ugly underscores,
+ * replaces illegal filename chars, trims trailing dots, guards Windows reserved
+ * device names, and caps safely at <= 60 Unicode code points.
+ */
+export function sanitizeExportFilename(raw: string, fallback: string): string {
+  const cleanOnce = (input: string): string => {
+    let s = input.replace(/[\u200B-\u200D\uFEFF]/g, "");
+    // Merge line breaks adjacent to CJK characters cleanly without inserting spaces or underscores
+    s = s.replace(/([\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF])[\r\n]+/g, "$1");
+    s = s.replace(/[\r\n]+(?=[\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF])/g, "");
+    // Collapse remaining line breaks, tabs, and ASCII control chars to a single space
+    s = s.replace(/[\r\n\t\x00-\x1F\x7F]+/g, " ");
+    // Replace Windows-illegal path/filename characters
+    s = s.replace(/[\\/:*?"<>|]/g, "_");
+    // Normalize whitespace & strip leading/trailing spaces and trailing dots
+    s = s.replace(/\s+/g, " ").trim().replace(/\.+$/g, "").trim();
+    // Safe Unicode code-point slicing (<= 60 code points)
+    s = Array.from(s)
+      .slice(0, 60)
+      .join("")
+      .trim()
+      .replace(/\.+$/g, "")
+      .trim();
+    if (s && WINDOWS_RESERVED_NAME_RE.test(s)) {
+      s = `_${s}`;
+    }
+    return s;
+  };
+
+  const sanitized = cleanOnce(raw);
+  if (sanitized) return sanitized;
+  const safeFallback = cleanOnce(fallback);
+  return safeFallback || "untitled";
+}
+
+function isTauriDesktopRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
+  );
+}
 
 function buildPageNumberFooter(): Footer {
   return new Footer({
@@ -65,24 +196,217 @@ function buildPageNumberFooter(): Footer {
             text: "— ",
             color: MUTED_INK,
             size: 28, // 4号 14pt
-            font: SONGTI_FONT,
+            font: FOOTER_SIMSUN_FONT,
           }),
           new TextRun({
             children: [PageNumber.CURRENT],
             color: MUTED_INK,
             size: 28,
-            font: SONGTI_FONT,
+            font: FOOTER_SIMSUN_FONT,
           }),
           new TextRun({
             text: " —",
             color: MUTED_INK,
             size: 28,
-            font: SONGTI_FONT,
+            font: FOOTER_SIMSUN_FONT,
           }),
         ],
       }),
     ],
   });
+}
+
+function buildRedStarDividerTable(fonts: OfficialFontSet): Table {
+  const sideWidth = Math.round(PRINTABLE_WIDTH_TWIP * 0.46);
+  const centerWidth = PRINTABLE_WIDTH_TWIP - sideWidth * 2;
+
+  const makeRuleCell = (widthTwip: number): TableCell =>
+    new TableCell({
+      width: { size: widthTwip, type: WidthType.DXA },
+      verticalAlign: VerticalAlign.CENTER,
+      margins: ZERO_CELL_MARGINS,
+      borders: {
+        top: NO_BORDER_SIDE,
+        bottom: NO_BORDER_SIDE,
+        left: NO_BORDER_SIDE,
+        right: NO_BORDER_SIDE,
+      },
+      children: [
+        new Paragraph({
+          spacing: { before: 0, after: 0, line: 40, lineRule: LineRuleType.EXACT },
+          border: {
+            bottom: {
+              color: OFFICIAL_RED,
+              style: BorderStyle.SINGLE,
+              size: 18, // 2.25pt red rule
+              space: 0,
+            },
+          },
+          children: [],
+        }),
+      ],
+    });
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    layout: TableLayoutType.FIXED,
+    columnWidths: [sideWidth, centerWidth, sideWidth],
+    borders: TableBorders.NONE,
+    margins: ZERO_CELL_MARGINS,
+    rows: [
+      new TableRow({
+        children: [
+          makeRuleCell(sideWidth),
+          new TableCell({
+            width: { size: centerWidth, type: WidthType.DXA },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: ZERO_CELL_MARGINS,
+            borders: {
+              top: NO_BORDER_SIDE,
+              bottom: NO_BORDER_SIDE,
+              left: NO_BORDER_SIDE,
+              right: NO_BORDER_SIDE,
+            },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: {
+                  before: 0,
+                  after: 0,
+                  line: 280,
+                  lineRule: LineRuleType.EXACT,
+                },
+                children: [
+                  new TextRun({
+                    text: "★",
+                    color: OFFICIAL_RED,
+                    size: 28, // 14pt centered red star
+                    font: fonts.songti,
+                  }),
+                ],
+              }),
+            ],
+          }),
+          makeRuleCell(sideWidth),
+        ],
+      }),
+    ],
+  });
+}
+
+function parsePipeTableRow(rawLine: string): string[] | null {
+  if (!rawLine.includes(" | ") && !rawLine.includes("　|　")) {
+    return null;
+  }
+  const trimmed = rawLine.trim().replace(/^\|/, "").replace(/\|$/, "").trim();
+  const cells = trimmed
+    .split(/[ \t\u3000]*\|[ \t\u3000]*/)
+    .map((c) => c.trim());
+  const nonEmptyCount = cells.filter((c) => c.length > 0).length;
+  return nonEmptyCount >= 2 ? cells : null;
+}
+
+function isMarkdownTableSeparator(cells: string[]): boolean {
+  return cells.every((c) => c === "" || /^:?-{2,}:?$/.test(c));
+}
+
+function buildPipeTable(rowsData: string[][], fonts: OfficialFontSet): Table {
+  const colCount = Math.max(2, ...rowsData.map((r) => r.length));
+  const baseColWidth = Math.floor(PRINTABLE_WIDTH_TWIP / colCount);
+  const columnWidths = Array.from({ length: colCount }, (_, idx) =>
+    idx === colCount - 1
+      ? PRINTABLE_WIDTH_TWIP - baseColWidth * (colCount - 1)
+      : baseColWidth
+  );
+
+  const cellBorder = {
+    style: BorderStyle.SINGLE,
+    size: 4, // 0.5pt thin border
+    color: MUTED_INK,
+  } as const;
+
+  const tableRows = rowsData.map((rowCells, rowIdx) => {
+    const isHeaderRow = rowIdx === 0;
+    const padded = Array.from({ length: colCount }, (_, c) => rowCells[c] ?? "");
+    return new TableRow({
+      tableHeader: isHeaderRow,
+      cantSplit: true,
+      children: padded.map(
+        (cellText, colIdx) =>
+          new TableCell({
+            width: { size: columnWidths[colIdx], type: WidthType.DXA },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: { top: 80, bottom: 80, left: 120, right: 120 },
+            ...(isHeaderRow
+              ? {
+                  shading: {
+                    type: ShadingType.CLEAR,
+                    color: "auto",
+                    fill: TABLE_HEADER_SHADING,
+                  },
+                }
+              : {}),
+            children: [
+              new Paragraph({
+                alignment: isHeaderRow ? AlignmentType.CENTER : AlignmentType.LEFT,
+                spacing: { before: 0, after: 0, line: 340, lineRule: LineRuleType.AUTO },
+                children: [
+                  new TextRun({
+                    text: cellText,
+                    bold: isHeaderRow,
+                    color: INK_BLACK,
+                    size: 24, // 小四 12pt
+                    font: fonts.fangsong,
+                  }),
+                ],
+              }),
+            ],
+          })
+      ),
+    });
+  });
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    layout: TableLayoutType.FIXED,
+    columnWidths,
+    borders: {
+      top: cellBorder,
+      bottom: cellBorder,
+      left: cellBorder,
+      right: cellBorder,
+      insideHorizontal: cellBorder,
+      insideVertical: cellBorder,
+    },
+    rows: tableRows,
+  });
+}
+
+function resolveH2RunStyle(
+  h2Style: OfficialH2Style,
+  fonts: OfficialFontSet
+): { font: FontFamilySpec; bold: boolean } {
+  switch (h2Style) {
+    case "kaiti-bold":
+      return { font: fonts.kaiti, bold: true };
+    case "fangsong-bold":
+      return { font: fonts.fangsong, bold: true };
+    case "fangsong":
+      return { font: fonts.fangsong, bold: false };
+    case "kaiti":
+    default:
+      return { font: fonts.kaiti, bold: false };
+  }
+}
+
+function resolveH3RunStyle(
+  h3Style: OfficialH3Style,
+  fonts: OfficialFontSet
+): { font: FontFamilySpec; bold: boolean } {
+  return {
+    font: fonts.fangsong,
+    bold: h3Style !== "fangsong",
+  };
 }
 
 /**
@@ -96,7 +420,7 @@ function buildPageNumberFooter(): Footer {
 export async function buildOfficialDocxBytes(
   draft: OfficialDraft
 ): Promise<Uint8Array> {
-  const children: Paragraph[] = [];
+  const children: Array<Paragraph | Table> = [];
   const {
     header,
     docNo,
@@ -110,10 +434,13 @@ export async function buildOfficialDocxBytes(
   } = draft.meta;
 
   const preset = resolveEffectiveLayoutPreset(draft.kind, draft.meta);
+  const formatStyle = resolveOfficialFormatStyle(draft.meta);
+  const fonts = resolveFontSet(formatStyle.fontProfile);
   const showRedHeader = preset !== "plain";
   const isLetter = preset === "letter";
   const isUpward = preset === "upward";
   const isMinutes = preset === "minutes";
+  const useRedStarRule = preset === "formal" && formatStyle.redStar;
 
   if (showRedHeader) {
     if (header.trim()) {
@@ -129,10 +456,10 @@ export async function buildOfficialDocxBytes(
             children: [
               new TextRun({
                 text: hLine.trim(),
-                bold: true,
+                bold: false,
                 color: OFFICIAL_RED,
-                size: isLetter ? 44 : 52, // 22pt for letter, 26pt for formal red banner
-                font: XIAOBIAOSONG_FONT,
+                size: isLetter ? 44 : 64, // 22pt for letter, 32pt for formal red banner
+                font: fonts.xiaobiaosong,
               }),
             ],
           })
@@ -161,13 +488,18 @@ export async function buildOfficialDocxBytes(
         children.push(
           new Paragraph({
             alignment: AlignmentType.RIGHT,
-            spacing: { before: 0, after: 280, line: 560, lineRule: LineRuleType.EXACT },
+            spacing: {
+              before: 0,
+              after: 280,
+              line: BODY_LINE_SPACING,
+              lineRule: LineRuleType.EXACT,
+            },
             children: [
               new TextRun({
                 text: docNo.trim(),
                 color: MUTED_INK,
                 size: 32, // 3号 16pt
-                font: FANGSONG_FONT,
+                font: fonts.fangsong,
               }),
             ],
           })
@@ -179,8 +511,13 @@ export async function buildOfficialDocxBytes(
         new Paragraph({
           alignment: AlignmentType.LEFT,
           indent: { left: 320 },
-          tabStops: [{ type: TabStopType.RIGHT, position: convertMillimetersToTwip(156) }],
-          spacing: { before: 40, after: 320, line: 560, lineRule: LineRuleType.EXACT },
+          tabStops: [{ type: TabStopType.RIGHT, position: PRINTABLE_WIDTH_TWIP }],
+          spacing: {
+            before: 40,
+            after: 320,
+            line: BODY_LINE_SPACING,
+            lineRule: LineRuleType.EXACT,
+          },
           border: {
             bottom: {
               color: OFFICIAL_RED,
@@ -194,29 +531,58 @@ export async function buildOfficialDocxBytes(
               text: docNo.trim() || " ",
               color: INK_BLACK,
               size: 32,
-              font: FANGSONG_FONT,
+              font: fonts.fangsong,
             }),
             new TextRun({
               text: "\t签发人：",
               color: INK_BLACK,
               size: 32,
-              font: FANGSONG_FONT,
+              font: fonts.fangsong,
             }),
             new TextRun({
               text: issuer.trim(),
               color: INK_BLACK,
               size: 32,
-              font: KAITI_FONT,
+              font: fonts.kaiti,
             }),
           ],
         })
       );
+    } else if (useRedStarRule) {
+      // Formal downward official doc: centered docNo + red rule with centered ★
+      if (docNo.trim()) {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: {
+              before: 40,
+              after: 80,
+              line: BODY_LINE_SPACING,
+              lineRule: LineRuleType.EXACT,
+            },
+            children: [
+              new TextRun({
+                text: docNo.trim(),
+                color: INK_BLACK,
+                size: 32, // 3号 16pt
+                font: fonts.fangsong,
+              }),
+            ],
+          })
+        );
+      }
+      children.push(buildRedStarDividerTable(fonts));
     } else {
-      // Formal / Minutes red rule with centered docNo (or issue number)
+      // Formal (without red star) / Minutes red rule with centered docNo (or issue number)
       children.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { before: 40, after: 340, line: 560, lineRule: LineRuleType.EXACT },
+          spacing: {
+            before: 40,
+            after: 340,
+            line: BODY_LINE_SPACING,
+            lineRule: LineRuleType.EXACT,
+          },
           border: {
             bottom: {
               color: OFFICIAL_RED,
@@ -231,7 +597,7 @@ export async function buildOfficialDocxBytes(
                   text: docNo.trim(),
                   color: INK_BLACK,
                   size: 32, // 3号 16pt
-                  font: FANGSONG_FONT,
+                  font: fonts.fangsong,
                 }),
               ]
             : [],
@@ -242,13 +608,17 @@ export async function buildOfficialDocxBytes(
     children.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { after: 240, line: 560, lineRule: LineRuleType.EXACT },
+        spacing: {
+          after: 240,
+          line: BODY_LINE_SPACING,
+          lineRule: LineRuleType.EXACT,
+        },
         children: [
           new TextRun({
             text: docNo.trim(),
             color: MUTED_INK,
             size: 32,
-            font: FANGSONG_FONT,
+            font: fonts.fangsong,
           }),
         ],
       })
@@ -263,7 +633,7 @@ export async function buildOfficialDocxBytes(
         new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: {
-            before: idx === 0 && showRedHeader ? 120 : 0,
+            before: idx === 0 && showRedHeader ? (useRedStarRule ? 320 : 120) : 0,
             after: idx === titleLines.length - 1 ? 320 : 0,
             line: 720,
             lineRule: LineRuleType.EXACT,
@@ -274,7 +644,7 @@ export async function buildOfficialDocxBytes(
               bold: false,
               color: INK_BLACK,
               size: 44, // 二号 22pt
-              font: XIAOBIAOSONG_FONT,
+              font: fonts.xiaobiaosong,
             }),
           ],
         })
@@ -287,28 +657,44 @@ export async function buildOfficialDocxBytes(
     children.push(
       new Paragraph({
         alignment: AlignmentType.LEFT,
-        spacing: { before: 0, after: 0, line: 560, lineRule: LineRuleType.EXACT },
+        spacing: {
+          before: !draft.title.trim() && useRedStarRule ? 240 : 0,
+          after: 0,
+          line: BODY_LINE_SPACING,
+          lineRule: LineRuleType.EXACT,
+        },
         children: [
           new TextRun({
             text: recipient.trim(),
             color: INK_BLACK,
             size: 32, // 三号 16pt
-            font: FANGSONG_FONT,
+            font: fonts.fangsong,
           }),
         ],
       })
     );
   }
 
-  // Body paragraphs with GB/T 9704 heading levels (一、黑体 / （一）楷体 / 1.仿宋加粗)
+  // Body paragraphs with GB/T 9704 heading levels, attachment hanging indents & pipe tables
+  const h2StyleResolved = resolveH2RunStyle(formatStyle.h2Style, fonts);
+  const h3StyleResolved = resolveH3RunStyle(formatStyle.h3Style, fonts);
   const lines = draft.text.replace(/\r\n?/g, "\n").split("\n");
-  for (const rawLine of lines) {
+  let inAttachmentBlock = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
     if (!rawLine.trim()) {
+      inAttachmentBlock = false;
       // Preserve intentional single blank line (e.g. before 附件：)
       if (children.length > 0) {
         children.push(
           new Paragraph({
-            spacing: { before: 0, after: 0, line: 560, lineRule: LineRuleType.EXACT },
+            spacing: {
+              before: 0,
+              after: 0,
+              line: BODY_LINE_SPACING,
+              lineRule: LineRuleType.EXACT,
+            },
             children: [],
           })
         );
@@ -316,18 +702,102 @@ export async function buildOfficialDocxBytes(
       continue;
     }
 
+    // Pipe-table block detection (consecutive rows with " | " or "　|　")
+    const firstRowCells = parsePipeTableRow(rawLine);
+    if (firstRowCells) {
+      const tableRows: string[][] = [];
+      let endIdx = i;
+      while (endIdx < lines.length) {
+        const parsedRow = parsePipeTableRow(lines[endIdx]);
+        if (!parsedRow) break;
+        if (!isMarkdownTableSeparator(parsedRow)) {
+          tableRows.push(parsedRow);
+        }
+        endIdx++;
+      }
+      const isValidTable =
+        tableRows.length >= 2 ||
+        (tableRows.length === 1 &&
+          tableRows[0].length >= 3 &&
+          rawLine.includes("　|　"));
+      if (isValidTable) {
+        inAttachmentBlock = false;
+        children.push(buildPipeTable(tableRows, fonts));
+        i = endIdx - 1;
+        continue;
+      }
+    }
+
+    // Multi-item attachment hanging indent: "附件：" + subsequent numbered items "2.xxx"
+    if (ATTACH_HEADER_RE.test(rawLine)) {
+      inAttachmentBlock = true;
+      const cleanAttachText = rawLine.replace(/^[\u3000\t ]+/, "");
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.BOTH,
+          indent: { left: 1600, hanging: 960 },
+          spacing: {
+            before: 0,
+            after: 0,
+            line: BODY_LINE_SPACING,
+            lineRule: LineRuleType.EXACT,
+          },
+          children: [
+            new TextRun({
+              text: cleanAttachText,
+              bold: false,
+              color: INK_BLACK,
+              size: 32,
+              font: fonts.fangsong,
+            }),
+          ],
+        })
+      );
+      continue;
+    }
+
+    if (inAttachmentBlock && ATTACH_ITEM_RE.test(rawLine)) {
+      const cleanItemText = rawLine.replace(/^[\u3000\t ]+/, "");
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.BOTH,
+          indent: { left: 1600, hanging: 0 },
+          spacing: {
+            before: 0,
+            after: 0,
+            line: BODY_LINE_SPACING,
+            lineRule: LineRuleType.EXACT,
+          },
+          children: [
+            new TextRun({
+              text: cleanItemText,
+              bold: false,
+              color: INK_BLACK,
+              size: 32,
+              font: fonts.fangsong,
+            }),
+          ],
+        })
+      );
+      continue;
+    }
+
+    inAttachmentBlock = false;
+
     const hasManualIndent = MANUAL_INDENT_RE.test(rawLine);
     const classified = classifyOfficialParagraph(rawLine);
+    const classifiedType = classified.type as string;
+    const isH4 = classifiedType === "h4" || H4_FALLBACK_RE.test(rawLine);
 
     let runs: TextRun[];
-    if (classified.type === "h1" && classified.lead) {
+    if (classifiedType === "h1" && classified.lead) {
       runs = [
         new TextRun({
           text: classified.lead,
           bold: false,
           color: INK_BLACK,
           size: 32,
-          font: HEITI_FONT,
+          font: fonts.heiti,
         }),
         ...(classified.rest
           ? [
@@ -336,52 +806,62 @@ export async function buildOfficialDocxBytes(
                 bold: false,
                 color: INK_BLACK,
                 size: 32,
-                font: FANGSONG_FONT,
+                font: fonts.fangsong,
               }),
             ]
           : []),
       ];
-    } else if (classified.type === "h2" && classified.lead) {
+    } else if (classifiedType === "h2" && classified.lead) {
       runs = [
         new TextRun({
           text: classified.lead,
+          bold: h2StyleResolved.bold,
+          color: INK_BLACK,
+          size: 32,
+          font: h2StyleResolved.font,
+        }),
+        ...(classified.rest
+          ? [
+              new TextRun({
+                text: classified.rest,
+                bold: false,
+                color: INK_BLACK,
+                size: 32,
+                font: fonts.fangsong,
+              }),
+            ]
+          : []),
+      ];
+    } else if (classifiedType === "h3" && classified.lead) {
+      runs = [
+        new TextRun({
+          text: classified.lead,
+          bold: h3StyleResolved.bold,
+          color: INK_BLACK,
+          size: 32,
+          font: h3StyleResolved.font,
+        }),
+        ...(classified.rest
+          ? [
+              new TextRun({
+                text: classified.rest,
+                bold: false,
+                color: INK_BLACK,
+                size: 32,
+                font: fonts.fangsong,
+              }),
+            ]
+          : []),
+      ];
+    } else if (isH4) {
+      runs = [
+        new TextRun({
+          text: rawLine,
           bold: false,
           color: INK_BLACK,
           size: 32,
-          font: KAITI_FONT,
+          font: fonts.fangsong,
         }),
-        ...(classified.rest
-          ? [
-              new TextRun({
-                text: classified.rest,
-                bold: false,
-                color: INK_BLACK,
-                size: 32,
-                font: FANGSONG_FONT,
-              }),
-            ]
-          : []),
-      ];
-    } else if (classified.type === "h3" && classified.lead) {
-      runs = [
-        new TextRun({
-          text: classified.lead,
-          bold: true,
-          color: INK_BLACK,
-          size: 32,
-          font: FANGSONG_FONT,
-        }),
-        ...(classified.rest
-          ? [
-              new TextRun({
-                text: classified.rest,
-                bold: false,
-                color: INK_BLACK,
-                size: 32,
-                font: FANGSONG_FONT,
-              }),
-            ]
-          : []),
       ];
     } else {
       runs = [
@@ -390,7 +870,7 @@ export async function buildOfficialDocxBytes(
           bold: false,
           color: INK_BLACK,
           size: 32, // 三号 16pt
-          font: FANGSONG_FONT,
+          font: fonts.fangsong,
         }),
       ];
     }
@@ -399,25 +879,35 @@ export async function buildOfficialDocxBytes(
       new Paragraph({
         alignment: AlignmentType.BOTH,
         ...(hasManualIndent ? {} : { indent: { firstLine: 640 } }), // 2 chars at 16pt
-        spacing: { before: 0, after: 0, line: 560, lineRule: LineRuleType.EXACT },
+        spacing: {
+          before: 0,
+          after: 0,
+          line: BODY_LINE_SPACING,
+          lineRule: LineRuleType.EXACT,
+        },
         children: runs,
       })
     );
   }
 
-  // Signer & Date (omitted for Minutes unless explicitly filled)
+  // Signer & Date (GB/T 9704 right-empty 4 chars = 1280 twips; omitted for Minutes unless filled)
   if (!isMinutes && signer.trim()) {
     children.push(
       new Paragraph({
         alignment: AlignmentType.RIGHT,
-        spacing: { before: 560, after: 0, line: 560, lineRule: LineRuleType.EXACT },
-        indent: { right: 640 },
+        spacing: {
+          before: BODY_LINE_SPACING,
+          after: 0,
+          line: BODY_LINE_SPACING,
+          lineRule: LineRuleType.EXACT,
+        },
+        indent: { right: 1280 },
         children: [
           new TextRun({
             text: signer.trim(),
             color: INK_BLACK,
             size: 32,
-            font: FANGSONG_FONT,
+            font: fonts.fangsong,
           }),
         ],
       })
@@ -429,18 +919,18 @@ export async function buildOfficialDocxBytes(
       new Paragraph({
         alignment: AlignmentType.RIGHT,
         spacing: {
-          before: signer.trim() ? 0 : 560,
+          before: signer.trim() ? 0 : BODY_LINE_SPACING,
           after: 0,
-          line: 560,
+          line: BODY_LINE_SPACING,
           lineRule: LineRuleType.EXACT,
         },
-        indent: { right: 640 },
+        indent: { right: 1280 },
         children: [
           new TextRun({
             text: date.trim(),
             color: INK_BLACK,
             size: 32,
-            font: FANGSONG_FONT,
+            font: fonts.fangsong,
           }),
         ],
       })
@@ -459,13 +949,18 @@ export async function buildOfficialDocxBytes(
       new Paragraph({
         alignment: AlignmentType.LEFT,
         indent: { firstLine: 640 },
-        spacing: { before: 280, after: 0, line: 560, lineRule: LineRuleType.EXACT },
+        spacing: {
+          before: 280,
+          after: 0,
+          line: BODY_LINE_SPACING,
+          lineRule: LineRuleType.EXACT,
+        },
         children: [
           new TextRun({
             text: fnText,
             color: INK_BLACK,
             size: 32,
-            font: FANGSONG_FONT,
+            font: fonts.fangsong,
           }),
         ],
       })
@@ -479,7 +974,12 @@ export async function buildOfficialDocxBytes(
         new Paragraph({
           alignment: AlignmentType.LEFT,
           indent: { left: 280, right: 280 },
-          spacing: { before: 560, after: 0, line: 480, lineRule: LineRuleType.EXACT },
+          spacing: {
+            before: BODY_LINE_SPACING,
+            after: 0,
+            line: 480,
+            lineRule: LineRuleType.EXACT,
+          },
           border: isLetter
             ? undefined
             : {
@@ -499,7 +999,7 @@ export async function buildOfficialDocxBytes(
                 .replace(/[。．]+$/, "")}。`,
               color: INK_BLACK,
               size: 28, // 四号 14pt
-              font: FANGSONG_FONT,
+              font: fonts.fangsong,
             }),
           ],
         })
@@ -512,7 +1012,7 @@ export async function buildOfficialDocxBytes(
           alignment: AlignmentType.LEFT,
           indent: { left: 280, right: 280 },
           spacing: {
-            before: cc.trim() ? 40 : 560,
+            before: cc.trim() ? 40 : BODY_LINE_SPACING,
             after: 0,
             line: 480,
             lineRule: LineRuleType.EXACT,
@@ -530,7 +1030,7 @@ export async function buildOfficialDocxBytes(
               text: printInfo.trim(),
               color: INK_BLACK,
               size: 28,
-              font: FANGSONG_FONT,
+              font: fonts.fangsong,
             }),
           ],
         })
@@ -564,6 +1064,7 @@ export async function buildOfficialDocxBytes(
               bottom: convertMillimetersToTwip(35),
               left: convertMillimetersToTwip(28),
               right: convertMillimetersToTwip(26),
+              footer: convertMillimetersToTwip(28),
             },
           },
         },
@@ -603,11 +1104,10 @@ export async function exportOfficialDocumentToDocx(
   draft: OfficialDraft
 ): Promise<{ exported: boolean; filename: string }> {
   const locale = ctx.ui.getLocale?.() ?? getOfficialDocLocale();
+  const defaultFilename = ot("export.defaultFilename", undefined, locale);
   const baseName =
-    draft.title.trim() ||
-    draft.meta.docNo.trim() ||
-    ot("export.defaultFilename", undefined, locale);
-  const safeName = baseName.replace(/[\\/:*?"<>|]/g, "_").slice(0, 64);
+    draft.title.trim() || draft.meta.docNo.trim() || defaultFilename;
+  const safeName = sanitizeExportFilename(baseName, defaultFilename);
   const filename = `${safeName}.docx`;
 
   const bytes = await buildOfficialDocxBytes(draft);
@@ -625,7 +1125,10 @@ export async function exportOfficialDocumentToDocx(
       return { exported: true, filename: handle.name };
     }
     return { exported: false, filename };
-  } catch {
+  } catch (err) {
+    if (isTauriDesktopRuntime()) {
+      throw err;
+    }
     triggerBrowserDownload(filename, bytes);
     ctx.ui.toast(
       ot("toast.exportDownloaded", { name: filename }, locale),

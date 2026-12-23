@@ -252,6 +252,72 @@ impl Storage {
         })
     }
 
+    pub fn kv_delete(&self, namespace: &str, key: &str) -> AppResult<()> {
+        self.kv_del(namespace, key)
+    }
+
+    pub fn kv_list_namespace(&self, namespace: &str) -> AppResult<Vec<(String, String, i64)>> {
+        validate_plugin_id(namespace)?;
+        self.with_main_db(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT key, value_json, updated_at
+                 FROM plugin_kv
+                 WHERE namespace = ?1
+                 ORDER BY key ASC",
+            )?;
+            let mut rows = stmt.query(params![namespace])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push((row.get(0)?, row.get(1)?, row.get(2)?));
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn kv_namespace_stats(&self) -> AppResult<Vec<(String, usize, u64)>> {
+        self.with_main_db(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT namespace, COUNT(*), COALESCE(SUM(LENGTH(CAST(value_json AS BLOB))), 0)
+                 FROM plugin_kv
+                 GROUP BY namespace
+                 ORDER BY namespace ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let ns: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
+                let bytes: i64 = row.get(2)?;
+                out.push((ns, count.max(0) as usize, bytes.max(0) as u64));
+            }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn kv_set_raw(
+        &self,
+        namespace: &str,
+        key: &str,
+        value_json: &str,
+        updated_at: i64,
+    ) -> AppResult<()> {
+        validate_plugin_id(namespace)?;
+        if key.is_empty() {
+            return Err(AppError::Validation("KV key cannot be empty".into()));
+        }
+        self.with_main_db(|conn| {
+            conn.execute(
+                "INSERT INTO plugin_kv (namespace, key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(namespace, key) DO UPDATE SET
+                   value_json = excluded.value_json,
+                   updated_at = excluded.updated_at",
+                params![namespace, key, value_json, updated_at],
+            )?;
+            Ok(())
+        })
+    }
+
     // -------------------------------------------------------------------------
     // Per-Plugin Isolated SQLite DB
     // -------------------------------------------------------------------------
@@ -860,8 +926,8 @@ fn seed_default_ai_providers(conn: &Connection) -> AppResult<()> {
                 "OpenAI",
                 "openai_compatible",
                 "https://api.openai.com/v1",
-                &["gpt-4o-mini", "gpt-4o", "o3-mini"],
-                "gpt-4o-mini",
+                &["gpt-4.1-mini", "gpt-4.1", "o4-mini", "gpt-4o-mini"],
+                "gpt-4.1-mini",
                 "cloud",
             ),
             (
@@ -870,11 +936,11 @@ fn seed_default_ai_providers(conn: &Connection) -> AppResult<()> {
                 "anthropic",
                 "https://api.anthropic.com/v1",
                 &[
+                    "claude-sonnet-4-5",
                     "claude-sonnet-4-20250514",
-                    "claude-3-7-sonnet-20250219",
-                    "claude-3-5-haiku-20241022",
+                    "claude-haiku-4-5",
                 ],
-                "claude-sonnet-4-20250514",
+                "claude-sonnet-4-5",
                 "cloud",
             ),
             (
@@ -882,7 +948,7 @@ fn seed_default_ai_providers(conn: &Connection) -> AppResult<()> {
                 "Google Gemini",
                 "google",
                 "https://generativelanguage.googleapis.com/v1beta",
-                &["gemini-2.5-pro", "gemini-2.5-flash"],
+                &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
                 "gemini-2.5-flash",
                 "cloud",
             ),
@@ -891,8 +957,8 @@ fn seed_default_ai_providers(conn: &Connection) -> AppResult<()> {
                 "Ollama 本地模型",
                 "openai_compatible",
                 "http://localhost:11434/v1",
-                &["qwen2.5:14b", "qwen2.5:7b", "llama3.1:8b"],
-                "qwen2.5:14b",
+                &["qwen3:14b", "qwen3:8b", "qwen2.5:14b", "llama3.1:8b"],
+                "qwen3:14b",
                 "local",
             ),
         ];

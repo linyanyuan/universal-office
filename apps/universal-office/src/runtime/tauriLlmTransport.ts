@@ -12,7 +12,7 @@ import type {
 } from "@mariozechner/pi-ai";
 import type { StreamFn } from "@mariozechner/pi-agent-core";
 import { createBrowserAssistantStream } from "@/runtime/piAgentBrowser";
-import { resolveEndpointUrl } from "@/runtime/providerPresets";
+import { isCliProtocol, resolveEndpointUrl } from "@/runtime/providerPresets";
 import {
   getWebFallbackApiKey,
   isTauriRuntime,
@@ -487,6 +487,73 @@ function safeJsonParse(raw: string): Record<string, unknown> {
   }
 }
 
+function contextHasImage(context: Context): boolean {
+  for (const msg of context.messages as Message[]) {
+    if (msg.role === "user" && Array.isArray(msg.content)) {
+      if (msg.content.some((part) => part.type === "image")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function serializeContextForCli(context: Context): {
+  systemPrompt: string;
+  prompt: string;
+} {
+  const systemPrompt = (context.systemPrompt ?? "").trim();
+  const messages = context.messages as Message[];
+
+  const extractText = (msg: Message): string => {
+    if (msg.role === "user") {
+      if (typeof msg.content === "string") return msg.content.trim();
+      return msg.content
+        .filter((part): part is TextContent => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim();
+    }
+    if (msg.role === "assistant") {
+      return msg.content
+        .filter((part): part is TextContent => part.type === "text")
+        .map((part) => part.text)
+        .join("")
+        .trim();
+    }
+    if (msg.role === "toolResult") {
+      return msg.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+    }
+    return "";
+  };
+
+  if (messages.length === 1 && messages[0].role === "user") {
+    return { systemPrompt, prompt: extractText(messages[0]) };
+  }
+
+  const turns: string[] = [];
+  for (const msg of messages) {
+    const text = extractText(msg);
+    if (!text) continue;
+    if (msg.role === "user") {
+      turns.push(`User:\n${text}`);
+    } else if (msg.role === "assistant") {
+      turns.push(`Assistant:\n${text}`);
+    } else if (msg.role === "toolResult") {
+      turns.push(`[Tool Result: ${msg.toolName}]\n${text}`);
+    }
+  }
+
+  return {
+    systemPrompt,
+    prompt: turns.join("\n\n"),
+  };
+}
+
 interface PendingToolCallAcc {
   id: string;
   name: string;
@@ -932,11 +999,39 @@ export function createTauriLlmStreamFn(
         }
       };
 
+      const isCli = isCliProtocol(provider.protocol);
       const isAnthropic = provider.protocol === "anthropic";
       const isGoogle = provider.protocol === "google";
       const cleanGoogleModel = model.id.replace(/^models\//, "");
 
-      const endpointPath = isAnthropic
+      if (isCli) {
+        if (!isTauriRuntime()) {
+          const errMsg: AssistantMessage = {
+            ...partial,
+            stopReason: "error",
+            errorMessage:
+              "本机 CLI 订阅模式仅支持桌面端应用，请使用 API 密钥模式或在桌面端运行",
+          };
+          stream.push({ type: "error", reason: "error", error: errMsg });
+          stream.end(errMsg);
+          return;
+        }
+        if (contextHasImage(context)) {
+          const errMsg: AssistantMessage = {
+            ...partial,
+            stopReason: "error",
+            errorMessage:
+              "当前本机 CLI 无头纯文本桥接暂不支持直接传图，请切换多模态 API 模型（如 GPT-4.1 / Claude / Gemini API）或改用文字描述。",
+          };
+          stream.push({ type: "error", reason: "error", error: errMsg });
+          stream.end(errMsg);
+          return;
+        }
+      }
+
+      const endpointPath = isCli
+        ? ""
+        : isAnthropic
         ? "/messages"
         : isGoogle
         ? `/models/${encodeURIComponent(cleanGoogleModel)}:streamGenerateContent?alt=sse`
@@ -948,7 +1043,14 @@ export function createTauriLlmStreamFn(
       const thinkingRequested = Boolean(options?.reasoning && model.reasoning);
 
       let body: Record<string, unknown>;
-      if (isAnthropic) {
+      if (isCli) {
+        const { systemPrompt, prompt } = serializeContextForCli(context);
+        body = {
+          model: model.id,
+          systemPrompt,
+          prompt,
+        };
+      } else if (isAnthropic) {
         const anthropicTools =
           context.tools && context.tools.length > 0
             ? context.tools.map((t) => ({
@@ -1033,7 +1135,18 @@ export function createTauriLlmStreamFn(
             (ev: AiStreamEvent) => {
               const kind = (ev.type ?? ev.event ?? "").toLowerCase();
               if (kind === "error") {
-                streamError = ev.message ?? ev.error ?? "流式请求出错";
+                const errCode =
+                  typeof (ev as { code?: unknown }).code === "string"
+                    ? (ev as { code: string }).code
+                    : "";
+                const rawMsg = (ev.message ?? ev.error ?? "").trim();
+                if (errCode === "CLI_AUTH_REQUIRED") {
+                  streamError =
+                    rawMsg ||
+                    "本机 CLI 尚未登录或登录态已过期，请前往「系统设置 → AI 模型配置」点击「在终端中登录」完成授权后重试。";
+                } else {
+                  streamError = rawMsg || "流式请求出错";
+                }
                 return;
               }
               const payload = ev.data ?? ev.chunk ?? ev.delta;

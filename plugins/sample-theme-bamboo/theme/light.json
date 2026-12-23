@@ -1,0 +1,22 @@
+{
+  "mode": "light",
+  "colors": {
+    "bgApp": "#F3F5F0",
+    "bgSurface": "#FAFBF8",
+    "bgSubtle": "#EFF3EC",
+    "bgMuted": "#E5EBE1",
+    "bgHigh": "#DBE3D5",
+    "bgHighest": "#CDD7C6",
+    "border": "#D1DACB",
+    "textPrimary": "#1F2925",
+    "textSecondary": "#4D5C55",
+    "textMuted": "#697971",
+    "accent": "#2B6B58",
+    "accentSoft": "#3B826C",
+    "accentContainer": "#E1F0EA",
+    "onAccentContainer": "#164235",
+    "success": "#177A44",
+    "warning": "#A55E08",
+    "error": "#B3261E"
+  }
+}

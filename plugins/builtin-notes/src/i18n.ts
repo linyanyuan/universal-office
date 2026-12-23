@@ -347,13 +347,13 @@ const MESSAGES = {
     "zh-CN": "已创建文件夹「{name}」",
     "en-US": "Created folder \"{name}\"",
   },
-  "toast.keepOneFolder": {
-    "zh-CN": "至少需要保留一个文件夹",
-    "en-US": "At least one folder must remain",
-  },
   "toast.folderDeleted": {
     "zh-CN": "已删除文件夹「{name}」",
     "en-US": "Deleted folder \"{name}\"",
+  },
+  "toast.folderDeletedWithNotes": {
+    "zh-CN": "已删除文件夹「{name}」，{count} 篇笔记已移入回收站",
+    "en-US": "Deleted folder \"{name}\"; moved {count} note(s) to Trash",
   },
   "toast.dropImageFailed": {
     "zh-CN": "插入拖入图片失败：{error}",
@@ -392,18 +392,32 @@ const MESSAGES = {
     "en-US": "Permanently delete {count} note(s) in Trash? This cannot be undone.",
   },
   "confirm.deleteFolderTitle": { "zh-CN": "删除文件夹", "en-US": "Delete Folder" },
-  "confirm.deleteFolderDesc": {
-    "zh-CN": "文件夹「{name}」中包含 {details}。删除后笔记与子目录将被安全保留，确认删除吗？",
-    "en-US": "Folder \"{name}\" contains {details}. Notes and subfolders will be preserved safely. Delete anyway?",
+  "confirm.deleteFolderDescBoth": {
+    "zh-CN": "确定删除文件夹「{name}」及其下全部 {subfolders} 个子文件夹吗？其中的 {notes} 篇笔记{privatePart}将移入回收站，可随时恢复。",
+    "en-US": "Delete folder \"{name}\" and all {subfolders} subfolder(s)? Its {notes} note(s){privatePart} will be moved to Trash and can be restored anytime.",
   },
-  "confirm.deleteFolderSubfolders": { "zh-CN": "{count} 个子文件夹", "en-US": "{count} subfolder(s)" },
-  "confirm.deleteFolderNotes": { "zh-CN": "{count} 篇笔记", "en-US": "{count} note(s)" },
+  "confirm.deleteFolderDescSubfoldersOnly": {
+    "zh-CN": "确定删除文件夹「{name}」及其下全部 {subfolders} 个子文件夹吗？此操作将移除这些空目录。",
+    "en-US": "Delete folder \"{name}\" and all {subfolders} empty subfolder(s)?",
+  },
+  "confirm.deleteFolderDescNotesOnly": {
+    "zh-CN": "确定删除文件夹「{name}」吗？其中的 {notes} 篇笔记{privatePart}将移入回收站，可随时恢复。",
+    "en-US": "Delete folder \"{name}\"? Its {notes} note(s){privatePart} will be moved to Trash and can be restored anytime.",
+  },
+  "confirm.deleteFolderPrivatePart": {
+    "zh-CN": "（含 {count} 篇私密笔记）",
+    "en-US": " (including {count} private)",
+  },
   "confirm.listJoiner": { "zh-CN": "和 ", "en-US": " and " },
 
   // NotesView
   "view.trashedBanner": {
     "zh-CN": "此笔记在回收站中，当前为只读状态。",
     "en-US": "This note is in Trash and is read-only.",
+  },
+  "view.trashedFromPath": {
+    "zh-CN": "原目录：{path}",
+    "en-US": "Original folder: {path}",
   },
   "view.restoreNote": { "zh-CN": "恢复笔记", "en-US": "Restore" },
   "view.deletePermanently": { "zh-CN": "彻底删除", "en-US": "Delete Forever" },

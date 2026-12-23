@@ -1,0 +1,50 @@
+{
+  "id": "com.uoffice.theme.forest-reserve",
+  "kind": "theme",
+  "name": "森邸冷萃",
+  "nameEn": "Forest Reserve",
+  "tagline": "冷萃深林松绿与燕麦暖纸质感交融，夜间化作清透薄荷翡翠森林，四季皆宜的静谧书房氛围",
+  "description": "采集北欧深林冷松绿与手工燕麦暖白纸调，构建静谧舒展的自然系办公画布；夜间转为深邃冷萃松林底色并点亮清透薄荷翠绿焦点，在沉稳高可读的排版中注入松弛的植物呼吸感。纯声明式主题包，零脚本、零权限。",
+  "category": "季节插画",
+  "tags": [
+    "季节插画",
+    "森系松绿",
+    "燕麦暖纸",
+    "自然静谧",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#F2F0EB",
+    "#006241",
+    "#11211D",
+    "#2DD4A8"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.forest-reserve/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：推出日间「燕麦深林绿」与夜间「冷萃薄荷夜」双模式自然主题\n- 校准自然色板下的正文可读性与语义提示色，支持首帧零闪烁启动",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 1905,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.forest-reserve-1.0.0.uop",
+  "sha256": "0fe7d57d859c7ce2b59f0ca3b9551d34ad66999710af7fe6cee27b5b1d96c8e9",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

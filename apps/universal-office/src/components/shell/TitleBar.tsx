@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { PluginIcon } from "@/components/shell/PluginIcon";
+import { ThemeBrandBadge } from "@/components/shell/ThemeArtworkHost";
 import { useT } from "@/i18n";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
 import { tauriBridge } from "@/services/tauriBridge";
@@ -70,12 +71,15 @@ export function TitleBar() {
           data-tauri-drag-region
           className="flex items-center gap-2 px-1 shrink-0"
         >
-          <img
-            src="/app-icon.svg"
-            alt=""
-            draggable={false}
-            className="w-5 h-5 shrink-0 select-none pointer-events-none"
-          />
+          <div className="relative shrink-0">
+            <img
+              src="/app-icon.svg"
+              alt=""
+              draggable={false}
+              className="w-5 h-5 shrink-0 select-none pointer-events-none"
+            />
+            <ThemeBrandBadge />
+          </div>
           <span className="font-headline text-label-lg font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface hidden sm:inline">
             Universal Office
           </span>

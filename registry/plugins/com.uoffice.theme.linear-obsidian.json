@@ -1,0 +1,50 @@
+{
+  "id": "com.uoffice.theme.linear-obsidian",
+  "kind": "theme",
+  "name": "深空微光",
+  "nameEn": "Linear Obsidian",
+  "tagline": "超精密深空曜石表面与微光紫靛焦点，打造零干扰、高密度的夜间效率工作台",
+  "description": "专为深度夜间工程写作与多任务效率场景雕琢：极窄微差阶梯灰黑表面精准区分浮层与主画布，搭配低饱和微光紫靛高亮控件，锐利沉静而不刺眼；同时内置冷冽清爽的日间模式。纯声明式主题包，零脚本、零权限。",
+  "category": "深色极客",
+  "tags": [
+    "深色极客",
+    "曜石暗色",
+    "微光紫靛",
+    "效率工作台",
+    "双模式"
+  ],
+  "previewSwatches": [
+    "#08090A",
+    "#0F1012",
+    "#6E7BF2",
+    "#F7F8F8"
+  ],
+  "author": {
+    "name": "Universal Office",
+    "github": "linyanyuan",
+    "url": "https://github.com/linyanyuan/universal-office-registry",
+    "verified": true
+  },
+  "trustTier": "official",
+  "icon": "palette",
+  "iconUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/assets/com.uoffice.theme.linear-obsidian/icon.svg",
+  "screenshots": [],
+  "latestVersion": "1.0.0",
+  "minHostVersion": "0.2.22",
+  "releasedAt": "2026-12-23T08:00:00Z",
+  "changelog": "- 首个官方正式版：精调夜间「深空微光」多阶暗色表面与日间冷白配套色板\n- 细化分割线、浮层容器与紫靛高亮清晰度，支持首帧零闪烁启动",
+  "platforms": [
+    "windows",
+    "macos",
+    "android"
+  ],
+  "permissions": [],
+  "hasAiTools": false,
+  "hasAiSkills": false,
+  "sizeBytes": 1885,
+  "downloadUrl": "https://raw.githubusercontent.com/linyanyuan/universal-office-registry/main/releases/com.uoffice.theme.linear-obsidian-1.0.0.uop",
+  "sha256": "6d19592fe713833bd4fbf84dab960b7108f038c5afbecbbb55447838c978ab71",
+  "repoUrl": "https://github.com/linyanyuan/universal-office-registry",
+  "issuesUrl": "https://github.com/linyanyuan/universal-office-registry/issues",
+  "license": "MIT"
+}

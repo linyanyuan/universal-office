@@ -35,6 +35,7 @@ export interface PluginRecord {
   sortOrder: number;
   installedAt: number;
   updatedAt: number;
+  grantedPermissions?: string[];
 }
 
 export interface PluginInstallPreview {
@@ -65,7 +66,7 @@ export interface RemoteRegistryPlugin {
   description: string;
   category?: string;
   tags?: string[];
-  kind?: "plugin" | "skill";
+  kind?: "plugin" | "skill" | "theme";
   status?: "active" | "deprecated" | "yanked";
   yankedReason?: string;
   deprecatedReason?: string;
@@ -73,6 +74,7 @@ export interface RemoteRegistryPlugin {
   trustTier?: "official" | "community" | "local";
   icon?: string;
   iconUrl?: string;
+  previewSwatches?: string[];
   screenshots?: string[];
   latestVersion: string;
   minHostVersion?: string;
@@ -130,8 +132,8 @@ export interface PublishPreflightCheck {
 
 export interface PreparedPublishPackage {
   stagingId: string;
-  sourceKind: "dir" | "uop";
-  kind?: "plugin" | "skill";
+  sourceKind: "dir" | "uop" | "skill-draft" | "theme-draft";
+  kind?: "plugin" | "skill" | "theme";
   sourcePath: string;
   fileName: string;
   manifest: Record<string, unknown>;
@@ -204,6 +206,26 @@ export interface SkillDraftInput {
   icon?: string;
 }
 
+export interface ThemeDraftAsset {
+  path: string;
+  contentBase64: string;
+}
+
+export interface ThemeDraftInput {
+  id: string;
+  name: string;
+  nameEn?: string;
+  version: string;
+  description: string;
+  category: string;
+  authorName?: string;
+  lightPaletteJson?: string;
+  darkPaletteJson?: string;
+  previewSwatches?: string[];
+  iconSvg?: string;
+  assets?: ThemeDraftAsset[];
+}
+
 export interface ManagedPublishedPlugin {
   pluginId: string;
   name?: string;
@@ -211,6 +233,8 @@ export interface ManagedPublishedPlugin {
   kind?: string;
   publishedAt: number;
   gatewayUrl?: string;
+  channel?: "gateway" | "github" | string;
+  prUrl?: string;
   hasManageToken: boolean;
 }
 
@@ -302,7 +326,13 @@ export interface SearchHit {
   updatedAt?: number;
 }
 
-export type AiProtocol = "openai_compatible" | "anthropic" | "google";
+export type AiProtocol =
+  | "openai_compatible"
+  | "anthropic"
+  | "google"
+  | "cli_claude"
+  | "cli_codex"
+  | "cli_gemini";
 
 export interface AiProviderConfig {
   id: string;
@@ -312,7 +342,7 @@ export interface AiProviderConfig {
   models: string[];
   defaultModel: string;
   enabled: boolean;
-  mode?: "cloud" | "local";
+  mode?: "cloud" | "local" | "cli";
   headers?: Record<string, string>;
   timeoutSecs?: number | null;
   proxyUrl?: string | null;
@@ -322,6 +352,39 @@ export interface AiProviderView extends AiProviderConfig {
   hasApiKey: boolean;
   keyStorage?: "keyring" | "android-vault" | "memory" | "none";
   updatedAt?: number;
+}
+
+export interface LocalProviderDiscovery {
+  kind: "ollama" | "lmstudio" | string;
+  name: string;
+  baseUrl: string;
+  online: boolean;
+  version?: string | null;
+  models: FetchedModelInfo[];
+  error?: string | null;
+}
+
+export interface CliProviderStatus {
+  kind: "claude" | "codex" | "gemini" | string;
+  protocol: "cli_claude" | "cli_codex" | "cli_gemini" | string;
+  name: string;
+  installed: boolean;
+  binaryPath?: string | null;
+  version?: string | null;
+  loggedIn: boolean;
+  authMethod?: "oauth" | "api_key" | "cli_session" | string | null;
+  accountHint?: string | null;
+  defaultModels: string[];
+  installCommand: string;
+  loginCommand: string;
+  note?: string | null;
+}
+
+export interface CliLoginLaunchResult {
+  ok: boolean;
+  launched: boolean;
+  command: string;
+  message: string;
 }
 
 export interface FetchModelsRequest {
@@ -402,6 +465,40 @@ export interface NetProxyResponse {
   body: string;
 }
 
+export interface OverlayWindowMeta {
+  label: string;
+  pluginId: string;
+  overlayId: string;
+  viewId: string;
+  title: string;
+  alwaysOnTop: boolean;
+  clickThrough: boolean;
+  params: Record<string, unknown>;
+}
+
+export interface OverlayOpenRequest {
+  pluginId: string;
+  id: string;
+  viewId: string;
+  title?: string;
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  alwaysOnTop?: boolean;
+  clickThrough?: boolean;
+  skipTaskbar?: boolean;
+  focusable?: boolean;
+  params?: Record<string, unknown>;
+}
+
+export interface OverlayBoundsInput {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
 export interface SystemInfo {
   appVersion: string;
   platform: Platform;
@@ -445,6 +542,49 @@ export interface LocalFolderSyncConfig {
   exportReadableMarkdown: boolean;
 }
 
+export interface SyncScopeConfig {
+  workspaceExtensions: boolean;
+  workspaceAppearance: boolean;
+  workspaceShortcuts: boolean;
+  aiProviders: boolean;
+  aiSecretsE2ee: boolean;
+  enabledPluginDataIds: string[];
+  disabledPluginDataIds: string[];
+}
+
+export interface SyncPluginStorageStat {
+  pluginId: string;
+  keyCount: number;
+  totalBytes: number;
+  syncMode: "fine_grained" | "generic_kv" | string;
+  oversizedWarning: boolean;
+}
+
+export interface SyncWorkspaceExtensionEntry {
+  id: string;
+  kind: "plugin" | "skill" | "theme" | string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  sourceUrl?: string | null;
+  platforms: string[];
+  localOnly: boolean;
+}
+
+export interface SyncRemotePluginDataSummary {
+  pluginId: string;
+  keyCount: number;
+  totalBytes: number;
+  updatedAt: number;
+}
+
+export interface SyncReconcileSummary {
+  remoteDeviceName?: string | null;
+  updatedAt?: number | null;
+  missingExtensions: SyncWorkspaceExtensionEntry[];
+  remoteOnlyPluginData: SyncRemotePluginDataSummary[];
+}
+
 export interface SyncConfigView {
   enabled: boolean;
   provider: SyncProviderKind;
@@ -459,6 +599,7 @@ export interface SyncConfigView {
   webdav: WebDavSyncConfig;
   s3: S3SyncConfig;
   localFolder: LocalFolderSyncConfig;
+  scope: SyncScopeConfig;
 }
 
 export interface SyncConfigInput {
@@ -471,6 +612,7 @@ export interface SyncConfigInput {
   webdav: WebDavSyncConfig;
   s3: S3SyncConfig;
   localFolder: LocalFolderSyncConfig;
+  scope?: SyncScopeConfig;
   webdavPassword?: string | null;
   clearWebdavPassword?: boolean;
   s3SecretKey?: string | null;
@@ -498,6 +640,10 @@ export interface SyncRunResult {
   message: string;
   conflictTitles: string[];
   localChanged?: boolean;
+  changedPluginIds?: string[];
+  profileChanged?: boolean;
+  aiProvidersChanged?: boolean;
+  reconcile?: SyncReconcileSummary | null;
 }
 
 export interface SyncStatusView {
@@ -688,8 +834,8 @@ function getDefaultProviders(): AiProviderView[] {
       name: "OpenAI",
       protocol: "openai_compatible",
       baseUrl: "https://api.openai.com/v1",
-      models: ["gpt-4o-mini", "gpt-4o", "o3-mini"],
-      defaultModel: "gpt-4o-mini",
+      models: ["gpt-4.1-mini", "gpt-4.1", "o4-mini", "gpt-4o-mini"],
+      defaultModel: "gpt-4.1-mini",
       enabled: false,
       mode: "cloud",
       hasApiKey: false,
@@ -699,8 +845,8 @@ function getDefaultProviders(): AiProviderView[] {
       name: "Anthropic",
       protocol: "anthropic",
       baseUrl: "https://api.anthropic.com/v1",
-      models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"],
-      defaultModel: "claude-sonnet-4-20250514",
+      models: ["claude-sonnet-4-5", "claude-sonnet-4-20250514", "claude-haiku-4-5"],
+      defaultModel: "claude-sonnet-4-5",
       enabled: false,
       mode: "cloud",
       hasApiKey: false,
@@ -710,7 +856,7 @@ function getDefaultProviders(): AiProviderView[] {
       name: "Google Gemini",
       protocol: "google",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+      models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
       defaultModel: "gemini-2.5-flash",
       enabled: false,
       mode: "cloud",
@@ -721,8 +867,8 @@ function getDefaultProviders(): AiProviderView[] {
       name: "Ollama 本地模型",
       protocol: "openai_compatible",
       baseUrl: "http://localhost:11434/v1",
-      models: ["qwen2.5:14b", "qwen2.5:7b", "llama3.1:8b"],
-      defaultModel: "qwen2.5:14b",
+      models: ["qwen3:14b", "qwen3:8b", "qwen2.5:14b", "llama3.1:8b"],
+      defaultModel: "qwen3:14b",
       enabled: false,
       mode: "local",
       hasApiKey: true,
@@ -957,6 +1103,9 @@ async function browserFetchModels(request: FetchModelsRequest): Promise<FetchMod
   const { signal, cleanup } = withAbortTimeout(request.timeoutSecs ?? stored?.timeoutSecs ?? 30);
 
   try {
+    if (request.protocol.startsWith("cli_")) {
+      throw new Error("本机 CLI 订阅模式仅支持在桌面客户端内使用，当前浏览器预览模式不可用");
+    }
     if (request.protocol === "openai_compatible") {
       if (isOllamaUrl(request.baseUrl)) {
         try {
@@ -1102,6 +1251,16 @@ async function browserTestConnection(
   const started = performance.now();
 
   try {
+    if (request.protocol.startsWith("cli_")) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        statusCode: null,
+        message: "本机 CLI 订阅模式仅支持在桌面客户端内使用，当前浏览器预览模式不可用",
+        replyPreview: null,
+        supportsTools: null,
+      };
+    }
     const cleanModel = modelId.replace(/^models\//, "");
     const headers: Record<string, string> = {
       ...buildBrowserProtocolHeaders(
@@ -1273,6 +1432,18 @@ async function browserTestConnection(
   }
 }
 
+function getDefaultSyncScope(): SyncScopeConfig {
+  return {
+    workspaceExtensions: true,
+    workspaceAppearance: true,
+    workspaceShortcuts: true,
+    aiProviders: true,
+    aiSecretsE2ee: true,
+    enabledPluginDataIds: ["com.uoffice.notes", "com.uoffice.ledger", "com.uoffice.todo"],
+    disabledPluginDataIds: [],
+  };
+}
+
 function getDefaultSyncConfig(): SyncConfigView {
   return {
     enabled: false,
@@ -1303,6 +1474,7 @@ function getDefaultSyncConfig(): SyncConfigView {
       path: "",
       exportReadableMarkdown: true,
     },
+    scope: getDefaultSyncScope(),
   };
 }
 
@@ -1313,6 +1485,7 @@ function loadBrowserSyncConfig(): SyncConfigView {
     safeLsSet(SYNC_CONFIG_KEY, defaults);
     return defaults;
   }
+  const storedScope = stored.scope;
   return {
     ...defaults,
     ...stored,
@@ -1334,7 +1507,72 @@ function loadBrowserSyncConfig(): SyncConfigView {
       ...defaults.localFolder,
       ...(stored.localFolder ?? {}),
     },
+    scope: {
+      ...defaults.scope,
+      ...(storedScope ?? {}),
+      enabledPluginDataIds: Array.isArray(storedScope?.enabledPluginDataIds)
+        ? storedScope.enabledPluginDataIds.filter(
+            (x): x is string => typeof x === "string" && x.trim().length > 0
+          )
+        : defaults.scope.enabledPluginDataIds,
+      disabledPluginDataIds: Array.isArray(storedScope?.disabledPluginDataIds)
+        ? storedScope.disabledPluginDataIds.filter(
+            (x): x is string => typeof x === "string" && x.trim().length > 0
+          )
+        : defaults.scope.disabledPluginDataIds,
+    },
   };
+}
+
+const SYNCED_HOST_KV_KEYS = new Set([
+  "preferences.v1",
+  "rail.order.v1",
+  "marketplace.sources.v1",
+  "marketplace.disabled_skills.v1",
+]);
+
+function emitHostKvMutated(namespace: string, key: string): void {
+  if (namespace === "com.uoffice.host" && !SYNCED_HOST_KV_KEYS.has(key)) {
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("host:kv-mutated", {
+        detail: { namespace, key },
+      })
+    );
+  }
+}
+
+function listBrowserPluginStorageStats(): SyncPluginStorageStat[] {
+  if (typeof window === "undefined") return [];
+  const buckets = new Map<string, { keyCount: number; totalBytes: number }>();
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const fullKey = window.localStorage.key(i);
+      if (!fullKey || !fullKey.startsWith(KV_PREFIX)) continue;
+      const rest = fullKey.slice(KV_PREFIX.length);
+      const sepIdx = rest.indexOf(":");
+      if (sepIdx <= 0) continue;
+      const pluginId = rest.slice(0, sepIdx);
+      if (pluginId === "com.uoffice.host") continue;
+      const val = window.localStorage.getItem(fullKey) ?? "";
+      const bytes = new Blob([val]).size;
+      const cur = buckets.get(pluginId) ?? { keyCount: 0, totalBytes: 0 };
+      cur.keyCount += 1;
+      cur.totalBytes += bytes;
+      buckets.set(pluginId, cur);
+    }
+  } catch {
+    // Ignore storage enumeration errors
+  }
+  return Array.from(buckets.entries()).map(([pluginId, stat]) => ({
+    pluginId,
+    keyCount: stat.keyCount,
+    totalBytes: stat.totalBytes,
+    syncMode: pluginId === "com.uoffice.notes" ? "fine_grained" : "generic_kv",
+    oversizedWarning: stat.totalBytes > 5 * 1024 * 1024,
+  }));
 }
 
 function loadBrowserSyncStatus(): SyncStatusView {
@@ -1868,6 +2106,14 @@ export const tauriBridge = {
     return invokeOrFallback<string>("plugin_read_skill", { pluginId, skillPath }, () => "");
   },
 
+  async pluginReadThemePalette(pluginId: string, palettePath: string): Promise<string> {
+    return invokeOrFallback<string>(
+      "plugin_read_theme_palette",
+      { pluginId, palettePath },
+      () => ""
+    );
+  },
+
   async pluginPickDir(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke<string | null>("plugin_pick_dir");
@@ -1953,6 +2199,15 @@ export const tauriBridge = {
       throw new Error("请在桌面客户端中创建并发布 AI Skill 包。");
     }
     return invoke<PreparedPublishPackage>("plugin_publish_prepare_skill", { draft });
+  },
+
+  async pluginPublishPrepareTheme(
+    draft: ThemeDraftInput
+  ): Promise<PreparedPublishPackage> {
+    if (!isTauriRuntime()) {
+      throw new Error("请在桌面客户端中创建并发布外观主题包。");
+    }
+    return invoke<PreparedPublishPackage>("plugin_publish_prepare_theme", { draft });
   },
 
   async pluginPublishListManaged(): Promise<ManagedPublishedPlugin[]> {
@@ -2110,12 +2365,14 @@ export const tauriBridge = {
     await invokeOrFallback<void>("storage_kv_set", { pluginId, key, value }, () => {
       safeLsSet(`${KV_PREFIX}${pluginId}:${key}`, value);
     });
+    emitHostKvMutated(pluginId, key);
   },
 
   async storageKvDel(pluginId: string, key: string): Promise<void> {
     await invokeOrFallback<void>("storage_kv_del", { pluginId, key }, () => {
       safeLsDel(`${KV_PREFIX}${pluginId}:${key}`);
     });
+    emitHostKvMutated(pluginId, key);
   },
 
   async storageSqlMigrate(
@@ -2269,17 +2526,20 @@ export const tauriBridge = {
         const saved = safeLsGet<AiProviderView[] | null>(PROVIDERS_KEY, null);
         const list = saved && saved.length > 0 ? saved : getDefaultProviders();
         return list.map((p) => {
+          const isCli = p.mode === "cli" || p.protocol.startsWith("cli_");
           const isLocal =
-            p.mode === "local" ||
-            p.id === "ollama" ||
-            p.baseUrl.includes("localhost") ||
-            p.baseUrl.includes("127.0.0.1");
+            !isCli &&
+            (p.mode === "local" ||
+              p.id === "ollama" ||
+              p.baseUrl.includes("localhost") ||
+              p.baseUrl.includes("127.0.0.1"));
+          const noKeyRequired = isLocal || isCli;
           const hasStoredWebKey = Boolean(getWebFallbackApiKey(p.id));
           return {
             ...p,
-            mode: p.mode ?? (isLocal ? "local" : "cloud"),
-            hasApiKey: isLocal ? true : Boolean(hasStoredWebKey || p.hasApiKey),
-            keyStorage: isLocal ? "none" : hasStoredWebKey ? "memory" : "none",
+            mode: p.mode ?? (isCli ? "cli" : isLocal ? "local" : "cloud"),
+            hasApiKey: noKeyRequired ? true : Boolean(hasStoredWebKey || p.hasApiKey),
+            keyStorage: noKeyRequired ? "none" : hasStoredWebKey ? "memory" : "none",
           };
         });
       }
@@ -2291,7 +2551,11 @@ export const tauriBridge = {
       ...p,
       mode:
         p.mode ??
-        (p.id === "ollama" || p.baseUrl.includes("localhost") || p.baseUrl.includes("127.0.0.1")
+        (p.protocol.startsWith("cli_")
+          ? "cli"
+          : p.id === "ollama" ||
+            p.baseUrl.includes("localhost") ||
+            p.baseUrl.includes("127.0.0.1")
           ? "local"
           : "cloud"),
     }));
@@ -2319,21 +2583,25 @@ export const tauriBridge = {
         }
         const existingIdx = list.findIndex((p) => p.id === provider.id);
         const existing = existingIdx >= 0 ? list[existingIdx] : undefined;
+        const isCli = provider.mode === "cli" || provider.protocol.startsWith("cli_");
         const isLocal =
-          provider.mode === "local" ||
-          provider.id === "ollama" ||
-          provider.baseUrl.includes("localhost") ||
-          provider.baseUrl.includes("127.0.0.1");
+          !isCli &&
+          (provider.mode === "local" ||
+            provider.id === "ollama" ||
+            provider.baseUrl.includes("localhost") ||
+            provider.baseUrl.includes("127.0.0.1"));
+        const noKeyRequired = isLocal || isCli;
         const hasKeyNow = clearApiKey
-          ? isLocal
-          : isLocal ||
+          ? noKeyRequired
+          : noKeyRequired ||
             Boolean(apiKey?.trim()) ||
             Boolean(getWebFallbackApiKey(provider.id)) ||
             Boolean(existing?.hasApiKey);
         const nextView: AiProviderView = {
           ...provider,
+          mode: provider.mode ?? (isCli ? "cli" : isLocal ? "local" : "cloud"),
           hasApiKey: hasKeyNow,
-          keyStorage: isLocal ? "none" : hasKeyNow ? "memory" : "none",
+          keyStorage: noKeyRequired ? "none" : hasKeyNow ? "memory" : "none",
           updatedAt: Date.now(),
         };
         if (existingIdx >= 0) {
@@ -2370,6 +2638,116 @@ export const tauriBridge = {
       return invoke<TestConnectionResult>("ai_provider_test_connection", { request });
     }
     return browserTestConnection(request);
+  },
+
+  async aiDiscoverLocalProviders(): Promise<LocalProviderDiscovery[]> {
+    return invokeOrFallback<LocalProviderDiscovery[]>(
+      "ai_discover_local_providers",
+      undefined,
+      () => [
+        {
+          kind: "ollama",
+          name: "Ollama 本地模型",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          online: false,
+          version: null,
+          models: [],
+          error: "浏览器预览模式不支持自动探测本机模型服务，请在桌面端使用",
+        },
+        {
+          kind: "lmstudio",
+          name: "LM Studio 本地模型",
+          baseUrl: "http://127.0.0.1:1234/v1",
+          online: false,
+          version: null,
+          models: [],
+          error: "浏览器预览模式不支持自动探测本机模型服务，请在桌面端使用",
+        },
+      ]
+    );
+  },
+
+  async aiDetectCliProviders(): Promise<CliProviderStatus[]> {
+    return invokeOrFallback<CliProviderStatus[]>(
+      "ai_detect_cli_providers",
+      undefined,
+      () => [
+        {
+          kind: "claude",
+          protocol: "cli_claude",
+          name: "Claude Code",
+          installed: false,
+          binaryPath: null,
+          version: null,
+          loggedIn: false,
+          authMethod: null,
+          accountHint: null,
+          defaultModels: ["sonnet", "opus", "haiku"],
+          installCommand: "npm install -g @anthropic-ai/claude-code",
+          loginCommand: "claude auth login",
+          note: "浏览器预览模式不支持检测本机 CLI，请在桌面客户端内使用",
+        },
+        {
+          kind: "codex",
+          protocol: "cli_codex",
+          name: "OpenAI Codex",
+          installed: false,
+          binaryPath: null,
+          version: null,
+          loggedIn: false,
+          authMethod: null,
+          accountHint: null,
+          defaultModels: ["gpt-5.3-codex", "gpt-5.2-codex", "o4-mini"],
+          installCommand: "npm install -g @openai/codex",
+          loginCommand: "codex login",
+          note: "浏览器预览模式不支持检测本机 CLI，请在桌面客户端内使用",
+        },
+        {
+          kind: "gemini",
+          protocol: "cli_gemini",
+          name: "Gemini CLI",
+          installed: false,
+          binaryPath: null,
+          version: null,
+          loggedIn: false,
+          authMethod: null,
+          accountHint: null,
+          defaultModels: ["gemini-2.5-pro", "gemini-2.5-flash"],
+          installCommand: "npm install -g @google/gemini-cli",
+          loginCommand: "gemini",
+          note: "浏览器预览模式不支持检测本机 CLI，请在桌面客户端内使用",
+        },
+      ]
+    );
+  },
+
+  async aiCliLaunchLogin(
+    cliKind: "claude" | "codex" | "gemini",
+    customBinary?: string | null,
+    proxyUrl?: string | null,
+    headers?: Record<string, string> | null
+  ): Promise<CliLoginLaunchResult> {
+    const fallbackCmd =
+      cliKind === "claude"
+        ? "claude auth login"
+        : cliKind === "codex"
+        ? "codex login"
+        : "gemini";
+    return invokeOrFallback<CliLoginLaunchResult>(
+      "ai_cli_launch_login",
+      {
+        cliKind,
+        customBinary: customBinary?.trim() ? customBinary.trim() : undefined,
+        proxyUrl: proxyUrl?.trim() ? proxyUrl.trim() : undefined,
+        headers: headers && Object.keys(headers).length > 0 ? headers : undefined,
+      },
+      () => ({
+        ok: false,
+        launched: false,
+        command: fallbackCmd,
+        message: "浏览器预览模式无法拉起本机终端，请在桌面客户端内使用或手动在终端执行该命令",
+      })
+    );
   },
 
   async aiSessionList(): Promise<AiSessionRecord[]> {
@@ -2604,6 +2982,19 @@ export const tauriBridge = {
       throw new Error("此功能仅在桌面客户端可用");
     }
     return invoke<void>("file_open_default", { path });
+  },
+
+  async systemOpenExternalUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new Error("仅支持打开 http:// 或 https:// 外部链接");
+    }
+    if (isTauriRuntime()) {
+      return invoke<void>("system_open_external_url", { url: trimmed });
+    }
+    if (typeof window !== "undefined") {
+      window.open(trimmed, "_blank", "noopener,noreferrer");
+    }
   },
 
   async netProxyFetch(
@@ -2962,6 +3353,35 @@ export const tauriBridge = {
         path: config.localFolder.path.trim(),
         exportReadableMarkdown: Boolean(config.localFolder.exportReadableMarkdown),
       },
+      scope: config.scope
+        ? {
+            workspaceExtensions: Boolean(config.scope.workspaceExtensions),
+            workspaceAppearance: Boolean(config.scope.workspaceAppearance),
+            workspaceShortcuts: Boolean(config.scope.workspaceShortcuts),
+            aiProviders: Boolean(config.scope.aiProviders),
+            aiSecretsE2ee: Boolean(config.scope.aiSecretsE2ee),
+            enabledPluginDataIds: Array.isArray(config.scope.enabledPluginDataIds)
+              ? Array.from(
+                  new Set(
+                    config.scope.enabledPluginDataIds
+                      .filter((x): x is string => typeof x === "string")
+                      .map((x) => x.trim())
+                      .filter(Boolean)
+                  )
+                )
+              : prev.scope.enabledPluginDataIds,
+            disabledPluginDataIds: Array.isArray(config.scope.disabledPluginDataIds)
+              ? Array.from(
+                  new Set(
+                    config.scope.disabledPluginDataIds
+                      .filter((x): x is string => typeof x === "string")
+                      .map((x) => x.trim())
+                      .filter(Boolean)
+                  )
+                )
+              : prev.scope.disabledPluginDataIds,
+          }
+        : prev.scope,
     };
     safeLsSet(SYNC_CONFIG_KEY, next);
     return next;
@@ -3103,6 +3523,31 @@ export const tauriBridge = {
     );
   },
 
+  async syncListPluginStorageStats(): Promise<SyncPluginStorageStat[]> {
+    return invokeOrFallback<SyncPluginStorageStat[]>(
+      "sync_list_plugin_storage_stats",
+      undefined,
+      () => listBrowserPluginStorageStats()
+    );
+  },
+
+  async syncGetReconcileSummary(): Promise<SyncReconcileSummary> {
+    return invokeOrFallback<SyncReconcileSummary>(
+      "sync_get_reconcile_summary",
+      undefined,
+      () => ({
+        remoteDeviceName: null,
+        updatedAt: null,
+        missingExtensions: [],
+        remoteOnlyPluginData: [],
+      })
+    );
+  },
+
+  async syncDismissReconcile(): Promise<void> {
+    return invokeOrFallback<void>("sync_dismiss_reconcile", undefined, () => undefined);
+  },
+
   async aiPickContextFiles(maxChars?: number): Promise<LocalContextAttachment[]> {
     if (isTauriRuntime()) {
       return invoke<LocalContextAttachment[]>("ai_pick_context_files", {
@@ -3138,5 +3583,91 @@ export const tauriBridge = {
     throw new Error(
       "浏览器预览模式无法直接按本地路径读取文件，请通过「挂载本地文件 / 文件夹」重新选择。"
     );
+  },
+
+  async overlayOpen(req: OverlayOpenRequest): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("当前平台不支持桌面透明置顶浮窗。");
+    }
+    return invoke<string>("overlay_open", { req });
+  },
+
+  async overlayGetMeta(label: string): Promise<OverlayWindowMeta | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<OverlayWindowMeta | null>("overlay_get_meta", { label });
+  },
+
+  async overlayClose(pluginId: string, overlayId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_close", { pluginId, overlayId });
+  },
+
+  async overlayCloseAllForPlugin(pluginId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_close_all_for_plugin", { pluginId });
+  },
+
+  async overlayCloseAll(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_close_all");
+  },
+
+  async overlayListForPlugin(pluginId: string): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<string[]>("overlay_list_for_plugin", { pluginId });
+  },
+
+  async overlaySetClickThrough(
+    pluginId: string,
+    overlayId: string,
+    enabled: boolean
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_set_click_through", { pluginId, overlayId, enabled });
+  },
+
+  async overlaySetAlwaysOnTop(
+    pluginId: string,
+    overlayId: string,
+    enabled: boolean
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_set_always_on_top", { pluginId, overlayId, enabled });
+  },
+
+  async overlaySetBounds(
+    pluginId: string,
+    overlayId: string,
+    bounds: OverlayBoundsInput
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_set_bounds", { pluginId, overlayId, bounds });
+  },
+
+  async overlayStartDragging(pluginId: string, overlayId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_start_dragging", { pluginId, overlayId });
+  },
+
+  async overlayUpdateParams(
+    pluginId: string,
+    overlayId: string,
+    params: Record<string, unknown>
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_update_params", { pluginId, overlayId, params });
+  },
+
+  async overlayBroadcastEvent(
+    event: string,
+    payload: unknown,
+    sourceWindow: string
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_broadcast_event", {
+      event,
+      payload,
+      sourceWindow,
+    });
   },
 };

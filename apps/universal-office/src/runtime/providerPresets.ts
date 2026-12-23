@@ -8,8 +8,14 @@ export interface ProviderPreset {
   baseUrl: string;
   defaultModel: string;
   models: string[];
-  mode: "cloud" | "local";
+  mode: "cloud" | "local" | "cli";
   description: string;
+}
+
+export function isCliProtocol(
+  protocol: AiProtocol | string | undefined | null
+): boolean {
+  return protocol === "cli_claude" || protocol === "cli_codex" || protocol === "cli_gemini";
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -30,10 +36,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     shortName: "OpenAI",
     protocol: "openai_compatible",
     baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini",
-    models: ["gpt-4o-mini", "gpt-4o", "o3-mini"],
+    defaultModel: "gpt-4.1-mini",
+    models: ["gpt-4.1-mini", "gpt-4.1", "o4-mini", "gpt-4o"],
     mode: "cloud",
-    description: "OpenAI 官方接口（GPT-4o / o3 系列）",
+    description: "OpenAI 官方接口（GPT-4.1 / o4 系列）",
   },
   {
     id: "anthropic",
@@ -41,10 +47,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     shortName: "Anthropic",
     protocol: "anthropic",
     baseUrl: "https://api.anthropic.com/v1",
-    defaultModel: "claude-sonnet-4-20250514",
+    defaultModel: "claude-sonnet-4-5",
     models: [
-      "claude-sonnet-4-20250514",
-      "claude-3-7-sonnet-20250219",
+      "claude-sonnet-4-5",
+      "claude-opus-4-1",
       "claude-3-5-haiku-20241022",
     ],
     mode: "cloud",
@@ -111,8 +117,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     shortName: "OpenRouter",
     protocol: "openai_compatible",
     baseUrl: "https://openrouter.ai/api/v1",
-    defaultModel: "openai/gpt-4o-mini",
-    models: ["openai/gpt-4o-mini", "anthropic/claude-sonnet-4"],
+    defaultModel: "openai/gpt-4.1-mini",
+    models: ["openai/gpt-4.1-mini", "anthropic/claude-sonnet-4-5"],
     mode: "cloud",
     description: "统一聚合路由多家主流大模型",
   },
@@ -122,8 +128,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     shortName: "Ollama",
     protocol: "openai_compatible",
     baseUrl: "http://localhost:11434/v1",
-    defaultModel: "qwen2.5:14b",
-    models: ["qwen2.5:14b", "qwen2.5:7b", "llama3.1:8b"],
+    defaultModel: "qwen3:14b",
+    models: ["qwen3:14b", "qwen3:8b", "deepseek-r1:14b", "llama3.1:8b"],
     mode: "local",
     description: "本机离线运行开源大模型，免 API Key",
   },
@@ -144,8 +150,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     shortName: "自定义",
     protocol: "openai_compatible",
     baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini",
-    models: ["gpt-4o-mini"],
+    defaultModel: "gpt-4.1-mini",
+    models: ["gpt-4.1-mini"],
     mode: "cloud",
     description: "任意兼容 OpenAI Chat Completions 协议的中转或私有部署服务",
   },
@@ -237,6 +243,9 @@ export function previewResolvedEndpoints(
   modelId?: string
 ): { chatUrl: string; modelsUrl: string; verbatim: boolean } {
   const trimmed = baseUrl.trim();
+  if (isCliProtocol(protocol)) {
+    return { chatUrl: trimmed, modelsUrl: "", verbatim: false };
+  }
   const verbatim = trimmed.endsWith("#");
   if (!trimmed) {
     return { chatUrl: "", modelsUrl: "", verbatim };

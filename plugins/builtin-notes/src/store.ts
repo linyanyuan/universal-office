@@ -60,10 +60,23 @@ export interface NoteRecord {
   starred: boolean;
   pinned: boolean;
   trashed: boolean;
+  trashedFromPath?: string;
   isPrivate?: boolean;
   encryptedContent?: EncryptedPayload | null;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface FolderSubtreeStats {
+  folderIds: Set<string>;
+  descendantFolderCount: number;
+  noteCount: number;
+  privateNoteCount: number;
+}
+
+export interface FolderDeleteResult {
+  deletedFolderCount: number;
+  trashedNoteCount: number;
 }
 
 export interface VaultLockConfig {
@@ -1039,9 +1052,17 @@ class NotesStore {
             const encryptedContent = isEncryptedPayload(n.encryptedContent)
               ? n.encryptedContent
               : null;
-            return {
+            const trashedFromPath =
+              n.trashed && typeof n.trashedFromPath === "string" && n.trashedFromPath.trim()
+                ? n.trashedFromPath.trim()
+                : undefined;
+            const nextNote: NoteRecord = {
               ...n,
-              folderId: validFolderIds.has(n.folderId) ? n.folderId : fallbackFolderId,
+              folderId: validFolderIds.has(n.folderId)
+                ? n.folderId
+                : n.trashed
+                  ? n.folderId
+                  : fallbackFolderId,
               isPrivate,
               encryptedContent,
               // Ensure encrypted private notes always start locked with empty plaintext in memory
@@ -1052,6 +1073,12 @@ class NotesStore {
                     ? n.content
                     : "",
             };
+            if (trashedFromPath) {
+              nextNote.trashedFromPath = trashedFromPath;
+            } else {
+              delete nextNote.trashedFromPath;
+            }
+            return nextNote;
           });
 
           const hasLegacyInlineSnapshots = Boolean(
@@ -1296,14 +1323,28 @@ class NotesStore {
         content = typeof n.content === "string" ? n.content : "";
       }
 
-      return {
+      const trashedFromPath =
+        n.trashed && typeof n.trashedFromPath === "string" && n.trashedFromPath.trim()
+          ? n.trashedFromPath.trim()
+          : undefined;
+      const nextNote: NoteRecord = {
         ...n,
-        folderId: validFolderIds.has(n.folderId) ? n.folderId : fallbackFolderId,
+        folderId: validFolderIds.has(n.folderId)
+          ? n.folderId
+          : n.trashed
+            ? n.folderId
+            : fallbackFolderId,
         tags: Array.isArray(n.tags) ? uniqueTags(n.tags.map(String)) : [],
         isPrivate,
         encryptedContent,
         content,
       };
+      if (trashedFromPath) {
+        nextNote.trashedFromPath = trashedFromPath;
+      } else {
+        delete nextNote.trashedFromPath;
+      }
+      return nextNote;
     });
 
     const currentActiveStillExists = normalizedNotes.some(
@@ -1730,7 +1771,7 @@ class NotesStore {
     folders: FolderRecord[],
     folderId: string
   ): FolderRecord[] {
-    const pathIds = new Set(this.getFolderPath(folderId).map((f) => f.id));
+    const pathIds = new Set(this.getFolderPathFromList(folders, folderId).map((f) => f.id));
     if (pathIds.size === 0) return folders;
     let changed = false;
     const next = folders.map((f) => {
@@ -2213,8 +2254,8 @@ class NotesStore {
     this.setState({ ...this.state, folders }, { persist: true });
   }
 
-  getFolderPath(folderId: string): FolderRecord[] {
-    const byId = new Map(this.state.folders.map((f) => [f.id, f]));
+  private getFolderPathFromList(folders: FolderRecord[], folderId: string): FolderRecord[] {
+    const byId = new Map(folders.map((f) => [f.id, f]));
     const path: FolderRecord[] = [];
     const visited = new Set<string>();
     let cursor: string | null = folderId;
@@ -2231,12 +2272,25 @@ class NotesStore {
     return path.reverse();
   }
 
+  private buildFolderReadablePath(
+    folderId: string,
+    folders: FolderRecord[] = this.state.folders
+  ): string {
+    const path = this.getFolderPathFromList(folders, folderId);
+    if (path.length === 0) return "";
+    return path.map((f) => f.name.trim() || nt("common.untitledFolder")).join(" / ");
+  }
+
+  getFolderPath(folderId: string): FolderRecord[] {
+    return this.getFolderPathFromList(this.state.folders, folderId);
+  }
+
   getFolderPathLabel(folderId: string): string {
-    const path = this.getFolderPath(folderId);
-    if (path.length === 0) {
+    const readable = this.buildFolderReadablePath(folderId, this.state.folders);
+    if (!readable) {
       return this.getFolderName(folderId);
     }
-    return path.map((f) => f.name).join(" / ");
+    return readable;
   }
 
   getChildFolders(parentId: string | null): FolderRecord[] {
@@ -2257,6 +2311,57 @@ class NotesStore {
       }
     }
     return result;
+  }
+
+  getFolderSubtreeStats(folderId: string): FolderSubtreeStats {
+    const exists = this.state.folders.some((f) => f.id === folderId);
+    if (!exists) {
+      return {
+        folderIds: new Set<string>(),
+        descendantFolderCount: 0,
+        noteCount: 0,
+        privateNoteCount: 0,
+      };
+    }
+
+    const childrenByParent = new Map<string, string[]>();
+    for (const folder of this.state.folders) {
+      if (folder.parentId) {
+        const list = childrenByParent.get(folder.parentId) ?? [];
+        list.push(folder.id);
+        childrenByParent.set(folder.parentId, list);
+      }
+    }
+
+    const subtreeIds = new Set<string>([folderId]);
+    const queue: string[] = [folderId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const childId of childrenByParent.get(current) ?? []) {
+        if (!subtreeIds.has(childId)) {
+          subtreeIds.add(childId);
+          queue.push(childId);
+        }
+      }
+    }
+
+    let noteCount = 0;
+    let privateNoteCount = 0;
+    for (const note of this.state.notes) {
+      if (!note.trashed && subtreeIds.has(note.folderId)) {
+        noteCount += 1;
+        if (note.isPrivate) {
+          privateNoteCount += 1;
+        }
+      }
+    }
+
+    return {
+      folderIds: subtreeIds,
+      descendantFolderCount: Math.max(0, subtreeIds.size - 1),
+      noteCount,
+      privateNoteCount,
+    };
   }
 
   moveFolder(folderId: string, targetParentId: string | null): boolean {
@@ -2334,59 +2439,110 @@ class NotesStore {
     }
   }
 
-  deleteFolder(folderId: string): void {
+  deleteFolder(folderId: string): FolderDeleteResult {
     const target = this.state.folders.find((f) => f.id === folderId);
-    if (!target) return;
-
-    const targetParentId = target.parentId ?? null;
-    const remainingFolders = this.state.folders
-      .filter((f) => f.id !== folderId)
-      .map((f) =>
-        f.parentId === folderId ? { ...f, parentId: targetParentId } : f
-      );
-
-    if (remainingFolders.length === 0) {
-      if (this.state.notes.length > 0) return;
-      this.setState(
-        {
-          ...this.state,
-          folders: [],
-          activeFolderId: null,
-        },
-        { persist: true }
-      );
-      return;
+    if (!target) {
+      return { deletedFolderCount: 0, trashedNoteCount: 0 };
     }
 
-    const fallbackFolderId =
-      targetParentId && remainingFolders.some((f) => f.id === targetParentId)
-        ? targetParentId
-        : remainingFolders[0].id;
+    const { folderIds: subtreeIds } = this.getFolderSubtreeStats(folderId);
+    const pathByFolderId = new Map<string, string>();
+    for (const id of subtreeIds) {
+      const readable = this.buildFolderReadablePath(id, this.state.folders);
+      if (readable) {
+        pathByFolderId.set(id, readable);
+      }
+    }
 
-    const reassignedIds: string[] = [];
+    const remainingFolders = this.state.folders.filter((f) => !subtreeIds.has(f.id));
+    const newlyTrashedIds = new Set<string>();
+    const notesToSyncSearch: NoteRecord[] = [];
+    const now = Date.now();
+
     const notes = this.state.notes.map((n) => {
-      if (n.folderId === folderId) {
-        reassignedIds.push(n.id);
-        return { ...n, folderId: fallbackFolderId };
+      if (!subtreeIds.has(n.folderId)) return n;
+      const originPath = pathByFolderId.get(n.folderId);
+      if (!n.trashed) {
+        newlyTrashedIds.add(n.id);
+        const updated: NoteRecord = {
+          ...n,
+          trashed: true,
+          pinned: false,
+          ...(originPath ? { trashedFromPath: originPath } : {}),
+          // Wipe in-memory plaintext if private note is encrypted upon trashing
+          content: n.isPrivate && n.encryptedContent ? "" : n.content,
+          updatedAt: now,
+        };
+        notesToSyncSearch.push(updated);
+        return updated;
+      }
+      if (!n.trashedFromPath && originPath) {
+        return {
+          ...n,
+          trashedFromPath: originPath,
+        };
       }
       return n;
     });
+
+    let nextPanes = this.state.panes;
+    let nextFocused = this.state.focusedPane;
+    let nextActiveId = this.state.activeNoteId;
+    if (newlyTrashedIds.size > 0) {
+      const fallback = notes.find((n) => !n.trashed)?.id ?? "";
+      const pruned = pruneNoteIdsFromPanes(
+        this.state.panes,
+        this.state.focusedPane,
+        newlyTrashedIds,
+        fallback
+      );
+      nextPanes = pruned.panes;
+      nextFocused = pruned.focusedPane;
+      nextActiveId = pruned.activeNoteId;
+    }
+
+    const targetParentId = target.parentId ?? null;
+    const resolvedParentId =
+      targetParentId && remainingFolders.some((f) => f.id === targetParentId)
+        ? targetParentId
+        : null;
+    const nextActiveFolderId =
+      this.state.activeFolderId && subtreeIds.has(this.state.activeFolderId)
+        ? resolvedParentId
+        : this.state.activeFolderId;
+
+    const nextClosedTabs =
+      newlyTrashedIds.size > 0
+        ? this.state.recentlyClosedTabs.filter((r) => !newlyTrashedIds.has(r.noteId))
+        : this.state.recentlyClosedTabs;
+    const nextUnlockedNoteIds =
+      newlyTrashedIds.size > 0
+        ? this.state.unlockedNoteIds.filter((id) => !newlyTrashedIds.has(id))
+        : this.state.unlockedNoteIds;
 
     this.setState(
       {
         ...this.state,
         folders: remainingFolders,
         notes,
-        activeFolderId:
-          this.state.activeFolderId === folderId ? targetParentId : this.state.activeFolderId,
+        panes: nextPanes,
+        focusedPane: nextFocused,
+        activeNoteId: nextActiveId,
+        activeFolderId: nextActiveFolderId,
+        recentlyClosedTabs: nextClosedTabs,
+        unlockedNoteIds: nextUnlockedNoteIds,
       },
       { persist: true }
     );
 
-    for (const id of reassignedIds) {
-      const note = notes.find((n) => n.id === id);
-      if (note) void this.syncSearchIndex(note);
+    for (const note of notesToSyncSearch) {
+      void this.syncSearchIndex(note);
     }
+
+    return {
+      deletedFolderCount: subtreeIds.size,
+      trashedNoteCount: newlyTrashedIds.size,
+    };
   }
 
   moveNoteToFolder(noteId: string, targetFolderId: string): void {
@@ -2814,11 +2970,37 @@ class NotesStore {
     const idx = this.state.notes.findIndex((n) => n.id === noteId);
     if (idx < 0) return;
 
+    const prev = this.state.notes[idx];
+    let folders = this.state.folders;
+    let targetFolderId = prev.folderId;
+
+    if (!folders.some((f) => f.id === targetFolderId)) {
+      if (folders.length > 0) {
+        targetFolderId = folders[0].id;
+      } else {
+        const now = Date.now();
+        const defaultFolder: FolderRecord = {
+          id: `folder-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          name: nt("common.defaultFolder"),
+          parentId: null,
+          expanded: true,
+          createdAt: now,
+        };
+        folders = [defaultFolder];
+        targetFolderId = defaultFolder.id;
+      }
+    }
+
+    folders = this.expandFolderPathInList(folders, targetFolderId);
+
     const updated: NoteRecord = {
-      ...this.state.notes[idx],
+      ...prev,
+      folderId: targetFolderId,
       trashed: false,
       updatedAt: Date.now(),
     };
+    delete updated.trashedFromPath;
+
     const notes = [...this.state.notes];
     notes[idx] = updated;
 
@@ -2827,6 +3009,7 @@ class NotesStore {
     this.setState(
       {
         ...this.state,
+        folders,
         notes,
         panes: synced.panes,
         focusedPane: synced.focusedPane,
@@ -2972,9 +3155,17 @@ class NotesStore {
   }
 
   getActiveNote(): NoteRecord | undefined {
+    if (!this.state.activeNoteId) {
+      return undefined;
+    }
     const active = this.state.notes.find((n) => n.id === this.state.activeNoteId);
-    if (active) return active;
-    return this.state.notes.find((n) => !n.trashed) ?? this.state.notes[0];
+    if (active) {
+      if (this.state.quickFilter !== "trash" && active.trashed) {
+        return this.state.notes.find((n) => !n.trashed);
+      }
+      return active;
+    }
+    return this.state.notes.find((n) => !n.trashed);
   }
 
   getFolderName(folderId: string): string {

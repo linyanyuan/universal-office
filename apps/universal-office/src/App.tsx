@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { LayoutMode } from "@uoffice/plugin-sdk";
-import { Blocks, Loader2 } from "lucide-react";
+import { AlertTriangle, Blocks, Loader2, RotateCcw } from "lucide-react";
 import { AiSidebar } from "@/components/ai/AiSidebar";
 import { PluginCenter } from "@/components/marketplace/PluginCenter";
 import { SettingsView } from "@/components/settings/SettingsView";
@@ -11,6 +11,7 @@ import { ConfirmModal } from "@/components/shell/ConfirmModal";
 import { MobileShell } from "@/components/shell/MobileShell";
 import { PluginErrorBoundary } from "@/components/shell/PluginErrorBoundary";
 import { StatusBar } from "@/components/shell/StatusBar";
+import { ThemeArtworkHost } from "@/components/shell/ThemeArtworkHost";
 import { TitleBar } from "@/components/shell/TitleBar";
 import { ToastHost } from "@/components/shell/ToastHost";
 import {
@@ -34,11 +35,18 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
-function PluginWorkspaceSlot({ layoutMode }: { layoutMode: LayoutMode }) {
+function PluginWorkspaceSlot({
+  pluginId,
+  viewId,
+  params,
+  layoutMode,
+}: {
+  pluginId: string;
+  viewId?: string | null;
+  params?: Record<string, unknown>;
+  layoutMode: LayoutMode;
+}) {
   const { t } = useT();
-  const activePluginId = useWorkspaceStore((s) => s.activePluginId);
-  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
-  const activeViewParams = useWorkspaceStore((s) => s.activeViewParams);
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const openPluginView = useWorkspaceStore((s) => s.openPluginView);
 
@@ -48,36 +56,70 @@ function PluginWorkspaceSlot({ layoutMode }: { layoutMode: LayoutMode }) {
 
   const enabledPluginIds = pluginRuntime.getEnabledPluginIds();
   const fallbackPluginId =
-    enabledPluginIds.find((id) => id !== activePluginId) ??
+    enabledPluginIds.find((id) => id !== pluginId) ??
     enabledPluginIds[0] ??
     null;
 
-  const targetPluginId = activePluginId ?? fallbackPluginId ?? "com.uoffice.notes";
+  const targetPluginId = pluginId;
   const pluginEntry = pluginRuntime.getPlugin(targetPluginId);
   const registeredView = pluginRuntime.getPluginView(
     targetPluginId,
-    activeViewId ?? undefined
+    viewId ?? undefined
   );
   const ctx = pluginRuntime.getHostContext(targetPluginId);
+  const loadError = pluginRuntime.getPluginLoadErrors()[targetPluginId];
 
   if (!pluginEntry || !pluginEntry.enabled || !registeredView || !ctx) {
     const fallbackEntry = fallbackPluginId
       ? pluginRuntime.getPlugin(fallbackPluginId)
       : undefined;
     const fallbackView = fallbackEntry?.manifest.contributes?.views?.[0];
+    const hasLoadError = Boolean(loadError);
 
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 bg-light-background dark:bg-dark-background text-center gap-3">
-        <div className="w-11 h-11 rounded bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-center">
-          <Blocks className="w-5 h-5" />
+        <div
+          className={`w-11 h-11 rounded flex items-center justify-center ${
+            hasLoadError
+              ? "bg-light-error-container dark:bg-dark-error-container text-light-error dark:text-dark-error"
+              : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+          }`}
+        >
+          {hasLoadError ? (
+            <AlertTriangle className="w-5 h-5" />
+          ) : (
+            <Blocks className="w-5 h-5" />
+          )}
         </div>
         <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-          {t("app.pluginDisabledTitle")}
+          {hasLoadError
+            ? t("app.pluginLoadErrorTitle")
+            : t("app.pluginDisabledTitle")}
         </h2>
-        <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-sm">
-          {t("app.pluginDisabledDesc", { pluginId: targetPluginId })}
+        <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md break-words selectable-text">
+          {hasLoadError
+            ? t("app.pluginLoadErrorDesc", {
+                pluginId: targetPluginId,
+                message: loadError,
+              })
+            : t("app.pluginDisabledDesc", { pluginId: targetPluginId })}
         </p>
         <div className="flex items-center gap-2 mt-1">
+          {hasLoadError && pluginEntry && (
+            <button
+              type="button"
+              onClick={() => {
+                void usePluginStore
+                  .getState()
+                  .reloadPlugin(targetPluginId)
+                  .catch(() => {});
+              }}
+              className="h-8 px-3 rounded-sm border border-light-outline-variant dark:border-dark-outline-variant text-label-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:border-office-blue"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t("app.reloadPlugin")}</span>
+            </button>
+          )}
           {fallbackPluginId && fallbackPluginId !== targetPluginId && (
             <button
               type="button"
@@ -118,11 +160,11 @@ function PluginWorkspaceSlot({ layoutMode }: { layoutMode: LayoutMode }) {
       key={`${targetPluginId}:${pluginEntry.reloadCount}`}
       pluginId={targetPluginId}
     >
-      <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <PluginComponent
           ctx={ctx}
           layoutMode={layoutMode}
-          params={activeViewParams}
+          params={params}
         />
       </div>
     </PluginErrorBoundary>
@@ -134,12 +176,18 @@ export function App() {
   const layoutMode = useLayoutMode();
   const isAndroid = useIsAndroid();
   const resolvedLocale = useSettingsStore((s) => s.resolvedLocale);
+  const openTabs = useWorkspaceStore((s) => s.openTabs);
+  const activeTabId = useWorkspaceStore((s) => s.activeTabId);
   const activeView = useWorkspaceStore((s) => s.activeView);
   const activePluginId = useWorkspaceStore((s) => s.activePluginId);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const activeViewParams = useWorkspaceStore((s) => s.activeViewParams);
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const toggleCommandPalette = useWorkspaceStore((s) => s.toggleCommandPalette);
   const setCommandPaletteOpen = useWorkspaceStore((s) => s.setCommandPaletteOpen);
   const preferences = useSettingsStore((s) => s.preferences);
+  const installedPlugins = usePluginStore((s) => s.plugins);
+  void installedPlugins;
 
   const [booting, setBooting] = useState(true);
   const [actionRingOpen, setActionRingOpen] = useState(false);
@@ -212,6 +260,62 @@ export function App() {
       }
     );
 
+    let unlistenOverlayEvt: (() => void) | null = null;
+    let unlistenOverlayClosed: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void import("@tauri-apps/api/event").then(async ({ listen }) => {
+        const u1 = await listen<{
+          event: string;
+          payload: unknown;
+          sourceWindow: string;
+          pluginId?: string | null;
+        }>("uoffice:overlay-event", (evt) => {
+          const { event, payload, sourceWindow } = evt.payload;
+          if (sourceWindow === "main") return;
+          if (event === "host:overlay-toast") {
+            const msg = String((payload as { message?: string } | null)?.message ?? "");
+            if (msg) useWorkspaceStore.getState().addToast(msg, "info");
+            return;
+          }
+          if (event === "host:overlay-open-ai") {
+            const prompt = (payload as { prompt?: string } | null)?.prompt;
+            const ws = useWorkspaceStore.getState();
+            ws.setCopilotOpen(true);
+            if (prompt && prompt.trim()) {
+              ws.addToast(prompt.trim().slice(0, 120), "info");
+            }
+            return;
+          }
+          if (event === "host:overlay-open-view") {
+            const p = payload as {
+              pluginId?: string;
+              viewId?: string;
+              params?: Record<string, unknown>;
+            } | null;
+            if (p?.pluginId) {
+              useWorkspaceStore.getState().openPluginView(p.pluginId, p.viewId, p.params);
+            }
+            return;
+          }
+          pluginRuntime.emitEvent(event, payload);
+        });
+        const u2 = await listen<{
+          label: string;
+          pluginId: string;
+          overlayId: string;
+        }>("uoffice:overlay-closed", (evt) => {
+          pluginRuntime.emitEvent("overlay:closed", evt.payload);
+        });
+        if (cancelled) {
+          u1();
+          u2();
+        } else {
+          unlistenOverlayEvt = u1;
+          unlistenOverlayClosed = u2;
+        }
+      });
+    }
+
     // 3. Bootstrap settings, AI sessions & plugins
     const boot = async () => {
       try {
@@ -251,6 +355,8 @@ export function App() {
       focusModeSub.dispose();
       mobileImmersiveSub.dispose();
       openCommandPaletteSub.dispose();
+      unlistenOverlayEvt?.();
+      unlistenOverlayClosed?.();
     };
   }, []);
 
@@ -269,7 +375,9 @@ export function App() {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
-      document.documentElement.style.backgroundColor = "";
+      if (!document.documentElement.hasAttribute("data-uo-has-artwork")) {
+        document.documentElement.style.backgroundColor = "";
+      }
       void tauriBridge.systemShowMainWindow();
     };
 
@@ -288,6 +396,44 @@ export function App() {
       if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     };
   }, []);
+
+  // Route external http(s) links (<a target="_blank"> or cross-origin anchors) to the OS default browser in Tauri desktop
+  useEffect(() => {
+    if (!isTauriRuntime() || isAndroid) return;
+    const onDocumentClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return;
+      const target = e.target as Element | null;
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = anchor.getAttribute("href")?.trim() ?? "";
+      if (!/^https?:\/\//i.test(rawHref)) return;
+      const isBlank = anchor.target === "_blank";
+      const isExternalOrigin = (() => {
+        try {
+          return new URL(rawHref).origin !== window.location.origin;
+        } catch {
+          return false;
+        }
+      })();
+      if (!isBlank && !isExternalOrigin) return;
+      e.preventDefault();
+      void tauriBridge.systemOpenExternalUrl(rawHref).catch((err) => {
+        const msg =
+          err && typeof err === "object" && "detail" in err
+            ? String((err as { detail?: unknown }).detail || "")
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        useWorkspaceStore
+          .getState()
+          .addToast(msg || "无法打开外部链接", "error");
+      });
+    };
+    document.addEventListener("click", onDocumentClick);
+    return () => {
+      document.removeEventListener("click", onDocumentClick);
+    };
+  }, [isAndroid]);
 
   // Bridge Tauri 2 native drag-and-drop events to plugins in logical CSS viewport pixels
   useEffect(() => {
@@ -362,6 +508,44 @@ export function App() {
   useEffect(() => {
     useWorkspaceStore.getState().syncSystemTabTitles();
   }, [resolvedLocale]);
+
+  // Foreground pull (60s cooldown) & debounced silent sync (8s) on KV mutations
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        useSyncStore.getState().pullOnForeground();
+      }
+    };
+    const onWindowFocus = () => {
+      useSyncStore.getState().pullOnForeground();
+    };
+    const onWindowKvMutated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ namespace?: string; key?: string } | null>
+      ).detail;
+      const reason = detail?.namespace
+        ? `${detail.namespace}:${detail.key ?? ""}`
+        : "kv-mutated";
+      useSyncStore.getState().scheduleDebouncedSync(reason);
+    };
+    const pluginKvMutatedSub = pluginRuntime.onEvent("host:kv-mutated", (payload) => {
+      const detail = payload as { namespace?: string; key?: string } | null | undefined;
+      const reason = detail?.namespace
+        ? `${detail.namespace}:${detail.key ?? ""}`
+        : "kv-mutated";
+      useSyncStore.getState().scheduleDebouncedSync(reason);
+    });
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("host:kv-mutated", onWindowKvMutated);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("host:kv-mutated", onWindowKvMutated);
+      pluginKvMutatedSub.dispose();
+    };
+  }, []);
 
   // Listen for native system tray "Settings" menu event
   useEffect(() => {
@@ -479,8 +663,14 @@ export function App() {
         return true;
       }
       if (layoutMode === "mobile" && ws.activeView === "marketplace") {
-        ws.setMobileSettingsSection(null);
-        ws.openSystemView("settings");
+        const backEvent = new CustomEvent("uoffice:mobile-marketplace-back", {
+          cancelable: true,
+        });
+        const notHandled = window.dispatchEvent(backEvent);
+        if (notHandled) {
+          ws.setMobileSettingsSection(null);
+          ws.openSystemView("settings");
+        }
         return true;
       }
       if (
@@ -566,6 +756,14 @@ export function App() {
         }
         return;
       }
+      if (commandId === "host.closePluginTab") {
+        if (layoutMode === "mobile") return;
+        const ws = useWorkspaceStore.getState();
+        if (ws.openTabs.length > 1 && ws.activeTabId) {
+          ws.closeTab(ws.activeTabId);
+        }
+        return;
+      }
       if (commandId.startsWith("host.switchPlugin.")) {
         const slot = Number.parseInt(commandId.slice("host.switchPlugin.".length), 10);
         if (Number.isFinite(slot) && slot >= 1 && slot <= 9) {
@@ -635,8 +833,26 @@ export function App() {
       const hasAnyModifier = e.ctrlKey || e.metaKey || e.altKey;
       const isFunctionKey =
         /^F([1-9]|1[0-2])$/i.test(e.key) || /^F([1-9]|1[0-2])$/i.test(e.code);
-      if (e.isComposing && !hasAnyModifier && !isFunctionKey) return;
       if (document.querySelector('[data-shortcut-recording="true"]')) return;
+
+      const closeTabDesc = getAllShortcutDescriptors().find(
+        (d) => d.id === "host.closePluginTab"
+      );
+      const closeTabCombo = closeTabDesc
+        ? resolveEffectiveShortcut(closeTabDesc, keybindings)
+        : "Mod+W";
+      const matchesCloseTabShortcut = Boolean(
+        (closeTabCombo && matchesShortcut(e, closeTabCombo)) ||
+          matchesShortcut(e, "Mod+W")
+      );
+
+      if (e.isComposing) {
+        if (matchesCloseTabShortcut) {
+          e.preventDefault();
+          return;
+        }
+        if (!hasAnyModifier && !isFunctionKey) return;
+      }
 
       if (e.key === "Escape") {
         if (e.defaultPrevented) return;
@@ -649,6 +865,10 @@ export function App() {
 
       const ws = useWorkspaceStore.getState();
       if (ws.confirmDialog !== null || ws.commandPaletteOpen) {
+        if (matchesCloseTabShortcut) {
+          e.preventDefault();
+          return;
+        }
         if (ws.commandPaletteOpen && ws.confirmDialog === null) {
           const paletteDesc = getAllShortcutDescriptors().find(
             (d) => d.id === "host.commandPalette"
@@ -705,6 +925,7 @@ export function App() {
         const effective = resolveEffectiveShortcut(desc, keybindings);
         if (!effective || !matchesShortcut(e, effective)) continue;
         e.preventDefault();
+        if (e.isComposing && desc.id === "host.closePluginTab") return;
         executeCommandById(desc.id);
         return;
       }
@@ -786,51 +1007,156 @@ export function App() {
     preferences.actionRingMiddleClick,
   ]);
 
+  // Blur focus inside a hidden keep-alive tab so keystrokes never leak into background inputs
+  useEffect(() => {
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      activeEl.closest('[data-tab-inactive="true"]')
+    ) {
+      activeEl.blur();
+    }
+  }, [activeTabId, activeView, activePluginId]);
+
+  const hasMarketplaceMounted =
+    openTabs.some((t) => t.kind === "marketplace") || activeView === "marketplace";
+  const hasSettingsMounted =
+    openTabs.some((t) => t.kind === "settings") || activeView === "settings";
+
+  const activeTargetPluginId =
+    activeView === "plugin"
+      ? activePluginId ??
+        pluginRuntime.getEnabledPluginIds()[0] ??
+        "com.uoffice.notes"
+      : null;
+
+  const mountedPluginSlots: Array<{
+    pluginId: string;
+    viewId?: string | null;
+    params?: Record<string, unknown>;
+  }> = [];
+  const seenMountedPlugins = new Set<string>();
+  for (const tab of openTabs) {
+    if (tab.kind !== "plugin" || !tab.pluginId) continue;
+    if (seenMountedPlugins.has(tab.pluginId)) continue;
+    seenMountedPlugins.add(tab.pluginId);
+    const isCurrent =
+      activeView === "plugin" && activeTargetPluginId === tab.pluginId;
+    mountedPluginSlots.push({
+      pluginId: tab.pluginId,
+      viewId: isCurrent ? activeViewId ?? tab.viewId : tab.viewId,
+      params: isCurrent ? activeViewParams ?? tab.params : tab.params,
+    });
+  }
+  if (
+    activeView === "plugin" &&
+    activeTargetPluginId &&
+    !seenMountedPlugins.has(activeTargetPluginId)
+  ) {
+    seenMountedPlugins.add(activeTargetPluginId);
+    mountedPluginSlots.push({
+      pluginId: activeTargetPluginId,
+      viewId: activeViewId,
+      params: activeViewParams,
+    });
+  }
+
   const workspaceContent = booting ? (
     <div className="flex-1 flex flex-col items-center justify-center gap-2 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
       <Loader2 className="w-5 h-5 animate-spin text-office-blue" />
       <span>{t("app.booting")}</span>
     </div>
-  ) : activeView === "marketplace" ? (
-    <PluginCenter />
-  ) : activeView === "settings" ? (
-    <SettingsView />
   ) : (
-    <PluginWorkspaceSlot layoutMode={layoutMode} />
+    <>
+      {hasMarketplaceMounted && (
+        <div
+          key="slot-marketplace"
+          data-tab-inactive={activeView === "marketplace" ? undefined : "true"}
+          className={
+            activeView === "marketplace"
+              ? "flex-1 min-w-0 min-h-0 flex overflow-hidden"
+              : "hidden"
+          }
+        >
+          <PluginCenter isActive={activeView === "marketplace"} />
+        </div>
+      )}
+      {hasSettingsMounted && (
+        <div
+          key="slot-settings"
+          data-tab-inactive={activeView === "settings" ? undefined : "true"}
+          className={
+            activeView === "settings"
+              ? "flex-1 min-w-0 min-h-0 flex overflow-hidden"
+              : "hidden"
+          }
+        >
+          <SettingsView isActive={activeView === "settings"} />
+        </div>
+      )}
+      {mountedPluginSlots.map((slot) => {
+        const isSlotActive =
+          activeView === "plugin" && activeTargetPluginId === slot.pluginId;
+        return (
+          <div
+            key={`slot-plugin:${slot.pluginId}`}
+            data-tab-inactive={isSlotActive ? undefined : "true"}
+            className={
+              isSlotActive
+                ? "flex-1 min-w-0 min-h-0 flex overflow-hidden"
+                : "hidden"
+            }
+          >
+            <PluginWorkspaceSlot
+              pluginId={slot.pluginId}
+              viewId={slot.viewId}
+              params={slot.params}
+              layoutMode={layoutMode}
+            />
+          </div>
+        );
+      })}
+    </>
   );
 
   if (layoutMode === "mobile") {
     return (
-      <div className="h-full w-full flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
-        <MobileShell>{workspaceContent}</MobileShell>
+      <>
+        <ThemeArtworkHost />
+        <div className="uo-app-shell relative z-[1] h-full w-full flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
+          <MobileShell>{workspaceContent}</MobileShell>
+        </div>
         <CommandPalette />
         <ToastHost />
         <ConfirmModal />
-      </div>
+      </>
     );
   }
 
   return (
-    <div className="h-full w-full flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
-      {/* ZONE 1: Top Custom Window Titlebar (44px) */}
-      <TitleBar />
+    <>
+      <ThemeArtworkHost />
+      <div className="uo-app-shell relative z-[1] h-full w-full flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
+        {/* ZONE 1: Top Custom Window Titlebar (44px) */}
+        <TitleBar />
 
-      {/* MAIN BODY: Activity Rail + Center Dynamic Workspace + AI Copilot */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* ZONE 2: Leftmost Plugin Activity Rail (48px) */}
-        <ActivityRail />
+        {/* MAIN BODY: Activity Rail + Center Dynamic Workspace + AI Copilot */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* ZONE 2: Leftmost Plugin Activity Rail (48px) */}
+          <ActivityRail />
 
-        {/* ZONE 3: Center Dynamic Workspace */}
-        <main className="flex-1 min-w-0 flex overflow-hidden bg-light-surface dark:bg-dark-surface">
-          {workspaceContent}
-        </main>
+          {/* ZONE 3: Center Dynamic Workspace */}
+          <main className="flex-1 min-w-0 flex overflow-hidden bg-light-surface dark:bg-dark-surface">
+            {workspaceContent}
+          </main>
 
-        {/* ZONE 4: Right Collapsible AI Copilot Panel */}
-        <AiSidebar />
+          {/* ZONE 4: Right Collapsible AI Copilot Panel */}
+          <AiSidebar />
+        </div>
+
+        {/* ZONE 5: Bottom Minimal Status Bar (24px) */}
+        <StatusBar />
       </div>
-
-      {/* ZONE 5: Bottom Minimal Status Bar (24px) */}
-      <StatusBar />
 
       {/* ZONE 6: Global Overlays */}
       <CommandPalette />
@@ -866,7 +1192,7 @@ export function App() {
           }
         }}
       />
-    </div>
+    </>
   );
 }
 
