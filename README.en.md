@@ -32,7 +32,7 @@ Download installers, portable builds, and integrity checksums for your platform 
 | **Linux (x64 / ARM64)** | `*.deb` · `*.rpm` · `*.AppImage` | For distributions with `glibc >= 2.35` and WebKitGTK 4.1 |
 | **Android** | `*-arm64.apk` · `*-universal.apk` · `*-x86_64.apk` | Choose `arm64` for most Android devices; supports Android 15+ 16 KB page alignment |
 
-[All Releases](https://github.com/linyanyuan/universal-office/releases) · [SHA-256 Checksums](https://github.com/linyanyuan/universal-office/releases/latest) · [Changelog](CHANGELOG.md) · [First Launch & System Notes](#faq)
+[All Releases](https://github.com/linyanyuan/universal-office/releases) · [SHA-256 Checksums](https://github.com/linyanyuan/universal-office/releases/latest) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -60,16 +60,37 @@ Why "everything is an extension"?
 
 If Universal Office helps your workflow, consider leaving a ⭐ to help others discover it.
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src=".github/assets/feature-marketplace.png" alt="Extensions Marketplace discovery view supporting one-click installation of apps, AI skills, and themes alongside local extension management"><br><b>Extensions Marketplace · Everything Is an Extension</b><br>Manage app plugins, AI skills, and appearance themes in one place—with one-click remote installs, ready-to-use official offline bundles, local package import, and developer hot reload.</td>
-    <td width="50%" valign="top"><img src=".github/assets/feature-notes.png" alt="Built-in Notes side-by-side split editing view with multi-tab comparison and structured rich-text formatting"><br><b>Pure Markdown Notes · Split-Pane Workflow</b><br>Lossless switching between rich text and raw Markdown, with side-by-side split tabs, nested folders and cascading trash, callouts, tables, document outline, external editor writeback, and encrypted private notes.</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src=".github/assets/feature-ai.png" alt="Built-in AI assistant sidebar with active note context awareness, cross-plugin collaboration, and one-click writeback"><br><b>Built-in AI Copilot &amp; Inline AI</b><br>Toggle current-note context and full-vault search independently, invoke skills inline via <code>@</code> / <code>/</code>, collaborate across plugins, and insert or save results as a new note in one click—every write action requires explicit confirmation.</td>
-    <td width="50%" valign="top"><img src=".github/assets/feature-themes.png" alt="Declarative Vermilion Gold appearance theme featuring custom illustrated corner ornaments, warm palette, and Theme Studio access"><br><b>Declarative Themes &amp; Theme Studio</b><br>Switch instantly between curated theme packs with custom artwork, corner ornaments, and frosted-glass surfaces, or customize palettes and generate bespoke styles with AI in the built-in Theme Studio.</td>
-  </tr>
-</table>
+### Extensions Marketplace · Everything Is an Extension
+
+Manage app plugins, AI skills, and appearance themes in one place—with one-click remote installs, ready-to-use official offline bundles, local package import, and developer hot reload.
+
+<p align="center">
+  <img src=".github/assets/feature-marketplace.png" width="100%" alt="Extensions Marketplace discovery view supporting one-click installation of apps, AI skills, and themes alongside local extension management">
+</p>
+
+### Pure Markdown Notes · Split-Pane Workflow
+
+Lossless switching between rich text and raw Markdown, with side-by-side split tabs, nested folders and cascading trash, callouts, tables, document outline, external editor writeback, and encrypted private notes.
+
+<p align="center">
+  <img src=".github/assets/feature-notes.png" width="100%" alt="Built-in Notes side-by-side split editing view with multi-tab comparison and structured rich-text formatting">
+</p>
+
+### Built-in AI Copilot & Inline AI
+
+Toggle current-note context and full-vault search independently, invoke skills inline via `@` / `/`, collaborate across plugins, and insert or save results as a new note in one click—every write action requires explicit confirmation.
+
+<p align="center">
+  <img src=".github/assets/feature-ai.png" width="100%" alt="Built-in AI assistant sidebar with active note context awareness, cross-plugin collaboration, and one-click writeback">
+</p>
+
+### Declarative Themes & Theme Studio
+
+Switch instantly between curated theme packs with custom artwork, corner ornaments, and frosted-glass surfaces, or customize palettes and generate bespoke styles with AI in the built-in Theme Studio.
+
+<p align="center">
+  <img src=".github/assets/feature-themes.png" width="100%" alt="Declarative Vermilion Gold appearance theme featuring custom illustrated corner ornaments, warm palette, and Theme Studio access">
+</p>
 
 - **More Official Extensions to Explore**: Open the Extensions Marketplace for one-click offline installation of **Multi-Ledger Bookkeeper** (single-sentence natural-language entries, Excel/CSV bill import, batch receipt OCR, budgets, and reimbursement reports) and **Official Document Writer** (GB/T 9704-2012 formal Chinese document A4 multi-page layout, AI proofreading, bidirectional `.docx` import/export)—with more waiting to be explored.
 - **Modular Self-Hosted Incremental Sync**: Selectively sync note folders, workspace settings, and per-plugin data; concurrent edits automatically preserve conflict copies instead of forcefully overwriting database files.
@@ -82,44 +103,6 @@ Universal Office collects and uploads zero telemetry, requires no account regist
 - **Offline by Default**: Daily writing, full-text search, and offline extensions run entirely on local SQLite.
 - **Keys Never Stored in Frontend Storage**: All LLM API keys are stored securely in the OS keychain (Windows Credential Manager / macOS Keychain).
 - **On-Demand Networking & End-to-End Encryption**: Network requests occur only when you explicitly invoke a cloud LLM, connect a self-hosted sync backend, or download extensions from the remote marketplace. Sync supports optional `UOE1` (PBKDF2-HMAC-SHA256 + AES-256-GCM) end-to-end encryption.
-
-## FAQ
-
-<details>
-<summary><b>Are there any restrictions on using Universal Office personally or inside a company under AGPL-3.0?</b></summary>
-
-None at all. AGPL-3.0 only requires sharing your source modifications if you **modify and redistribute** the software, or **deploy a modified version as a network service** for others. Normal personal or internal business use carries zero obligations.
-
-</details>
-
-<details>
-<summary><b>Do third-party extensions I build for Universal Office also have to be licensed under AGPL-3.0?</b></summary>
-
-No. The official extension SDK [`@uoffice/plugin-sdk`](packages/plugin-sdk/LICENSE) is independently licensed under the **MIT** license. Standalone third-party extensions built on the official SDK (app plugins `.uop`, AI skills `SKILL.md`, and theme packs) are not subject to the host's copyleft and may use any open-source or commercial license.
-
-</details>
-
-<details>
-<summary><b>What should I do if Windows SmartScreen or macOS warns "unidentified developer" or "app is damaged"?</b></summary>
-
-Current releases do not yet include a commercial code-signing certificate or Apple notarization:
-
-- **Windows**: If SmartScreen displays "Windows protected your PC", click **"More info" → "Run anyway"**.
-- **macOS**: After dragging `Universal Office.app` into Applications, run this command once in Terminal to remove the quarantine attribute:
-  ```bash
-  xattr -cr "/Applications/Universal Office.app"
-  ```
-
-Every release includes a `SHA256SUMS.txt` file on GitHub Releases so you can verify package integrity.
-
-</details>
-
-<details>
-<summary><b>Which Linux distributions are supported? Can it run on older systems?</b></summary>
-
-Current Linux builds require **`libwebkit2gtk-4.1-0`** and **`glibc >= 2.35`**, supporting Ubuntu 22.04+, Debian 12+, Deepin 23, UOS V25, and newer Kylin releases. Older systems such as UOS V20 (Debian 10 / `glibc 2.28`) and Kylin V10 SP1 are **not currently supported**.
-
-</details>
 
 ## Acknowledgements
 

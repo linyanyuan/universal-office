@@ -32,7 +32,7 @@
 | **Linux (x64 / ARM64)** | `*.deb` · `*.rpm` · `*.AppImage` | 适用于 `glibc >= 2.35` 与 WebKitGTK 4.1 发行版 |
 | **Android** | `*-arm64.apk` · `*-universal.apk` · `*-x86_64.apk` | 常规安卓手机优先选 `arm64`，支持 Android 15+ 16 KB 页对齐 |
 
-[全部历史版本](https://github.com/linyanyuan/universal-office/releases) · [SHA-256 校验文件](https://github.com/linyanyuan/universal-office/releases/latest) · [更新日志](CHANGELOG.md) · [首次启动与系统说明](#常见问题)
+[全部历史版本](https://github.com/linyanyuan/universal-office/releases) · [SHA-256 校验文件](https://github.com/linyanyuan/universal-office/releases/latest) · [更新日志](CHANGELOG.md)
 
 </div>
 
@@ -60,16 +60,37 @@
 
 如果 Universal Office 对你有帮助，欢迎点一颗 ⭐ 让更多人发现它。
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src=".github/assets/feature-marketplace.png" alt="扩展市场发现页，支持应用、AI 技能与外观主题的一键安装及本地扩展管理"><br><b>扩展市场 · 一切皆扩展</b><br>统一管理应用插件、AI 技能与外观主题，支持远程市场一键安装、官方离线包即装即用、本地包导入与开发者热重载。</td>
-    <td width="50%" valign="top"><img src=".github/assets/feature-notes.png" alt="内置笔记本左右分屏协同编辑视图，支持多标签页对照与结构化富文本排版"><br><b>纯 Markdown 笔记本 · 分屏协同</b><br>富文本与 Markdown 源码无损双模切换，支持左右分屏多标签、多级目录与级联回收站、Callout、表格、大纲、外部编辑器回写及私密笔记加密。</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src=".github/assets/feature-ai.png" alt="内置 AI 助手侧边栏，支持感知当前笔记上下文、跨插件联动与结果一键回写"><br><b>内置 AI 副驾与原地 AI</b><br>独立开关当前笔记上下文与全库检索，输入框 <code>@</code> / <code>/</code> 随时挂载技能，支持跨插件协同与结果一键插入/存为新笔记；写操作必弹安全确认卡片。</td>
-    <td width="50%" valign="top"><img src=".github/assets/feature-themes.png" alt="声明式外观主题朱韵鎏金效果，展示定制插画角饰、暖色调界面及主题工坊入口"><br><b>声明式外观主题与主题工坊</b><br>一键切换多款带定制插画、角标装饰与毛玻璃质感的主题包，也可在内置主题工坊中自由微调配色或用 AI 生成专属风格。</td>
-  </tr>
-</table>
+### 扩展市场 · 一切皆扩展
+
+统一管理应用插件、AI 技能与外观主题，支持远程市场一键安装、官方离线包即装即用、本地包导入与开发者热重载。
+
+<p align="center">
+  <img src=".github/assets/feature-marketplace.png" width="100%" alt="扩展市场发现页，支持应用、AI 技能与外观主题的一键安装及本地扩展管理">
+</p>
+
+### 纯 Markdown 笔记本 · 分屏协同
+
+富文本与 Markdown 源码无损双模切换，支持左右分屏多标签、多级目录与级联回收站、Callout、表格、大纲、外部编辑器回写及私密笔记加密。
+
+<p align="center">
+  <img src=".github/assets/feature-notes.png" width="100%" alt="内置笔记本左右分屏协同编辑视图，支持多标签页对照与结构化富文本排版">
+</p>
+
+### 内置 AI 副驾与原地 AI
+
+独立开关当前笔记上下文与全库检索，输入框 `@` / `/` 随时挂载技能，支持跨插件协同与结果一键插入/存为新笔记；写操作必弹安全确认卡片。
+
+<p align="center">
+  <img src=".github/assets/feature-ai.png" width="100%" alt="内置 AI 助手侧边栏，支持感知当前笔记上下文、跨插件联动与结果一键回写">
+</p>
+
+### 声明式外观主题与主题工坊
+
+一键切换多款带定制插画、角标装饰与毛玻璃质感的主题包，也可在内置主题工坊中自由微调配色或用 AI 生成专属风格。
+
+<p align="center">
+  <img src=".github/assets/feature-themes.png" width="100%" alt="声明式外观主题朱韵鎏金效果，展示定制插画角饰、暖色调界面及主题工坊入口">
+</p>
 
 - **更多官方扩展等你探索**：打开扩展市场即可离线一键安装**多账本记账本**（一句话自然语言快记、Excel/CSV 账单导入、批量小票 OCR、预算与报销报表）与**公文写作助手**（GB/T 9704-2012 红头公文 A4 多页排版、AI 校对、`.docx` 双向导入导出），更多惊喜留给你亲自体验。
 - **模块化自托管增量同步**：可按需分别同步笔记目录、工作区配置与各插件数据，并发编辑自动保留冲突副本，绝不暴力覆盖数据库文件。
@@ -82,44 +103,6 @@ Universal Office 不收集也不上传任何遥测数据，不需要注册账号
 - **默认离线运行**：日常写作、全文检索与离线扩展全部在本地 SQLite 中完成。
 - **密钥不落盘前端**：所有大模型 API 密钥均托管在操作系统钥匙串（Windows 凭据管理器 / macOS 钥匙串）中。
 - **按需联网与端到端加密**：仅在你主动调用云端大模型、连接自托管同步服务或从远程市场下载扩展时联网；同步支持可选 `UOE1`（PBKDF2-HMAC-SHA256 + AES-256-GCM）端到端加密。
-
-## 常见问题
-
-<details>
-<summary><b>使用 AGPL-3.0 协议，我个人或公司日常办公使用有什么限制吗？</b></summary>
-
-没有任何限制。AGPL-3.0 仅在你**修改源码并重新分发**，或将修改后的版本**部署为在线网络服务供他人使用**时要求开源修改内容；个人或公司内部正常下载使用不附带任何义务。
-
-</details>
-
-<details>
-<summary><b>我为 Universal Office 开发的第三方扩展也必须使用 AGPL-3.0 吗？</b></summary>
-
-不需要。官方扩展接口包 [`@uoffice/plugin-sdk`](packages/plugin-sdk/LICENSE) 独立采用 **MIT** 协议，你基于官方 SDK 开发的第三方独立扩展（应用插件 `.uop`、AI 技能 `SKILL.md`、外观主题包）不受宿主协议传染，可自由选择任意开源或商业许可证。
-
-</details>
-
-<details>
-<summary><b>Windows SmartScreen 或 macOS 提示“无法验证开发者 / 已损坏”怎么办？</b></summary>
-
-当前版本暂未购置商业代码签名证书与 Apple 公证：
-
-- **Windows**：若 SmartScreen 弹出「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可。
-- **macOS**：将 `Universal Office.app` 拖入「应用程序」后，在终端执行一次以下命令解除隔离属性即可正常打开：
-  ```bash
-  xattr -cr "/Applications/Universal Office.app"
-  ```
-
-每次发布均在 Releases 页面附带 `SHA256SUMS.txt`，可用于核验安装包完整性。
-
-</details>
-
-<details>
-<summary><b>Linux 支持哪些发行版？老旧信创系统能否运行？</b></summary>
-
-当前 Linux 安装包依赖 **`libwebkit2gtk-4.1-0`** 与 **`glibc >= 2.35`**，支持 Ubuntu 22.04+、Debian 12+、Deepin 23、统信 UOS V25 及新版麒麟系统；**暂不支持**统信 UOS V20（Debian 10 / `glibc 2.28`）与老版本银河麒麟 V10 SP1。
-
-</details>
 
 ## 社区致谢
 
