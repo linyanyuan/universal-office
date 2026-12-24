@@ -3126,7 +3126,7 @@ export const tauriBridge = {
     const raw = await invokeOrFallback<
       Partial<SystemInfo> & { appName?: string; arch?: string }
     >("system_get_info", undefined, () => ({
-      appVersion: "0.3.0",
+      appVersion: "0.3.1",
       platform: fallbackPlatform,
       vaultPath: `${simActiveDir}${fallbackSep}data`,
       dataDir: simActiveDir,
@@ -3139,7 +3139,7 @@ export const tauriBridge = {
     const sep = (raw.dataDir ?? "").includes("\\") ? "\\" : "/";
     const baseDir = raw.dataDir ?? simActiveDir;
     return {
-      appVersion: raw.appVersion ?? "0.3.0",
+      appVersion: raw.appVersion ?? "0.3.1",
       platform: (raw.platform as Platform) ?? fallbackPlatform,
       dataDir: baseDir,
       vaultPath: raw.vaultPath ?? `${baseDir}${sep}data`,
@@ -3775,7 +3775,7 @@ export const tauriBridge = {
         customMirrorUrl: customMirrorUrl ?? null,
       });
     }
-    const currentVersion = "0.3.0";
+    const currentVersion = "0.3.1";
     const now = Date.now();
     const fallbackResult: UpdateCheckResult = {
       currentVersion,

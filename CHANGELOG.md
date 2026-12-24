@@ -5,6 +5,25 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-24
+
+### Added
+- **In-App Secure Update Checker & Push Notification**:
+  - Rust updater engine (`crates/office-core/src/updater.rs`) with dual-source detection (official mirror `latest.json` with automatic fallback to GitHub Releases API) reusing Windows registry system proxy + direct fallback.
+  - Security-hardened download & apply pipeline: per-hop manual redirect allowlist scoped to `linyanyuan/universal-office`, checked-asset binding, fail-closed `SHA256SUMS.txt` verification, pre-install TOCTOU re-hashing + PE `MZ` header check, SQLite WAL checkpointing before exit, and staged same-volume Windows portable self-replacement with rollback.
+  - Non-intrusive desktop & mobile UX: post-boot silent check, Focus-Mode-aware `UpdateModal` with structured safe Markdown release notes, in-place download/verification progress, skip-version & release-channel controls, StatusBar/ActivityRail badges, Settings "About & Updates" section, and mobile "My" tab update badge & check row.
+  - Multi-platform release workflow now automatically generates and publishes `latest.json` alongside `SHA256SUMS.txt`.
+- **Extensions Marketplace "My Works" Workbench**:
+  - Decoupled published extensions into a dedicated 4th tab (**My Works**) in Developer Hub with attention dot badge, status/kind/keyword filters, Portal sort menu, compact List / Grid view toggle, theme palette swatches, pagination, Portal overflow menu, and Portal unpublish confirmation modal.
+
+### Changed
+- **Unified System Sidebar Width (`236px`)**: Aligned Extensions Marketplace left navigation sidebar (`208px` → `236px`), padding, pill search box, and nav typography with System Settings to eliminate layout shift when switching views.
+- **Built-in Notes Collapsible & Resizable Sidebar**: Moved collapse button (`PanelLeftClose`) inside the sidebar search header when expanded and show expand button (`PanelLeftOpen`) on the editor header only when collapsed (`Ctrl+Shift+B` / `⌘⇧B`), with smooth width transition, `inert` focus isolation, and Pointer Events drag-to-resize (`210px–380px`, snap-collapse `<130px`, double-click reset, narrow-viewport protection).
+- **Documentation & License**: Refreshed multilingual product-focused READMEs with full-width lossless screenshots and switched the main application license to GNU AGPL-3.0 (keeping `@uoffice/plugin-sdk` under MIT).
+
+### Fixed
+- Excluded `linuxdeploy` temporary files from Linux AppImage bundle collection in CI release workflow.
+
 ## [0.3.0] - 2026-12-24
 
 First public multi-platform release of **Universal Office** (Windows, macOS, Linux x64/ARM64, and Android).

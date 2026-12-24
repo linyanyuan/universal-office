@@ -178,7 +178,7 @@ export function MobileMyView() {
   };
 
   const localeShortLabel = locale === "en-US" ? "English" : "简体中文";
-  const appVersion = systemInfo.appVersion || "0.3.0";
+  const appVersion = systemInfo.appVersion || "0.3.1";
   const hasUpdateBadge =
     updaterStatus === "ready" ||
     isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
@@ -231,7 +231,7 @@ export function MobileMyView() {
           </h1>
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[12px] text-[#8D94A2] dark:text-[#707786] uo-tabular">
-              Universal Office {systemInfo.appVersion || "0.3.0"}
+              Universal Office {systemInfo.appVersion || "0.3.1"}
             </span>
             <button
               type="button"
