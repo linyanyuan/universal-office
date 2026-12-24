@@ -1,232 +1,132 @@
-# Universal Office
+<p align="center"><img src="apps/universal-office/public/app-icon.svg" width="96" alt="Universal Office 图标"></p>
 
-Local-first, microkernel cross-platform workspace combining a pure Markdown notebook, 3-kind Extensions Marketplace (Apps / AI Skills / Themes), built-in AI Copilot, and modular self-hosted incremental sync.
+<h1 align="center">Universal Office（万能办公）</h1>
 
-[![Latest Release](https://img.shields.io/github/v/release/linyanyuan/universal-office?color=blue)](https://github.com/linyanyuan/universal-office/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/linyanyuan/universal-office/total)](https://github.com/linyanyuan/universal-office/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tauri 2](https://img.shields.io/badge/Tauri-2.x-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
-[![Rust 2021](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f)](#download--install)
+<p align="center"><b>一切皆扩展的本地优先跨平台办公工作台。</b><br>
+以极简微内核承载笔记本、AI 副驾与三类扩展生态——应用、AI 技能、外观主题按需装配，离线可用，数据只属于你。</p>
 
-**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Русский](README.ru.md)
+<p align="center">
+  <a href="https://github.com/linyanyuan/universal-office/releases/latest"><img src="https://img.shields.io/github/v/release/linyanyuan/universal-office?label=%E7%89%88%E6%9C%AC&color=2563eb" alt="最新版本"></a>
+  <a href="https://github.com/linyanyuan/universal-office/stargazers"><img src="https://img.shields.io/github/stars/linyanyuan/universal-office?style=flat&label=Stars&color=2563eb" alt="GitHub Stars"></a>
+  <a href="https://github.com/linyanyuan/universal-office/releases"><img src="https://img.shields.io/github/downloads/linyanyuan/universal-office/total?label=%E4%B8%8B%E8%BD%BD&color=2563eb" alt="总下载量"></a>
+  <a href="#下载与安装"><img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2563eb" alt="支持平台"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-AGPL--3.0-2563eb" alt="AGPL-3.0"></a>
+</p>
 
----
+<p align="center"><b>简体中文</b> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.ru.md">Русский</a></p>
 
-## Overview
+<p align="center">
+  <img src=".github/assets/hero.png" alt="Universal Office 桌面端主界面，展示五区布局、多插件标签页与富文本/Markdown 双模笔记本">
+</p>
 
-Universal Office keeps the host shell lean: a Tauri 2 desktop and mobile wrapper, a Rust core (`crates/office-core`) handling SQLite/FTS5 storage, incremental sync, OS keyring secrets, and streaming HTTP proxying, and a plugin runtime loading `.uop` packages over `uplugin://`. All office modules—including **Notes**, **Ledger**, and **Official Doc**—are built on `@uoffice/plugin-sdk` and can be enabled, disabled, or uninstalled independently.
+<div align="center">
 
-Core reading, writing, and full-text search run offline against local SQLite storage. Network access is only used when invoking cloud LLM APIs, syncing with a remote target, or fetching packages from the remote Extensions Marketplace.
+## 下载与安装
 
-## Download & Install
+前往 **[GitHub Releases（最新版）](https://github.com/linyanyuan/universal-office/releases/latest)** 下载对应平台的安装包、免安装便携版与完整性校验文件：
 
-Grab the latest installers, portable binaries, and checksums from **[GitHub Releases (Latest)](https://github.com/linyanyuan/universal-office/releases/latest)**.
-
-| Platform | Package / Artifact | Notes |
+| 平台 | 推荐产物 | 说明 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `*_x64-setup.exe` / `*_x64_en-US.msi` | Standard desktop installers (NSIS / MSI) |
-| **Windows Portable (x64)** | `*_x64-portable.exe` | Single-file portable executable, no installation required |
-| **macOS (Apple Silicon)** | `*_aarch64.dmg` | Native build for M1 / M2 / M3 / M4 Macs |
-| **macOS (Intel)** | `*_x64.dmg` | Build for Intel x86_64 Macs |
-| **Linux (x64)** | `*_amd64.deb` / `*.x86_64.rpm` / `*_amd64.AppImage` | Ubuntu 22.04+, Debian 12+, Deepin 23, UOS V25, newer Kylin |
-| **Linux (ARM64)** | `*_arm64.deb` / `*.aarch64.rpm` / `*_aarch64.AppImage` | ARM64 Linux distros meeting `glibc >= 2.35` & WebKitGTK 4.1 |
-| **Android** | `*-arm64.apk` / `*-universal.apk` / `*-x86_64.apk` | Use `arm64` for most phones; `x86_64` for emulators |
-| **Checksums** | `SHA256SUMS.txt` | Verify download integrity across all release assets |
+| **Windows (x64)** | `*_x64-setup.exe` · `*_x64_en-US.msi` · `*_x64-portable.exe` | 标准安装版（NSIS / MSI）与单文件免安装便携版 |
+| **macOS** | `*_aarch64.dmg` · `*_x64.dmg` | Apple Silicon（M1–M4）与 Intel 原生版本 |
+| **Linux (x64 / ARM64)** | `*.deb` · `*.rpm` · `*.AppImage` | 适用于 `glibc >= 2.35` 与 WebKitGTK 4.1 发行版 |
+| **Android** | `*-arm64.apk` · `*-universal.apk` · `*-x86_64.apk` | 常规安卓手机优先选 `arm64`，支持 Android 15+ 16 KB 页对齐 |
+
+[全部历史版本](https://github.com/linyanyuan/universal-office/releases) · [SHA-256 校验文件](https://github.com/linyanyuan/universal-office/releases/latest) · [更新日志](CHANGELOG.md) · [首次启动与系统说明](#常见问题)
+
+</div>
+
+> [!TIP]
+> **纯净首次启动**：全新安装默认仅启用内置**笔记本**，保持工作台清爽轻快。点击左侧活动栏底部**「扩展市场」**，即可一键离线安装官方**多账本记账本**与**公文写作助手**，或按需发现更多应用、AI 技能与外观主题。
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>一切皆扩展</h3>应用 · AI 技能 · 外观主题<br><sub>按需装卸，本体永不臃肿</sub></td>
+    <td align="center" width="25%"><h3>本地优先</h3>离线 SQLite 全文检索<br><sub>笔记与密钥完全留在本地</sub></td>
+    <td align="center" width="25%"><h3>AI 原生</h3>内置副驾 + 原地 AI<br><sub>支持本地模型与 CLI 订阅复用</sub></td>
+    <td align="center" width="25%"><h3>0 账号 0 遥测</h3>无广告、无强制登录<br><sub>支持自托管 E2EE 增量同步</sub></td>
+  </tr>
+</table>
+
+## 核心体验
+
+为什么是「一切皆扩展」？
+
+- **微内核零臃肿**：工作台宿主只提供窗口、多标签、权限沙箱与本地存储，连笔记本、记账本、公文写作助手在内都是独立扩展，不需要的模块随时关闭或卸载。
+- **三类一等扩展**：除了功能型**应用插件（`.uop`）**，还可以一键安装零脚本纯文本 **AI 技能（`SKILL.md`）** 与支持插画背景、角饰和毛玻璃质感的**声明式外观主题包**。
+- **自由接入你的 AI**：支持主流云端大模型、自动发现本地 Ollama / LM Studio，还支持免 API Key 复用本机已安装的 **Claude Code**、**Codex**、**Gemini CLI** 订阅。
+- **数据完全自主**：实体级增量同步，支持本地同步文件夹（纯 Markdown + YAML）、WebDAV 与 S3 兼容对象存储，并可选端到端加密。
+- **顺手的桌面效率**：无边框多标签工作区、可拖拽活动栏、命令面板（`Ctrl/Cmd+K`）、自适应快捷圆盘、系统托盘与原生透明置顶浮窗。
+
+如果 Universal Office 对你有帮助，欢迎点一颗 ⭐ 让更多人发现它。
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src=".github/assets/feature-marketplace.png" alt="扩展市场发现页，支持应用、AI 技能与外观主题的一键安装及本地扩展管理"><br><b>扩展市场 · 一切皆扩展</b><br>统一管理应用插件、AI 技能与外观主题，支持远程市场一键安装、官方离线包即装即用、本地包导入与开发者热重载。</td>
+    <td width="50%" valign="top"><img src=".github/assets/feature-notes.png" alt="内置笔记本左右分屏协同编辑视图，支持多标签页对照与结构化富文本排版"><br><b>纯 Markdown 笔记本 · 分屏协同</b><br>富文本与 Markdown 源码无损双模切换，支持左右分屏多标签、多级目录与级联回收站、Callout、表格、大纲、外部编辑器回写及私密笔记加密。</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src=".github/assets/feature-ai.png" alt="内置 AI 助手侧边栏，支持感知当前笔记上下文、跨插件联动与结果一键回写"><br><b>内置 AI 副驾与原地 AI</b><br>独立开关当前笔记上下文与全库检索，输入框 <code>@</code> / <code>/</code> 随时挂载技能，支持跨插件协同与结果一键插入/存为新笔记；写操作必弹安全确认卡片。</td>
+    <td width="50%" valign="top"><img src=".github/assets/feature-themes.png" alt="声明式外观主题朱韵鎏金效果，展示定制插画角饰、暖色调界面及主题工坊入口"><br><b>声明式外观主题与主题工坊</b><br>一键切换多款带定制插画、角标装饰与毛玻璃质感的主题包，也可在内置主题工坊中自由微调配色或用 AI 生成专属风格。</td>
+  </tr>
+</table>
+
+- **更多官方扩展等你探索**：打开扩展市场即可离线一键安装**多账本记账本**（一句话自然语言快记、Excel/CSV 账单导入、批量小票 OCR、预算与报销报表）与**公文写作助手**（GB/T 9704-2012 红头公文 A4 多页排版、AI 校对、`.docx` 双向导入导出），更多惊喜留给你亲自体验。
+- **模块化自托管增量同步**：可按需分别同步笔记目录、工作区配置与各插件数据，并发编辑自动保留冲突副本，绝不暴力覆盖数据库文件。
+- **桌面与移动协同**：桌面端提供透明置顶浮窗、开机自启与便携版路径自修复；Android 端提供响应式移动体验，方便随时查阅与记录。
+
+## 隐私与数据主权
+
+Universal Office 不收集也不上传任何遥测数据，不需要注册账号，也没有任何广告。
+
+- **默认离线运行**：日常写作、全文检索与离线扩展全部在本地 SQLite 中完成。
+- **密钥不落盘前端**：所有大模型 API 密钥均托管在操作系统钥匙串（Windows 凭据管理器 / macOS 钥匙串）中。
+- **按需联网与端到端加密**：仅在你主动调用云端大模型、连接自托管同步服务或从远程市场下载扩展时联网；同步支持可选 `UOE1`（PBKDF2-HMAC-SHA256 + AES-256-GCM）端到端加密。
+
+## 常见问题
 
 <details>
-<summary><strong>First-Launch Tips &amp; Platform Compatibility (Read Before Installing)</strong></summary>
+<summary><b>使用 AGPL-3.0 协议，我个人或公司日常办公使用有什么限制吗？</b></summary>
 
-- **Pure First-Run Experience**: Fresh installations start cleanly with only the core **Notes** plugin enabled. Open **Extensions Marketplace** (bottom-left sidebar) to install official **Ledger** and **Official Doc** offline in one click.
-- **Windows SmartScreen**: Releases are currently unsigned with commercial certificates. If SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway**.
-- **macOS Gatekeeper (Unsigned App)**: After dragging `Universal Office.app` into `/Applications`, run the following command once in Terminal to clear the quarantine attribute:
-  ```bash
-  xattr -cr "/Applications/Universal Office.app"
-  ```
-- **Linux Compatibility**: Built on Tauri 2, requiring **`libwebkit2gtk-4.1-0`** and **`glibc >= 2.35`** (supported on Ubuntu 22.04+, Debian 12+, Deepin 23, UOS V25, and newer Kylin releases). **NOT supported on UOS V20 (Debian 10 / glibc 2.28) or legacy Kylin V10 SP1**—support for legacy domestic Linux distributions via a dedicated Electron shell is on the roadmap.
-- **Android**: Enable installing apps from unknown sources. Mobile uses API-key mode for AI providers (desktop overlay windows and local CLI proxies are desktop-only).
+没有任何限制。AGPL-3.0 仅在你**修改源码并重新分发**，或将修改后的版本**部署为在线网络服务供他人使用**时要求开源修改内容；个人或公司内部正常下载使用不附带任何义务。
 
 </details>
 
-## Features (`v0.3.0`)
+<details>
+<summary><b>我为 Universal Office 开发的第三方扩展也必须使用 AGPL-3.0 吗？</b></summary>
 
-### Microkernel Host Shell
-- **Multi-Tab Frameless Workspace**: Drag-reorderable activity rail (Pointer Events), unified shortcut registry (`Ctrl+Tab` tab cycling, `Ctrl+W` close tab, `Ctrl/Cmd+K` command palette), adaptive radial quick-action ring, and status bar.
-- **Desktop Integration**: System tray, autostart with automatic portable executable path repair, window geometry persistence, and zero-flash startup.
-- **Transparent Always-on-Top Overlays (`ui:overlay-window`)**: Native frameless transparent overlay window capability for desktop widgets and utility plugins.
-- **Bilingual UI & Mobile Shell**: Live `zh-CN` / `en-US` switching (propagated to plugins via `onLocaleChange`), plus a responsive Tauri 2 Android shell with 16 KB page-size alignment for Android 15+.
+不需要。官方扩展接口包 [`@uoffice/plugin-sdk`](packages/plugin-sdk/LICENSE) 独立采用 **MIT** 协议，你基于官方 SDK 开发的第三方独立扩展（应用插件 `.uop`、AI 技能 `SKILL.md`、外观主题包）不受宿主协议传染，可自由选择任意开源或商业许可证。
 
-### Core Built-in & Official Offline Extensions
-- **Notes (`com.uoffice.notes`, core built-in)** — Pure Markdown editor powered by Tiptap v3 with lossless WYSIWYG/source roundtrip, split-pane multi-tab editing, tab drag & context menu, nested folders with cascading trash/restore, tags, outline, version history, callouts, GFM tables, slash commands, find/replace, external editor open & writeback, and PBKDF2 + AES-256-GCM private-note encryption.
-- **Ledger (`com.uoffice.ledger`, official offline package in Marketplace)** — Multi-book income/expense tracking, natural-language quick entry, pure-JS `.xlsx` & GBK CSV bill import, batch receipt OCR, budgets, reimbursement workflows, analytics, and authorized cross-plugin read access from Notes.
-- **Official Doc (`com.uoffice.official-doc`, official offline package in Marketplace)** — GB/T 9704-2012 Chinese official document formatting with one-click typesetting, A4 multi-page layout & pagination, 4 decoupled font variables, red-header preview, AI proofreading, `.docx` import/export, and multi-source reference upload.
-- **Repository Sample Plugins** — Includes `plugins/sample-pomodoro` (`com.uoffice.pomodoro`, local Pomodoro timer with AI tools/skills) and `plugins/sample-theme-bamboo` (`com.uoffice.theme.bamboo-paper`, declarative eye-care theme pack) as reference implementations.
+</details>
 
-### Extensions Marketplace (3 Kinds) & Theme Studio
-- **Apps (`kind: "plugin"`)** — Standard `.uop` (ZIP) bundles loaded via `uplugin://`, sharing a single host React/SDK instance (`globalThis.__UOFFICE_SHARED__`) under least-privilege manifest permissions (`storage:self`, `files:*`, `ai:*`, `ui:overlay-window`, `net:http:<domain>`, `cross-plugin:<id>:<scope>`).
-- **AI Skills (`kind: "skill"`)** — Zero-script pure Markdown (`SKILL.md`) skill packages mounted in AI Copilot's global skill pool with progressive disclosure, `@` / `/` explicit composer attachment, and per-skill toggles.
-- **Theme Packs (`kind: "theme"`) & Theme Studio** — Declarative theme packs supporting custom artwork backgrounds, corner decorations, and glass surfaces; paired with the Appearance Gallery and an open-canvas Theme Studio featuring AI palette and SVG icon generation.
-- **Distribution & Moderation Pipeline** — Remote registry fetching with SHA-256 integrity verification, local `.uop` / `SKILL.md` / directory import, developer hot-reload, community submission gateway, and moderation workflow.
+<details>
+<summary><b>Windows SmartScreen 或 macOS 提示“无法验证开发者 / 已损坏”怎么办？</b></summary>
 
-### Built-in AI Copilot & Inline AI
-- **Pi Agent Runtime (`@mariozechner/pi-agent-core`)** — Streaming SSE proxied via Rust (`reqwest` + `rustls`), supporting OpenAI-compatible endpoints (DeepSeek, OpenAI, DashScope, Zhipu GLM, Moonshot, SiliconFlow, OpenRouter, or custom URLs), Anthropic Messages, and Google Gemini.
-- **Local LLM & BYOS CLI Proxy** — Automatic discovery for local Ollama / LM Studio instances, plus a keyless native CLI subscription proxy (BYOS) reusing locally installed **Claude Code**, **Codex**, or **Gemini CLI**.
-- **Security & Orthogonal Context** — API secrets live in the OS keyring (`windows-native` / `apple-native`), never in frontend storage; active-page context and full-vault FTS5 search toggle independently; `write` and `destructive` tool calls require explicit confirmation cards.
-- **Stateless Multimodal Inline AI** — Trigger instant AI actions directly on selected text, table ranges, and images without polluting main chat history.
+当前版本暂未购置商业代码签名证书与 Apple 公证：
 
-### Modular Self-Hosted Incremental Sync
-- **Three Backends (`crates/office-core/src/sync/`)** — Entity-level 3-way sync (never raw `.db` copying) across:
-  - **Local Folder**: Atomic human-readable Markdown + YAML frontmatter (compatible with Syncthing and cloud drives).
-  - **WebDAV**
-  - **S3-Compatible Object Storage** (pure Rust SigV4 signing, zero OpenSSL dependency).
-- **Modular Scopes & Optional E2EE** — Independently sync Notes & Folders, workspace profile, and per-app plugin KV/L2 data merges; enable optional end-to-end encryption (`UOE1`: PBKDF2-HMAC-SHA256 + AES-256-GCM) including encrypted AI secrets; reconcile installed extensions across devices and preserve concurrent edits as conflict copies.
+- **Windows**：若 SmartScreen 弹出「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可。
+- **macOS**：将 `Universal Office.app` 拖入「应用程序」后，在终端执行一次以下命令解除隔离属性即可正常打开：
+  ```bash
+  xattr -cr "/Applications/Universal Office.app"
+  ```
 
-## Repository Layout
+每次发布均在 Releases 页面附带 `SHA256SUMS.txt`，可用于核验安装包完整性。
 
-```text
-universal-office/
-├── .github/
-│   ├── release-notes/             # Versioned GitHub Release notes (e.g. v0.3.0.md)
-│   └── workflows/release.yml      # Multi-platform CI/CD release pipeline
-├── apps/universal-office/         # Tauri 2 shell + React 19 frontend
-│   ├── src/                       # Shell UI, plugin runtime, AI Copilot, Theme Studio, stores, i18n
-│   └── src-tauri/                 # Tauri commands, uplugin://, overlay windows, tray, Android gen
-├── crates/office-core/            # Rust core: SQLite/FTS5, sync, LLM/CLI proxy, keyring, plugins
-├── packages/
-│   ├── plugin-sdk/                # @uoffice/plugin-sdk, types, testing helper, manifest schema
-│   └── ui-tokens/                 # Shared --uo-* CSS design tokens
-├── plugins/
-│   ├── builtin-notes/             # com.uoffice.notes (core built-in)
-│   ├── sample-ledger/             # com.uoffice.ledger (official offline bundle)
-│   ├── sample-official-doc/       # com.uoffice.official-doc (official offline bundle)
-│   ├── sample-pomodoro/           # com.uoffice.pomodoro (reference app plugin)
-│   └── sample-theme-bamboo/       # com.uoffice.theme.bamboo-paper (reference theme pack)
-├── registry/                      # Extensions Marketplace registry index, scripts & Worker gateway
-├── scripts/
-│   └── uoffice-plugin-cli.mjs     # Zero-dependency init / validate / pack CLI
-├── templates/plugin-starter/      # Starter template for external .uop plugins
-├── docs/                          # Architecture, design, and plugin docs (Chinese)
-└── CHANGELOG.md                   # Release changelog
-```
+</details>
 
-## Tech Stack
+<details>
+<summary><b>Linux 支持哪些发行版？老旧信创系统能否运行？</b></summary>
 
-| Layer | Technologies |
-| :--- | :--- |
-| Desktop & Mobile Shell | Tauri 2, WebView2 (Windows) / WKWebView (macOS) / WebKitGTK 4.1 (Linux) / Android WebView |
-| Core Backend | Rust (2021), `rusqlite` (bundled SQLite + FTS5), `reqwest` (`rustls`, `socks`), `aes-gcm`, `pbkdf2`, `keyring` |
-| Frontend | React 19, TypeScript 5.7, Vite 6, Tailwind CSS 4, Zustand 5, Tiptap 3 |
-| AI Runtime | `@mariozechner/pi-agent-core`, OpenAI / Anthropic / Gemini streaming SSE + BYOS CLI proxy |
-| Extension Packaging | `.uop` (ZIP), `SKILL.md` (Markdown), declarative `theme/*.json`, ESM + Web APIs / WASM |
+当前 Linux 安装包依赖 **`libwebkit2gtk-4.1-0`** 与 **`glibc >= 2.35`**，支持 Ubuntu 22.04+、Debian 12+、Deepin 23、统信 UOS V25 及新版麒麟系统；**暂不支持**统信 UOS V20（Debian 10 / `glibc 2.28`）与老版本银河麒麟 V10 SP1。
 
-## Getting Started
+</details>
 
-### Prerequisites
-- Node.js 20+ and npm
-- Rust toolchain (stable)
-- Platform dependencies for Tauri 2: see the [Tauri prerequisites guide](https://v2.tauri.app/start/prerequisites/) (Linux requires `libwebkit2gtk-4.1-dev` and `glibc >= 2.35`)
-- For Android builds: Android SDK, NDK, Java JDK 21, and Rust targets `aarch64-linux-android` / `x86_64-linux-android`
+## 社区致谢
 
-### Development
+感谢 [LINUX DO](https://linux.do/)，以及所有贡献代码、反馈与建议的朋友。
 
-```bash
-git clone https://github.com/linyanyuan/universal-office.git
-cd universal-office
-npm install
+## 许可证
 
-# Frontend-only web preview (uses browser fallback where Tauri IPC is unavailable)
-npm run dev
+本项目主体基于 [GNU AGPL-3.0](LICENSE) 协议开源。
 
-# Full desktop app with Rust backend
-npm run tauri:dev
-```
-
-### Build
-
-```bash
-# Typecheck and build frontend assets
-npm run typecheck
-npm run build
-
-# Tauri desktop installers (MSI/NSIS, DMG, DEB/RPM/AppImage)
-npm run tauri:build
-
-# Windows portable single executable (no MSI/NSIS bundle)
-cd apps/universal-office && npx tauri build --no-bundle
-
-# Android APKs (aarch64, x86_64)
-npm run tauri:android:build
-```
-
-Note: `.cargo/config.toml` enables 16 KB page-size alignment (`max-page-size=16384`) for Android 15+ compatibility.
-
-### Checks and Tests
-
-```bash
-npx tsc --noEmit -p packages/plugin-sdk/tsconfig.json
-npx tsc --noEmit -p plugins/builtin-notes/tsconfig.json
-npx tsc --noEmit -p plugins/sample-ledger/tsconfig.json
-npx tsc --noEmit -p plugins/sample-official-doc/tsconfig.json
-npx tsc --noEmit -p plugins/sample-pomodoro/tsconfig.json
-npm run typecheck --workspace=@uoffice/app
-npm run build
-cargo test -p office-core --lib
-cargo check --workspace
-```
-
-## Plugin Development
-
-Use the zero-dependency CLI in `scripts/uoffice-plugin-cli.mjs` to scaffold, validate, and pack a `.uop` plugin from `templates/plugin-starter/`:
-
-```bash
-# 1. Scaffold (my-plugins/ is ignored by .gitignore)
-npm run plugin:init -- my-plugins/kanban --id com.example.kanban --name "Kanban"
-
-# 2. Install and build inside the plugin directory
-cd my-plugins/kanban && npm install && npm run typecheck && npm run build && cd ../..
-
-# 3. Validate manifest, SKILL.md frontmatter, and forbidden Node.js imports
-npm run plugin:validate -- my-plugins/kanban
-
-# 4. Pack into a .uop archive (prints bundle size and SHA-256)
-npm run plugin:pack -- my-plugins/kanban dist/com.example.kanban-0.1.0.uop
-```
-
-Install the generated `.uop` archive, a standalone `SKILL.md` file, or a local plugin directory via **Extensions Marketplace → Local Import** (with developer hot-reload supported). See [docs/plugin-development-guide.md](docs/plugin-development-guide.md) (Chinese) for the complete `HostContext` API, permissions model, and WebView2 best practices (such as using Pointer Events instead of HTML5 `draggable` and rendering popovers through `createPortal`).
-
-## Documentation
-
-Design and engineering documentation under `docs/` is written in Chinese:
-
-| Document | Description |
-| :--- | :--- |
-| [CHANGELOG.md](CHANGELOG.md) | Release history and `v0.3.0` highlights |
-| [docs/prd.md](docs/prd.md) | Product requirements document |
-| [docs/architecture-and-plugin-sdk.md](docs/architecture-and-plugin-sdk.md) | Microkernel architecture and Plugin SDK protocol |
-| [docs/backend-design.md](docs/backend-design.md) | Rust `office-core` and Tauri 2 IPC design |
-| [docs/frontend-design.md](docs/frontend-design.md) | Desktop layout, state management, and design tokens |
-| [docs/plugin-development-guide.md](docs/plugin-development-guide.md) | Step-by-step `.uop` plugin authoring guide |
-| [docs/theme-plugin-and-marketplace-taxonomy-design.md](docs/theme-plugin-and-marketplace-taxonomy-design.md) | 3-kind Marketplace taxonomy and declarative Theme Pack specification |
-| [docs/plugin-marketplace-deployment.md](docs/plugin-marketplace-deployment.md) | Static registry index, SHA-256 verification, and submission/moderation pipeline |
-| [docs/ai-plugin-prompt-template.md](docs/ai-plugin-prompt-template.md) | AI-assisted plugin generation prompt template |
-
-## Status & Roadmap
-
-**Current Release:** **`v0.3.0`** — first public multi-platform release (see [CHANGELOG.md](CHANGELOG.md)).
-
-- **Shipped in `v0.3.0`:** Microkernel desktop & Android shell, pure first-run Notes + offline Marketplace Ledger & Official Doc bundles, 3-kind Extensions Marketplace (Apps / AI Skills / Theme Packs) & Theme Studio, transparent desktop overlays (`ui:overlay-window`), Pi Agent AI Copilot with local LLM discovery & BYOS CLI proxy, stateless multimodal inline AI, modular self-hosted incremental sync (Local / WebDAV / S3 + optional `UOE1` E2EE), and automated 4-platform GitHub Actions releases.
-- **Planned:**
-  - Dedicated Electron shell build for legacy domestic Linux systems (**UOS V20 / Debian 10 / `glibc 2.28`** and **legacy Kylin V10 SP1**).
-  - iOS platform support.
-  - Commercial desktop code-signing certificates (Windows Authenticode & Apple notarization).
-  - Publishing `@uoffice/plugin-sdk` to npm and a standalone plugin starter repository for external authors.
-
-## Contributing
-
-Issues and pull requests are welcome. Before opening a PR, run the TypeScript, Vite build, and Rust checks in [Checks and Tests](#checks-and-tests), and do not commit secrets, local databases, or built binaries.
-
-## License
-
-Released under the [MIT License](LICENSE).
+扩展接口包 [`packages/plugin-sdk`](packages/plugin-sdk/LICENSE) 独立采用 [MIT License](packages/plugin-sdk/LICENSE)；基于官方 SDK 开发的第三方独立扩展（应用插件、AI 技能、外观主题）可自由选择开源或商业协议，不受宿主 AGPL-3.0 协议限制。

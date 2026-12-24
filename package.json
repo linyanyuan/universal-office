@@ -2,6 +2,7 @@
   "name": "universal-office-monorepo",
   "private": true,
   "version": "0.3.0",
+  "license": "AGPL-3.0-only",
   "workspaces": [
     "packages/*",
     "plugins/*",
