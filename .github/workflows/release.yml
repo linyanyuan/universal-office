@@ -360,8 +360,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm run tauri:android:build
-          npm run tauri:android:build -- --split-per-abi
+          npm run tauri --workspace=@uoffice/app -- android build --apk --target aarch64 x86_64
+          npm run tauri --workspace=@uoffice/app -- android build --apk --split-per-abi --target aarch64 x86_64
 
       - name: Optional release signing (when keystore secrets are configured)
         shell: bash
