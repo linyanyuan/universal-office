@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release version tag (e.g. v0.2.30)"
+        description: "Release version tag (e.g. v0.3.0)"
         required: true
         type: string
       publish_release:
@@ -36,10 +36,14 @@ jobs:
       - name: Parse version metadata
         id: meta
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_TAG="${{ inputs.tag }}"
-            SHOULD_PUBLISH="${{ inputs.publish_release }}"
+            RAW_TAG="${INPUT_TAG}"
+            SHOULD_PUBLISH="${INPUT_PUBLISH}"
           else
             RAW_TAG="${GITHUB_REF_NAME}"
             SHOULD_PUBLISH="true"
@@ -47,17 +51,14 @@ jobs:
 
           VERSION="${RAW_TAG#v}"
           if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([+-].*)?$ ]]; then
-            echo "::error::Invalid SemVer tag '${RAW_TAG}'. Expected format like v0.2.30"
+            echo "::error::Invalid SemVer tag '${RAW_TAG}'. Expected format like v0.3.0"
             exit 1
           fi
 
           MAJOR="${BASH_REMATCH[1]}"
           MINOR="${BASH_REMATCH[2]}"
           PATCH="${BASH_REMATCH[3]}"
-          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
-          if [ "$VERSION_CODE" -lt 1 ]; then
-            VERSION_CODE=1
-          fi
+          VERSION_CODE=$((1000 + MAJOR * 10000 + MINOR * 100 + PATCH))
 
           echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -88,6 +89,10 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact_name: desktop-linux-x64
+          - label: Linux ARM64 (deb/rpm/AppImage)
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact_name: desktop-linux-arm64
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -95,7 +100,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux Tauri 2 system dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: startsWith(matrix.os, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -155,6 +160,7 @@ jobs:
       - name: Build Tauri desktop bundles
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
         run: npm run tauri:build --workspace=@uoffice/app -- --target ${{ matrix.target }}
 
       - name: Collect Windows artifacts (installers + portable exe)
@@ -172,16 +178,18 @@ jobs:
           }
 
           Get-ChildItem -Path $bundleDir -Recurse -Include *.msi, *.exe -File | ForEach-Object {
-            Copy-Item $_.FullName -Destination (Join-Path $outDir $_.Name) -Force
+            $safeName = $_.Name -replace ' ', '-'
+            Copy-Item $_.FullName -Destination (Join-Path $outDir $safeName) -Force
           }
 
           $portableSrc = "target/${{ matrix.target }}/release/universal-office.exe"
           if (-not (Test-Path $portableSrc)) {
             $portableSrc = "target/release/universal-office.exe"
           }
-          if (Test-Path $portableSrc) {
-            Copy-Item $portableSrc -Destination (Join-Path $outDir "Universal-Office_${env:RELEASE_VERSION}_x64-portable.exe") -Force
+          if (-not (Test-Path $portableSrc)) {
+            throw "Portable executable not found: $portableSrc"
           }
+          Copy-Item $portableSrc -Destination (Join-Path $outDir "Universal-Office_${env:RELEASE_VERSION}_x64-portable.exe") -Force
 
           $files = Get-ChildItem -Path $outDir -File
           if ($files.Count -eq 0) {
@@ -196,32 +204,47 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           TARGET_TRIPLE: ${{ matrix.target }}
         run: |
+          set -euo pipefail
           mkdir -p release-artifacts
           BUNDLE_DIR="target/${TARGET_TRIPLE}/release/bundle"
           [ -d "$BUNDLE_DIR" ] || BUNDLE_DIR="target/release/bundle"
           ARCH_TAG="arm64"
           [ "$TARGET_TRIPLE" = "x86_64-apple-darwin" ] && ARCH_TAG="x64"
 
-          find "$BUNDLE_DIR" -type f \( -name "*.dmg" -o -name "*.app.tar.gz" \) | while read -r f; do
+          while IFS= read -r f; do
             base="$(basename "$f")"
-            if echo "$base" | grep -qiE "aarch64|arm64|x64|x86_64|universal"; then
-              cp -f "$f" "release-artifacts/$base"
+            safe_base="${base// /-}"
+            if echo "$safe_base" | grep -qiE "aarch64|arm64|x64|x86_64|universal"; then
+              cp -f "$f" "release-artifacts/$safe_base"
             else
-              cp -f "$f" "release-artifacts/${ARCH_TAG}-${base}"
+              cp -f "$f" "release-artifacts/${ARCH_TAG}-${safe_base}"
             fi
-          done
+          done < <(find "$BUNDLE_DIR" -type f \( -name "*.dmg" -o -name "*.app.tar.gz" \) | sort)
           ls -lh release-artifacts/
           test -n "$(ls -A release-artifacts/)"
 
       - name: Collect Linux artifacts
-        if: matrix.os == 'ubuntu-22.04'
+        if: startsWith(matrix.os, 'ubuntu-')
         shell: bash
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
         run: |
+          set -euo pipefail
           mkdir -p release-artifacts
-          BUNDLE_DIR="target/${{ matrix.target }}/release/bundle"
+          BUNDLE_DIR="target/${TARGET_TRIPLE}/release/bundle"
           [ -d "$BUNDLE_DIR" ] || BUNDLE_DIR="target/release/bundle"
+          ARCH_TAG="amd64"
+          [ "$TARGET_TRIPLE" = "aarch64-unknown-linux-gnu" ] && ARCH_TAG="arm64"
 
-          find "$BUNDLE_DIR" -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec cp -f {} release-artifacts/ \;
+          while IFS= read -r f; do
+            base="$(basename "$f")"
+            safe_base="${base// /-}"
+            if echo "$safe_base" | grep -qiE "amd64|x86_64|arm64|aarch64"; then
+              cp -f "$f" "release-artifacts/$safe_base"
+            else
+              cp -f "$f" "release-artifacts/${ARCH_TAG}-${safe_base}"
+            fi
+          done < <(find "$BUNDLE_DIR" -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) | sort)
           ls -lh release-artifacts/
           test -n "$(ls -A release-artifacts/)"
 
@@ -291,16 +314,24 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
         run: |
+          set -euo pipefail
           chmod +x apps/universal-office/src-tauri/gen/android/gradlew
 
           node -e '
             const fs = require("fs");
             const ver = process.env.RELEASE_VERSION;
-            const code = process.env.ANDROID_VERSION_CODE;
+            const code = Number(process.env.ANDROID_VERSION_CODE);
 
             const tauriConfPath = "apps/universal-office/src-tauri/tauri.conf.json";
             const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
             tauriConf.version = ver;
+            tauriConf.bundle = {
+              ...(tauriConf.bundle || {}),
+              android: {
+                ...((tauriConf.bundle && tauriConf.bundle.android) || {}),
+                versionCode: code,
+              },
+            };
             fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + "\n");
 
             const cargoPath = "Cargo.toml";
@@ -310,16 +341,14 @@ jobs:
               `$1${ver}$2`
             );
             fs.writeFileSync(cargoPath, updatedCargo);
-
-            const propsPath = "apps/universal-office/src-tauri/gen/android/app/tauri.properties";
-            fs.writeFileSync(
-              propsPath,
-              `// THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\ntauri.android.versionName=${ver}\ntauri.android.versionCode=${code}\n`
-            );
           '
 
-      - name: Build Android APK (arm64 + x86_64)
-        run: npm run tauri:android:build
+      - name: Build Android APKs (universal + split per ABI)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run tauri:android:build
+          npm run tauri:android:build -- --split-per-abi
 
       - name: Optional release signing (when keystore secrets are configured)
         shell: bash
@@ -329,18 +358,25 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "ANDROID_KEYSTORE_BASE64 not set; keeping default Gradle APK signature."
             exit 0
           fi
 
+          if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD is missing."
+            exit 1
+          fi
+
+          trap 'rm -f /tmp/release.keystore' EXIT
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
           APKSIGNER="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
           ZIPALIGN="${ANDROID_HOME}/build-tools/36.0.0/zipalign"
 
-          find apps/universal-office/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | while read -r apk; do
+          while IFS= read -r apk; do
             aligned="${apk%.apk}-aligned.apk"
-            "$ZIPALIGN" -f -p 4 "$apk" "$aligned"
+            "$ZIPALIGN" -f -P 16 4 "$apk" "$aligned"
             "$APKSIGNER" sign \
               --ks /tmp/release.keystore \
               --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
@@ -349,29 +385,31 @@ jobs:
               --out "$apk" \
               "$aligned"
             rm -f "$aligned"
-          done
-          rm -f /tmp/release.keystore
+          done < <(find apps/universal-office/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | sort)
 
       - name: Collect Android APK artifacts
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          set -euo pipefail
           mkdir -p release-artifacts
           APK_ROOT="apps/universal-office/src-tauri/gen/android/app/build/outputs/apk"
 
-          for apk in $(find "$APK_ROOT" -type f -name "*.apk" | sort); do
+          while IFS= read -r apk; do
+            rel="${apk#"$APK_ROOT/"}"
             base="$(basename "$apk")"
-            if echo "$apk" | grep -qi "universal"; then
+            if echo "$rel" | grep -qi "universal"; then
               cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-universal.apk"
-            elif echo "$apk" | grep -qi "arm64\|aarch64"; then
+            elif echo "$rel" | grep -qiE "arm64|aarch64"; then
               cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-arm64.apk"
-            elif echo "$apk" | grep -qi "x86_64"; then
+            elif echo "$rel" | grep -qi "x86_64"; then
               cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-x86_64.apk"
             else
-              cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-${base}"
+              safe_base="${base// /-}"
+              cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-${safe_base}"
             fi
-          done
+          done < <(find "$APK_ROOT" -type f -name "*.apk" | sort)
 
           ls -lh release-artifacts/
           test -n "$(ls -A release-artifacts/)"
@@ -389,6 +427,11 @@ jobs:
     if: needs.prepare.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository (for release notes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
@@ -403,12 +446,34 @@ jobs:
           ls -lh
           cat SHA256SUMS.txt
 
+      - name: Resolve release notes body
+        id: notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          NOTES_FILE=".github/release-notes/${RELEASE_TAG}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            cp "$NOTES_FILE" /tmp/release-body.md
+            echo "has_custom_notes=true" >> "$GITHUB_OUTPUT"
+            echo "Using custom release notes from ${NOTES_FILE}"
+          else
+            cat > /tmp/release-body.md <<EOF
+          ## Universal Office ${RELEASE_TAG}
+
+          Multi-platform release packages (Windows, macOS, Linux x64/ARM64, Android APK) and \`SHA256SUMS.txt\` are attached below.
+          EOF
+            echo "has_custom_notes=false" >> "$GITHUB_OUTPUT"
+            echo "Custom release notes not found; using fallback + GitHub auto notes."
+          fi
+
       - name: Create GitHub Release and upload assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Universal Office ${{ needs.prepare.outputs.tag }}
-          generate_release_notes: true
+          body_path: /tmp/release-body.md
+          generate_release_notes: ${{ steps.notes.outputs.has_custom_notes != 'true' }}
           draft: false
           prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
           files: dist-release/*

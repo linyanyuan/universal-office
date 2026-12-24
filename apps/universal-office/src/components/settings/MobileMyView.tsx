@@ -174,7 +174,7 @@ export function MobileMyView() {
           </h1>
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[12px] text-[#8D94A2] dark:text-[#707786] uo-tabular">
-              Universal Office {systemInfo.appVersion || "0.1.0"}
+              Universal Office {systemInfo.appVersion || "0.3.0"}
             </span>
             <button
               type="button"
