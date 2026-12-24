@@ -589,6 +589,7 @@ export interface SyncConfigView {
   enabled: boolean;
   provider: SyncProviderKind;
   autoSync: boolean;
+  syncOnChange: boolean;
   intervalMins: number;
   e2eeEnabled: boolean;
   hasWebdavPassword: boolean;
@@ -606,6 +607,7 @@ export interface SyncConfigInput {
   enabled: boolean;
   provider: SyncProviderKind;
   autoSync: boolean;
+  syncOnChange?: boolean;
   intervalMins: number;
   e2eeEnabled: boolean;
   deviceName?: string | null;
@@ -1449,6 +1451,7 @@ function getDefaultSyncConfig(): SyncConfigView {
     enabled: false,
     provider: "none",
     autoSync: false,
+    syncOnChange: true,
     intervalMins: 10,
     e2eeEnabled: false,
     hasWebdavPassword: false,
@@ -1531,8 +1534,25 @@ const SYNCED_HOST_KV_KEYS = new Set([
   "marketplace.disabled_skills.v1",
 ]);
 
+function isLocalTransientKvKey(key: string): boolean {
+  return (
+    key.includes(".ui.") ||
+    key.includes(".snapshots.") ||
+    key.includes(".cache.") ||
+    key.includes(".tmp.") ||
+    key.includes(".legacy_") ||
+    key.includes(".sync-conflict-") ||
+    key.endsWith(".ui") ||
+    key.endsWith(".cache") ||
+    key.endsWith(".tmp")
+  );
+}
+
 function emitHostKvMutated(namespace: string, key: string): void {
   if (namespace === "com.uoffice.host" && !SYNCED_HOST_KV_KEYS.has(key)) {
+    return;
+  }
+  if (isLocalTransientKvKey(key)) {
     return;
   }
   if (typeof window !== "undefined") {
@@ -3328,6 +3348,10 @@ export const tauriBridge = {
       enabled: Boolean(config.enabled),
       provider: config.provider,
       autoSync: Boolean(config.autoSync),
+      syncOnChange:
+        typeof config.syncOnChange === "boolean"
+          ? config.syncOnChange
+          : prev.syncOnChange ?? true,
       intervalMins: Math.max(1, Math.round(config.intervalMins || 10)),
       e2eeEnabled: Boolean(config.e2eeEnabled),
       hasWebdavPassword,

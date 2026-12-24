@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import type { HostContext, LayoutMode } from "@uoffice/plugin-sdk";
 import {
-  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -90,11 +89,18 @@ export interface NotesHeaderProps {
   onBackToList?: () => void;
   onOpenFind?: () => void;
   onManageTags?: () => void;
-  docTabs?: Array<{ noteId: string; title: string; isPrivate?: boolean; sourceIndex?: number }>;
+  docTabs?: Array<{
+    noteId: string;
+    title: string;
+    isPrivate?: boolean;
+    locked?: boolean;
+    sourceIndex?: number;
+  }>;
   activeTabIndex?: number;
   isSplitMode?: boolean;
   isFocusedPane?: boolean;
   paneSide?: "left" | "right";
+  draggingTabSourceIndex?: number | null;
   onSelectDocTab?: (index: number) => void;
   onCloseDocTab?: (index: number) => void;
   onNewDocTab?: () => void;
@@ -102,6 +108,15 @@ export interface NotesHeaderProps {
   onClosePaneGroup?: () => void;
   onMoveTabToOtherPane?: (index: number) => void;
   onCloseOtherTabs?: (index: number) => void;
+  onTabPointerDown?: (
+    tab: { noteId: string; title: string; locked?: boolean; sourceIndex: number },
+    e: React.PointerEvent<HTMLElement>
+  ) => void;
+  onShouldSuppressTabClick?: () => boolean;
+  onOpenTabContextMenu?: (
+    tab: { noteId: string; locked?: boolean; sourceIndex: number },
+    position: { x: number; y: number }
+  ) => void;
 }
 
 interface FlattenedFolderItem {
@@ -195,13 +210,17 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   isSplitMode = false,
   isFocusedPane = true,
   paneSide = "left",
+  draggingTabSourceIndex = null,
   onSelectDocTab,
   onCloseDocTab,
   onNewDocTab,
   onSplitRight,
   onClosePaneGroup,
-  onMoveTabToOtherPane,
-  onCloseOtherTabs,
+  onMoveTabToOtherPane: _onMoveTabToOtherPane,
+  onCloseOtherTabs: _onCloseOtherTabs,
+  onTabPointerDown,
+  onShouldSuppressTabClick,
+  onOpenTabContextMenu,
 }) => {
   const isMobile = layoutMode === "mobile";
   const { t } = useNotesI18n(ctx);
@@ -209,6 +228,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   const handleDeletePermanently = onDeletePermanently ?? onDeleteNotePermanently;
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
+  const [desktopMoveOpen, setDesktopMoveOpen] = useState(false);
   const [desktopMenuPos, setDesktopMenuPos] = useState<{ left: number; top: number }>({
     left: 8,
     top: 44,
@@ -228,12 +248,6 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
     left: 8,
     top: 44,
   });
-  const [tabMenu, setTabMenu] = useState<{
-    noteId: string;
-    sourceIndex: number;
-    left: number;
-    top: number;
-  } | null>(null);
   const getTabSourceIndex = (tab: { sourceIndex?: number }, fallbackIdx: number) =>
     tab.sourceIndex ?? fallbackIdx;
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -244,10 +258,8 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
-  const tabMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const showTabCapsules =
-    !isMobile && Boolean(isSplitMode || (docTabs && docTabs.length > 1));
+  const showTabCapsules = !isMobile && Boolean(docTabs && docTabs.length > 0);
 
   const { visibleTabIndices, overflowTabIndices } = useMemo(() => {
     const tabs = docTabs ?? [];
@@ -331,15 +343,11 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   useEffect(() => {
     setFolderMenuOpen(false);
     setDesktopMenuOpen(false);
+    setDesktopMoveOpen(false);
     setMobileMenuOpen(false);
     setMobileMoveOpen(false);
     setOverflowTabsOpen(false);
-    setTabMenu(null);
   }, [activeNote?.id, isLocked]);
-
-  useEffect(() => {
-    setTabMenu(null);
-  }, [docTabs?.length]);
 
   useLayoutEffect(() => {
     if (!overflowTabsOpen || !overflowBtnRef.current) return;
@@ -376,31 +384,6 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
       window.removeEventListener("resize", handleWindowChange);
     };
   }, [overflowTabsOpen]);
-
-  useEffect(() => {
-    if (!tabMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (tabMenuRef.current?.contains(e.target as Node)) return;
-      setTabMenu(null);
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setTabMenu(null);
-      }
-    };
-    const handleWindowChange = () => setTabMenu(null);
-    document.addEventListener("mousedown", handleOutside, true);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("resize", handleWindowChange);
-    window.addEventListener("scroll", handleWindowChange, true);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside, true);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("resize", handleWindowChange);
-      window.removeEventListener("scroll", handleWindowChange, true);
-    };
-  }, [tabMenu]);
 
   useLayoutEffect(() => {
     if (!desktopMenuOpen || !desktopMenuTriggerRef.current) return;
@@ -1275,6 +1258,60 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                     <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
                   </>
                 )}
+                {!isLocked && !activeNote.trashed && flattenedFolders.length > 0 && (
+                  <>
+                    <div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => setDesktopMoveOpen((v) => !v)}
+                        className={`${desktopMenuItemClass} justify-between`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                          <span className="truncate">
+                            {folderBreadcrumbLabel || t("header.moveToFolder")}
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 shrink-0 opacity-60 transition-transform ${
+                            desktopMoveOpen ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+                      {desktopMoveOpen && (
+                        <div className="mt-0.5 mb-1 pl-2 max-h-48 overflow-y-auto flex flex-col gap-0.5">
+                          {flattenedFolders.map(({ folder, depth }) => {
+                            const isCurrent = folder.id === activeNote.folderId;
+                            const indentPx = 8 + Math.min(depth, 4) * 12;
+                            return (
+                              <button
+                                key={folder.id}
+                                type="button"
+                                role="menuitem"
+                                style={{ paddingLeft: `${indentPx}px` }}
+                                onClick={() => {
+                                  if (!isCurrent) onMoveToFolder(folder.id);
+                                  setDesktopMoveOpen(false);
+                                  setDesktopMenuOpen(false);
+                                }}
+                                className={`w-full pr-2 py-1 rounded-sm text-left text-body-sm flex items-center justify-between gap-2 transition-colors ${
+                                  isCurrent
+                                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                                    : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                                }`}
+                              >
+                                <span className="truncate">{folder.name}</span>
+                                {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                  </>
+                )}
                 {onTogglePrivate && (
                   <button
                     type="button"
@@ -1355,11 +1392,23 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
               const sourceIdx = getTabSourceIndex(tab, idx);
               const isTabActive = idx === activeTabIndex;
               const title = tab.title || t("common.untitledNote");
-              const canClose = Boolean(onCloseDocTab && (isSplitMode || docTabs.length > 1));
+              const isTabLocked = Boolean(tab.locked);
+              const canClose = Boolean(
+                !isTabLocked && onCloseDocTab && (isSplitMode || docTabs.length > 1)
+              );
               return (
                 <div
                   key={`${tab.noteId}-${sourceIdx}`}
                   data-middle-click-tab="true"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setOverflowTabsOpen(false);
+                    onOpenTabContextMenu?.(
+                      { noteId: tab.noteId, locked: isTabLocked, sourceIndex: sourceIdx },
+                      { x: e.clientX, y: e.clientY }
+                    );
+                  }}
                   className={`group/otab flex items-center justify-between gap-1 px-2 py-1.5 rounded-sm text-body-sm transition-colors ${
                     isTabActive
                       ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
@@ -1375,6 +1424,12 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                     }}
                     className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
                   >
+                    {isTabLocked && (
+                      <Pin
+                        className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary"
+                        fill="currentColor"
+                      />
+                    )}
                     {tab.isPrivate && (
                       <Lock className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary" />
                     )}
@@ -1400,91 +1455,6 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
           </div>,
           document.body
         )
-      : null;
-
-  const tabContextMenuPortal =
-    tabMenu && docTabs && typeof document !== "undefined"
-      ? (() => {
-          const tab = docTabs.find(
-            (item, idx) =>
-              item.noteId === tabMenu.noteId &&
-              getTabSourceIndex(item, idx) === tabMenu.sourceIndex
-          );
-          if (!tab) return null;
-          const title = tab.title || t("common.untitledNote");
-          const canMove = Boolean(onMoveTabToOtherPane && (isSplitMode || docTabs.length > 1));
-          const canCloseOthers = Boolean(onCloseOtherTabs && docTabs.length > 1);
-          const canClose = Boolean(onCloseDocTab && (isSplitMode || docTabs.length > 1));
-          if (!canMove && !canCloseOthers && !canClose) return null;
-          const menuWidth = 188;
-          const padding = 8;
-          const left = Math.max(
-            padding,
-            Math.min(tabMenu.left, window.innerWidth - menuWidth - padding)
-          );
-          const top = Math.max(
-            padding,
-            Math.min(tabMenu.top, window.innerHeight - 130)
-          );
-          return createPortal(
-            <div
-              ref={tabMenuRef}
-              role="menu"
-              style={{ left, top }}
-              className="fixed z-50 w-[188px] p-1 rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.48)] animate-fade-slide flex flex-col gap-0.5"
-            >
-              {canMove && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onMoveTabToOtherPane?.(tabMenu.sourceIndex);
-                    setTabMenu(null);
-                  }}
-                  className={desktopMenuItemClass}
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
-                  <span className="truncate">{t("tabs.moveToOtherPane")}</span>
-                </button>
-              )}
-              {canCloseOthers && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onCloseOtherTabs?.(tabMenu.sourceIndex);
-                    setTabMenu(null);
-                  }}
-                  className={desktopMenuItemClass}
-                >
-                  <X className="w-3.5 h-3.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
-                  <span className="truncate">{t("tabs.closeOthers")}</span>
-                </button>
-              )}
-              {canClose && (
-                <>
-                  {(canMove || canCloseOthers) && (
-                    <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-                  )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-no-pane-focus="true"
-                    onClick={() => {
-                      onCloseDocTab?.(tabMenu.sourceIndex);
-                      setTabMenu(null);
-                    }}
-                    className={desktopMenuItemClass}
-                  >
-                    <X className="w-3.5 h-3.5 shrink-0 text-light-outline dark:text-dark-outline" />
-                    <span className="truncate">{t("tabs.closeTabAria", { title })}</span>
-                  </button>
-                </>
-              )}
-            </div>,
-            document.body
-          );
-        })()
       : null;
 
   return (
@@ -1530,6 +1500,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
         {showTabCapsules && docTabs ? (
           <div
             role="tablist"
+            data-note-tablist={paneSide}
             className="flex items-center gap-1 flex-1 min-w-0 overflow-hidden"
           >
             {visibleTabIndices.map((idx) => {
@@ -1537,15 +1508,31 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
               if (!tab) return null;
               const sourceIdx = getTabSourceIndex(tab, idx);
               const isTabActive = idx === activeTabIndex;
+              const isTabLocked = Boolean(tab.locked);
+              const isBeingDragged = draggingTabSourceIndex === sourceIdx;
               const title = tab.title || t("common.untitledNote");
-              const canClose = Boolean(onCloseDocTab && (isSplitMode || docTabs.length > 1));
+              const canClose = Boolean(
+                !isTabLocked && onCloseDocTab && (isSplitMode || docTabs.length > 1)
+              );
               return (
                 <div
                   key={`${tab.noteId}-${sourceIdx}`}
                   role="tab"
                   aria-selected={isTabActive}
                   data-middle-click-tab="true"
-                  title={title}
+                  data-note-tab-source-index={sourceIdx}
+                  title={isTabLocked ? `${title} (${t("tabs.lockedBadge")})` : title}
+                  onPointerDown={(e) => {
+                    onTabPointerDown?.(
+                      {
+                        noteId: tab.noteId,
+                        title,
+                        locked: isTabLocked,
+                        sourceIndex: sourceIdx,
+                      },
+                      e
+                    );
+                  }}
                   onMouseDown={(e) => {
                     if (e.button === 1 && canClose) {
                       e.preventDefault();
@@ -1558,23 +1545,37 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                       onCloseDocTab?.(sourceIdx);
                     }
                   }}
-                  onClick={() => onSelectDocTab?.(sourceIdx)}
+                  onClick={() => {
+                    if (onShouldSuppressTabClick?.()) return;
+                    onSelectDocTab?.(sourceIdx);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    setTabMenu({
-                      noteId: tab.noteId,
-                      sourceIndex: sourceIdx,
-                      left: e.clientX,
-                      top: e.clientY,
-                    });
+                    onOpenTabContextMenu?.(
+                      {
+                        noteId: tab.noteId,
+                        locked: isTabLocked,
+                        sourceIndex: sourceIdx,
+                      },
+                      { x: e.clientX, y: e.clientY }
+                    );
                   }}
-                  className={`group/tab h-7 px-2.5 rounded-md inline-flex items-center gap-1.5 min-w-0 shrink max-w-[168px] text-[12.5px] cursor-pointer transition-colors duration-150 select-none ${
+                  className={`group/tab h-7 px-2.5 rounded-md inline-flex items-center gap-1.5 min-w-0 shrink max-w-[184px] text-[12.5px] cursor-pointer transition-colors duration-150 select-none ${
+                    isBeingDragged ? "opacity-45" : ""
+                  } ${
                     isTabActive
                       ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-medium border border-light-outline-variant/80 dark:border-dark-outline-variant/80"
                       : "border border-transparent text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 hover:bg-light-surface-container/60 dark:hover:bg-dark-surface-container/60 hover:text-light-on-surface dark:hover:text-dark-on-surface"
                   }`}
                 >
+                  {isTabLocked && (
+                    <Pin
+                      className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary"
+                      fill="currentColor"
+                      aria-label={t("tabs.lockedBadge")}
+                    />
+                  )}
                   {tab.isPrivate && (
                     <Lock className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary" />
                   )}
@@ -2030,7 +2031,6 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
 
       {desktopMoreMenu}
       {overflowTabsMenu}
-      {tabContextMenuPortal}
     </header>
   );
 };

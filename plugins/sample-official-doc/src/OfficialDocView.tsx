@@ -2784,28 +2784,34 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                         )}
                       </span>
                       <div className="od-row" style={{ gap: 6, flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          className="od-btn-xs"
-                          disabled={writeBusy || refUploading}
-                          onClick={() => void handleUploadReferenceFiles()}
-                        >
-                          {refUploading ? (
-                            <LoaderCircle className="od-spin" style={{ width: 12, height: 12 }} />
-                          ) : (
-                            <Upload style={{ width: 12, height: 12 }} />
-                          )}
-                          <span>{tr("上传文件", "Upload files")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="od-btn-xs"
-                          disabled={writeBusy}
-                          onClick={() => void handleOpenNotePicker()}
-                        >
-                          <NotebookPen style={{ width: 12, height: 12 }} />
-                          <span>{tr("引用本地笔记", "Attach notes")}</span>
-                        </button>
+                        {(homeRefFiles.length > 0 ||
+                          homeRefPasteOpen ||
+                          homeReference.trim().length > 0) && (
+                          <>
+                            <button
+                              type="button"
+                              className="od-btn-xs"
+                              disabled={writeBusy || refUploading}
+                              onClick={() => void handleUploadReferenceFiles()}
+                            >
+                              {refUploading ? (
+                                <LoaderCircle className="od-spin" style={{ width: 12, height: 12 }} />
+                              ) : (
+                                <Upload style={{ width: 12, height: 12 }} />
+                              )}
+                              <span>{tr("上传文件", "Upload files")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="od-btn-xs"
+                              disabled={writeBusy}
+                              onClick={() => void handleOpenNotePicker()}
+                            >
+                              <NotebookPen style={{ width: 12, height: 12 }} />
+                              <span>{tr("引用本地笔记", "Attach notes")}</span>
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           className="od-btn-xs"
@@ -2815,7 +2821,12 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                           <span>
                             {homeRefPasteOpen
                               ? tr("收起粘贴框", "Hide text")
-                              : tr("粘贴补充", "Paste text")}
+                              : homeReference.trim().length > 0
+                                ? tr(
+                                    `已粘贴补充 (${homeReference.trim().length} 字)`,
+                                    `Pasted text (${homeReference.trim().length}c)`
+                                  )
+                                : tr("粘贴补充", "Paste text")}
                           </span>
                         </button>
                         {(homeRefFiles.length > 0 || homeReference.trim()) && (
@@ -2834,7 +2845,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                       </div>
                     </div>
 
-                    {homeRefFiles.length > 0 ? (
+                    {homeRefFiles.length > 0 || (!homeRefPasteOpen && homeReference.trim().length > 0) ? (
                       <div className="od-ref-file-list">
                         {homeRefFiles.map((file) => (
                           <span key={file.id} className="od-ref-file-chip" title={file.name}>
@@ -2862,6 +2873,34 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                             </button>
                           </span>
                         ))}
+                        {!homeRefPasteOpen && homeReference.trim().length > 0 && (
+                          <span
+                            className="od-ref-file-chip"
+                            style={{ cursor: "pointer" }}
+                            title={tr("点击展开编辑补充文本", "Click to edit pasted text")}
+                            onClick={() => setHomeRefPasteOpen(true)}
+                          >
+                            <FileText style={{ width: 13, height: 13 }} />
+                            <span className="od-ref-file-name">
+                              {tr("粘贴补充文本", "Pasted reference")}
+                            </span>
+                            <em className="od-ref-file-chars">
+                              {tr(`${homeReference.trim().length} 字`, `${homeReference.trim().length}c`)}
+                            </em>
+                            <button
+                              type="button"
+                              className="od-ref-file-remove"
+                              disabled={writeBusy}
+                              aria-label={tr("清空粘贴补充", "Clear pasted text")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setHomeReference("");
+                              }}
+                            >
+                              <X style={{ width: 12, height: 12 }} />
+                            </button>
+                          </span>
+                        )}
                       </div>
                     ) : (
                       !homeRefPasteOpen && (

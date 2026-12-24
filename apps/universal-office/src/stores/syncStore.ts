@@ -51,7 +51,7 @@ const SOURCES_KV_KEY = "marketplace.sources.v1";
 const DISABLED_SKILLS_KV_KEY = "marketplace.disabled_skills.v1";
 const DISABLED_SKILLS_LS_KEY = "uoffice:marketplace:disabled_skills_v1";
 
-const DEBOUNCE_SYNC_MS = 8_000;
+const DEBOUNCE_SYNC_MS = 15_000;
 const FOREGROUND_PULL_COOLDOWN_MS = 60_000;
 const POST_SYNC_SUPPRESS_MS = 2_000;
 const BACKOFF_BASE_MS = 30_000;
@@ -157,8 +157,25 @@ function normalizeSyncScope(scope?: Partial<SyncScopeConfig> | null): SyncScopeC
 function normalizeSyncConfig(config: SyncConfigView): SyncConfigView {
   return {
     ...config,
+    syncOnChange:
+      typeof config.syncOnChange === "boolean" ? config.syncOnChange : true,
     scope: normalizeSyncScope(config.scope),
   };
+}
+
+function isTransientSyncKey(key?: string): boolean {
+  if (!key) return false;
+  return (
+    key.includes(".ui.") ||
+    key.includes(".snapshots.") ||
+    key.includes(".cache.") ||
+    key.includes(".tmp.") ||
+    key.includes(".legacy_") ||
+    key.includes(".sync-conflict-") ||
+    key.endsWith(".ui") ||
+    key.endsWith(".cache") ||
+    key.endsWith(".tmp")
+  );
 }
 
 function clearAutoSyncTimer(): void {
@@ -367,7 +384,9 @@ interface SyncStoreState {
   refreshPluginStorageStats: () => Promise<void>;
   refreshReconcileSummary: () => Promise<void>;
   dismissReconcile: () => Promise<void>;
-  scheduleDebouncedSync: (reason?: string) => void;
+  scheduleDebouncedSync: (
+    detail?: string | { namespace?: string; key?: string }
+  ) => void;
   pullOnForeground: () => void;
   togglePluginDataSync: (pluginId: string, enabled: boolean) => Promise<void>;
   reconcileMissingExtensions: (
@@ -462,7 +481,12 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       const rawSaved = await tauriBridge.syncSaveConfig(normalizedInput);
       const saved = normalizeSyncConfig(rawSaved);
       configureAutoSyncTimer(saved);
-      if (!saved.enabled || !saved.autoSync || saved.provider === "none") {
+      if (
+        !saved.enabled ||
+        !saved.autoSync ||
+        !saved.syncOnChange ||
+        saved.provider === "none"
+      ) {
         clearDebouncedSyncTimer();
       }
       set({
@@ -525,12 +549,30 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     }
   },
 
-  scheduleDebouncedSync(_reason?: string) {
+  scheduleDebouncedSync(detail?: string | { namespace?: string; key?: string }) {
     if (typeof window === "undefined") return;
     const cfg = get().config;
-    if (!cfg || !cfg.enabled || !cfg.autoSync || cfg.provider === "none") {
+    if (
+      !cfg ||
+      !cfg.enabled ||
+      !cfg.autoSync ||
+      !cfg.syncOnChange ||
+      cfg.provider === "none"
+    ) {
       return;
     }
+
+    if (detail && typeof detail === "object") {
+      const ns = detail.namespace?.trim();
+      const key = detail.key?.trim();
+      if (isTransientSyncKey(key)) {
+        return;
+      }
+      if (ns && ns !== HOST_PLUGIN_ID && !isPluginDataSyncEnabled(cfg.scope, ns)) {
+        return;
+      }
+    }
+
     const now = Date.now();
     if (syncInFlight || now < suppressMutatedUntil) {
       return;
@@ -547,6 +589,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         !latestCfg ||
         !latestCfg.enabled ||
         !latestCfg.autoSync ||
+        !latestCfg.syncOnChange ||
         latestCfg.provider === "none"
       ) {
         return;
@@ -557,7 +600,13 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
 
   pullOnForeground() {
     const cfg = get().config;
-    if (!cfg || !cfg.enabled || !cfg.autoSync || cfg.provider === "none") {
+    if (
+      !cfg ||
+      !cfg.enabled ||
+      !cfg.autoSync ||
+      !cfg.syncOnChange ||
+      cfg.provider === "none"
+    ) {
       return;
     }
     if (syncInFlight || get().status.syncing) {
@@ -615,6 +664,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       enabled: cfg.enabled,
       provider: cfg.provider,
       autoSync: cfg.autoSync,
+      syncOnChange: cfg.syncOnChange,
       intervalMins: cfg.intervalMins,
       e2eeEnabled: cfg.e2eeEnabled,
       deviceName: cfg.deviceName,

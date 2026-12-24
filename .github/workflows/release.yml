@@ -1,0 +1,414 @@
+name: Release Multi-Platform
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v0.2.30)"
+        required: true
+        type: string
+      publish_release:
+        description: "Publish GitHub Release (uncheck to build artifacts only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Parse version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ inputs.tag }}"
+            SHOULD_PUBLISH="${{ inputs.publish_release }}"
+          else
+            RAW_TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          fi
+
+          VERSION="${RAW_TAG#v}"
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([+-].*)?$ ]]; then
+            echo "::error::Invalid SemVer tag '${RAW_TAG}'. Expected format like v0.2.30"
+            exit 1
+          fi
+
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${RAW_TAG}, version=${VERSION}, androidVersionCode=${VERSION_CODE}, publish=${SHOULD_PUBLISH}"
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.label }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: desktop-windows-x64
+          - label: macOS Apple Silicon (arm64)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: desktop-macos-arm64
+          - label: macOS Intel (x64)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: desktop-macos-x64
+          - label: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact_name: desktop-linux-x64
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri 2 system dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libssl-dev \
+            build-essential \
+            curl \
+            wget \
+            file
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.target }}
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Sync version from tag
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.RELEASE_VERSION;
+
+            const tauriConfPath = "apps/universal-office/src-tauri/tauri.conf.json";
+            const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
+            tauriConf.version = ver;
+            fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + "\n");
+
+            const cargoPath = "Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8");
+            const updatedCargo = cargo.replace(
+              /(\[workspace\.package\][\s\S]*?^version\s*=\s*")[^"]+(")/m,
+              `$1${ver}$2`
+            );
+            fs.writeFileSync(cargoPath, updatedCargo);
+          '
+
+      - name: Build Tauri desktop bundles
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run tauri:build --workspace=@uoffice/app -- --target ${{ matrix.target }}
+
+      - name: Collect Windows artifacts (installers + portable exe)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $outDir = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $bundleDir = "target/${{ matrix.target }}/release/bundle"
+          if (-not (Test-Path $bundleDir)) {
+            $bundleDir = "target/release/bundle"
+          }
+
+          Get-ChildItem -Path $bundleDir -Recurse -Include *.msi, *.exe -File | ForEach-Object {
+            Copy-Item $_.FullName -Destination (Join-Path $outDir $_.Name) -Force
+          }
+
+          $portableSrc = "target/${{ matrix.target }}/release/universal-office.exe"
+          if (-not (Test-Path $portableSrc)) {
+            $portableSrc = "target/release/universal-office.exe"
+          }
+          if (Test-Path $portableSrc) {
+            Copy-Item $portableSrc -Destination (Join-Path $outDir "Universal-Office_${env:RELEASE_VERSION}_x64-portable.exe") -Force
+          }
+
+          $files = Get-ChildItem -Path $outDir -File
+          if ($files.Count -eq 0) {
+            throw "No Windows release artifacts were found."
+          }
+          $files | Select-Object Name, Length
+
+      - name: Collect macOS artifacts
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          mkdir -p release-artifacts
+          BUNDLE_DIR="target/${TARGET_TRIPLE}/release/bundle"
+          [ -d "$BUNDLE_DIR" ] || BUNDLE_DIR="target/release/bundle"
+          ARCH_TAG="arm64"
+          [ "$TARGET_TRIPLE" = "x86_64-apple-darwin" ] && ARCH_TAG="x64"
+
+          find "$BUNDLE_DIR" -type f \( -name "*.dmg" -o -name "*.app.tar.gz" \) | while read -r f; do
+            base="$(basename "$f")"
+            if echo "$base" | grep -qiE "aarch64|arm64|x64|x86_64|universal"; then
+              cp -f "$f" "release-artifacts/$base"
+            else
+              cp -f "$f" "release-artifacts/${ARCH_TAG}-${base}"
+            fi
+          done
+          ls -lh release-artifacts/
+          test -n "$(ls -A release-artifacts/)"
+
+      - name: Collect Linux artifacts
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          BUNDLE_DIR="target/${{ matrix.target }}/release/bundle"
+          [ -d "$BUNDLE_DIR" ] || BUNDLE_DIR="target/release/bundle"
+
+          find "$BUNDLE_DIR" -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec cp -f {} release-artifacts/ \;
+          ls -lh release-artifacts/
+          test -n "$(ls -A release-artifacts/)"
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (APK)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            apps/universal-office/src-tauri/gen/android/**/*.gradle*
+            apps/universal-office/src-tauri/gen/android/**/gradle-wrapper.properties
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36 & NDK
+        shell: bash
+        run: |
+          NDK_VERSION="27.2.12479018"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;${NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust toolchain for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          key: android-apk
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Sync version & ensure gradlew executable
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: |
+          chmod +x apps/universal-office/src-tauri/gen/android/gradlew
+
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.RELEASE_VERSION;
+            const code = process.env.ANDROID_VERSION_CODE;
+
+            const tauriConfPath = "apps/universal-office/src-tauri/tauri.conf.json";
+            const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
+            tauriConf.version = ver;
+            fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + "\n");
+
+            const cargoPath = "Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8");
+            const updatedCargo = cargo.replace(
+              /(\[workspace\.package\][\s\S]*?^version\s*=\s*")[^"]+(")/m,
+              `$1${ver}$2`
+            );
+            fs.writeFileSync(cargoPath, updatedCargo);
+
+            const propsPath = "apps/universal-office/src-tauri/gen/android/app/tauri.properties";
+            fs.writeFileSync(
+              propsPath,
+              `// THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\ntauri.android.versionName=${ver}\ntauri.android.versionCode=${code}\n`
+            );
+          '
+
+      - name: Build Android APK (arm64 + x86_64)
+        run: npm run tauri:android:build
+
+      - name: Optional release signing (when keystore secrets are configured)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 not set; keeping default Gradle APK signature."
+            exit 0
+          fi
+
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
+          APKSIGNER="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
+          ZIPALIGN="${ANDROID_HOME}/build-tools/36.0.0/zipalign"
+
+          find apps/universal-office/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | while read -r apk; do
+            aligned="${apk%.apk}-aligned.apk"
+            "$ZIPALIGN" -f -p 4 "$apk" "$aligned"
+            "$APKSIGNER" sign \
+              --ks /tmp/release.keystore \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+              --out "$apk" \
+              "$aligned"
+            rm -f "$aligned"
+          done
+          rm -f /tmp/release.keystore
+
+      - name: Collect Android APK artifacts
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release-artifacts
+          APK_ROOT="apps/universal-office/src-tauri/gen/android/app/build/outputs/apk"
+
+          for apk in $(find "$APK_ROOT" -type f -name "*.apk" | sort); do
+            base="$(basename "$apk")"
+            if echo "$apk" | grep -qi "universal"; then
+              cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-universal.apk"
+            elif echo "$apk" | grep -qi "arm64\|aarch64"; then
+              cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-arm64.apk"
+            elif echo "$apk" | grep -qi "x86_64"; then
+              cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-x86_64.apk"
+            else
+              cp -f "$apk" "release-artifacts/Universal-Office_${RELEASE_VERSION}_android-${base}"
+            fi
+          done
+
+          ls -lh release-artifacts/
+          test -n "$(ls -A release-artifacts/)"
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android-apk
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-desktop, build-android]
+    if: needs.prepare.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Universal Office ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
+          files: dist-release/*

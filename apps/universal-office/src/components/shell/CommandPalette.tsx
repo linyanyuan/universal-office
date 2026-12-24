@@ -228,9 +228,9 @@ export function CommandPalette() {
       }
     );
 
-    // 4. AI Quick Skills
-    list.push(
-      {
+    // 4. AI Quick Skills (only show plugin-specific shortcuts when those plugins are enabled)
+    if (pluginRuntime.getPlugin("com.uoffice.ledger")?.enabled) {
+      list.push({
         id: "ai-quick-expense",
         group: groupQuickActions,
         label: t("commandPalette.quickExpense"),
@@ -243,8 +243,10 @@ export function CommandPalette() {
               : "提取当前笔记里的差旅和餐饮报销明细并写入记账本"
           );
         },
-      },
-      {
+      });
+    }
+    if (pluginRuntime.getPlugin("com.uoffice.official-doc")?.enabled) {
+      list.push({
         id: "ai-quick-govdoc",
         group: groupQuickActions,
         label: t("commandPalette.quickGovDoc"),
@@ -258,8 +260,8 @@ export function CommandPalette() {
               : "请按 GB/T 9704 公文格式规范校对当前公文并给出修订建议"
           );
         },
-      }
-    );
+      });
+    }
 
     for (const skill of pluginRuntime.getSkills()) {
       list.push({

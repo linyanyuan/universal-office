@@ -2195,6 +2195,7 @@ description: "GB/T 9704 公文写作与润色校对规范"
             enabled: true,
             provider: SyncProviderKind::LocalFolder,
             auto_sync: false,
+            sync_on_change: false,
             interval_mins: 15,
             e2ee_enabled,
             device_name: Some("Test-Device".into()),

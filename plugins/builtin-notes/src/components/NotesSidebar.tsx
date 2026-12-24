@@ -49,6 +49,7 @@ export interface NotesSidebarProps {
   leftPaneNoteId?: string | null;
   rightPaneNoteId?: string | null;
   focusedPane?: "left" | "right";
+  splitDirection?: "horizontal" | "vertical";
   renamingNoteId?: string | null;
   onFinishRenameNote?: () => void;
   onOpenNoteContextMenu?: (
@@ -111,6 +112,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
   leftPaneNoteId = null,
   rightPaneNoteId = null,
   focusedPane = "left",
+  splitDirection = "horizontal",
   renamingNoteId = null,
   onFinishRenameNote,
   onOpenNoteContextMenu,
@@ -571,12 +573,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
       (inLeft && inRight) ||
       (inLeft && focusedPane === "left") ||
       (inRight && focusedPane === "right");
+    const isVertical = splitDirection === "vertical";
     const label =
       inLeft && inRight
-        ? t("tabs.paneBothBadge")
+        ? t(isVertical ? "tabs.paneBothVerticalBadge" : "tabs.paneBothBadge")
         : inLeft
-          ? t("tabs.paneLeftBadge")
-          : t("tabs.paneRightBadge");
+          ? t(isVertical ? "tabs.paneTopBadge" : "tabs.paneLeftBadge")
+          : t(isVertical ? "tabs.paneBottomBadge" : "tabs.paneRightBadge");
     return (
       <span
         className={`inline-flex items-center justify-center min-w-[18px] h-[17px] px-1 rounded-[4px] text-[10px] leading-none font-medium shrink-0 select-none ${
@@ -973,17 +976,15 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     ) : (
                       <div className="relative flex-1 min-w-0 flex items-center gap-1.5">
                         <span
-                          data-has-static={hasStaticRight ? "true" : undefined}
-                          className={`flex-1 min-w-0 truncate${
-                            isMobile ? "" : " uo-note-title-hover-fade"
-                          }`}
+                          title={note.title || t("common.untitledNote")}
+                          className="flex-1 min-w-0 truncate"
                         >
                           {note.title || t("common.untitledNote")}
                         </span>
 
-                        {/* Right-aligned static status cues + split-pane badge (fade in-place on desktop hover without layout shift) */}
+                        {/* Right-aligned static status cues + split-pane badge (swaps cleanly with hover actions) */}
                         {!isMobile && hasStaticRight && (
-                          <div className="flex items-center gap-1 shrink-0 transition-opacity duration-100 group-hover:opacity-0 group-hover:pointer-events-none">
+                          <div className="flex items-center gap-1 shrink-0 group-hover:hidden">
                             {note.isPrivate &&
                               (isLocked ? (
                                 <Lock
@@ -1012,12 +1013,12 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           </div>
                         )}
 
-                        {/* Hover actions on desktop: transparent absolute right-0 buttons with zero box & zero shift */}
+                        {/* Hover actions on desktop: frameless flex-aligned buttons with zero text overlap */}
                         <div
                           className={
                             isMobile
                               ? "flex items-center gap-0.5 shrink-0"
-                              : "hidden group-hover:flex items-center gap-0.5 shrink-0 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+                              : "hidden group-hover:flex items-center gap-0.5 shrink-0"
                           }
                         >
                           {isMobile && note.isPrivate && (
@@ -1843,10 +1844,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             />
                           ))}
                         <span
-                          data-has-static={hasListStaticRight ? "true" : undefined}
-                          className={`truncate text-body-sm font-medium${
-                            isMobile ? "" : " uo-note-title-hover-fade"
-                          } ${
+                          title={note.title || t("common.untitledNote")}
+                          className={`truncate text-body-sm font-medium ${
                             isActive
                               ? "text-office-blue dark:text-dark-primary"
                               : "text-light-on-surface dark:text-dark-on-surface"
@@ -1856,9 +1855,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </span>
                       </span>
 
-                      {/* Right-aligned static indicators + split-pane badge (fade in-place on desktop hover without layout shift) */}
+                      {/* Right-aligned static indicators + split-pane badge (swaps cleanly with hover actions) */}
                       {!isMobile && hasListStaticRight && (
-                        <div className="flex items-center gap-1 shrink-0 transition-opacity duration-100 group-hover:opacity-0 group-hover:pointer-events-none">
+                        <div className="flex items-center gap-1 shrink-0 group-hover:hidden">
                           {note.pinned && !note.trashed && (
                             <Pin
                               className="w-3 h-3 text-office-blue dark:text-dark-primary"
@@ -1875,12 +1874,12 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </div>
                       )}
 
-                      {/* Hover actions on desktop: transparent absolute right-0 buttons; always visible on mobile */}
+                      {/* Hover actions on desktop: frameless flex-aligned buttons; always visible on mobile */}
                       <div
                         className={
                           isMobile
                             ? "flex items-center gap-0.5 shrink-0"
-                            : "hidden group-hover:flex items-center gap-0.5 shrink-0 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+                            : "hidden group-hover:flex items-center gap-0.5 shrink-0"
                         }
                       >
                         {isMobile && note.starred && !note.trashed && (

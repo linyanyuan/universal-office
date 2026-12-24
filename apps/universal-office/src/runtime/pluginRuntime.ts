@@ -1091,10 +1091,12 @@ class PluginRuntime {
       backendEnabledMap.set(rec.pluginId, rec.enabled);
     }
 
-    const resolveInstalled = (pluginId: string): boolean => {
+    const resolveInstalled = (pluginId: string, isBuiltin: boolean): boolean => {
+      if (isBuiltin) return true;
       const meta = browserState[pluginId] as { enabled?: boolean; installed?: boolean } | undefined;
-      if (meta && meta.installed === false) return false;
-      return true;
+      if (meta && typeof meta.installed === "boolean") return meta.installed;
+      if (backendEnabledMap.has(pluginId)) return true;
+      return false;
     };
 
     const resolveEnabled = (pluginId: string, defaultVal = true): boolean => {
@@ -1103,9 +1105,10 @@ class PluginRuntime {
       return defaultVal;
     };
 
-    // Register installed workspace-bundled plugins (all support install / disable / uninstall)
+    // Register installed workspace-bundled plugins:
+    // core builtins default to installed; optional bundled apps stay offline-installable in Marketplace until installed
     for (const desc of Object.values(BUNDLED_PLUGIN_CATALOG)) {
-      if (!resolveInstalled(desc.manifest.id)) continue;
+      if (!resolveInstalled(desc.manifest.id, desc.builtin)) continue;
       this.registerPlugin({
         manifest: desc.manifest,
         module: desc.module,

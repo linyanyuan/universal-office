@@ -78,11 +78,13 @@ pub(crate) struct PluginKvSyncOutcome {
 pub fn is_transient_kv_key(key: &str) -> bool {
     key.contains(".cache.")
         || key.contains(".tmp.")
+        || key.contains(".ui.")
         || key.contains(".snapshots.")
         || key.contains(".legacy_")
         || key.contains(".sync-conflict-")
         || key.ends_with(".cache")
         || key.ends_with(".tmp")
+        || key.ends_with(".ui")
 }
 
 pub(crate) fn plugin_kv_entity_id(plugin_id: &str, key: &str) -> String {

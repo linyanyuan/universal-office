@@ -523,17 +523,17 @@ export function App() {
       const detail = (
         event as CustomEvent<{ namespace?: string; key?: string } | null>
       ).detail;
-      const reason = detail?.namespace
-        ? `${detail.namespace}:${detail.key ?? ""}`
-        : "kv-mutated";
-      useSyncStore.getState().scheduleDebouncedSync(reason);
+      useSyncStore.getState().scheduleDebouncedSync({
+        namespace: detail?.namespace,
+        key: detail?.key,
+      });
     };
     const pluginKvMutatedSub = pluginRuntime.onEvent("host:kv-mutated", (payload) => {
       const detail = payload as { namespace?: string; key?: string } | null | undefined;
-      const reason = detail?.namespace
-        ? `${detail.namespace}:${detail.key ?? ""}`
-        : "kv-mutated";
-      useSyncStore.getState().scheduleDebouncedSync(reason);
+      useSyncStore.getState().scheduleDebouncedSync({
+        namespace: detail?.namespace,
+        key: detail?.key,
+      });
     });
 
     document.addEventListener("visibilitychange", onVisibilityChange);

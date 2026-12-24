@@ -61,6 +61,7 @@ interface SyncDraft {
   enabled: boolean;
   provider: SyncProviderKind;
   autoSync: boolean;
+  syncOnChange: boolean;
   intervalMins: number;
   e2eeEnabled: boolean;
   deviceName: string;
@@ -222,6 +223,7 @@ function buildDraftFromConfig(cfg: SyncConfigView | null, defaultDeviceName: str
       enabled: false,
       provider: "webdav",
       autoSync: cfg?.autoSync ?? true,
+      syncOnChange: cfg?.syncOnChange ?? true,
       intervalMins: cfg?.intervalMins || 15,
       e2eeEnabled: Boolean(cfg?.e2eeEnabled),
       deviceName: cfg?.deviceName || defaultDeviceName,
@@ -256,6 +258,7 @@ function buildDraftFromConfig(cfg: SyncConfigView | null, defaultDeviceName: str
     enabled: Boolean(cfg.enabled),
     provider: cfg.provider,
     autoSync: Boolean(cfg.autoSync),
+    syncOnChange: typeof cfg.syncOnChange === "boolean" ? cfg.syncOnChange : true,
     intervalMins: cfg.intervalMins || 15,
     e2eeEnabled: Boolean(cfg.e2eeEnabled),
     deviceName: cfg.deviceName || defaultDeviceName,
@@ -541,6 +544,7 @@ export function SyncSettingsSection() {
       enabled: forceEnabled ?? draft.enabled,
       provider: effectiveProvider,
       autoSync: draft.autoSync,
+      syncOnChange: draft.syncOnChange,
       intervalMins: Math.max(1, Math.round(draft.intervalMins || 15)),
       e2eeEnabled: draft.e2eeEnabled,
       deviceName: draft.deviceName.trim() || null,
@@ -2099,7 +2103,9 @@ export function SyncSettingsSection() {
             title={t("settings.sync.autoSyncLabel")}
             description={
               draft.autoSync
-                ? t("settings.sync.intervalMinutes", { mins: draft.intervalMins })
+                ? draft.syncOnChange
+                  ? t("settings.sync.autoSyncSummaryRealtime", { mins: draft.intervalMins })
+                  : t("settings.sync.autoSyncSummaryScheduled", { mins: draft.intervalMins })
                 : t("settings.sync.autoSyncOff")
             }
           >
@@ -2110,7 +2116,22 @@ export function SyncSettingsSection() {
             />
           </SettingsRow>
 
-          <SettingsRow title={t("settings.sync.intervalLabel")}>
+          <SettingsRow
+            title={t("settings.sync.syncOnChangeLabel")}
+            description={t("settings.sync.syncOnChangeDesc")}
+          >
+            <SettingsToggle
+              checked={draft.syncOnChange}
+              disabled={!draft.autoSync}
+              onChange={(next) => updateDraft({ syncOnChange: next })}
+              ariaLabel={t("settings.sync.syncOnChangeLabel")}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            title={t("settings.sync.intervalLabel")}
+            description={t("settings.sync.intervalDesc")}
+          >
             <SettingsPillSelect<string>
               value={String(draft.intervalMins)}
               onChange={(val) =>

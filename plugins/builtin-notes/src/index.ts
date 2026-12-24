@@ -359,7 +359,7 @@ export const builtinNotesPlugin = definePlugin({
                 0,
                 Math.min(otherGroup.activeIndex, otherGroup.tabs.length - 1)
               );
-              const otherNoteId = otherGroup.tabs[otherIdx];
+              const otherNoteId = otherGroup.tabs[otherIdx]?.noteId;
               const otherNote = state.notes.find((n) => n.id === otherNoteId);
               if (
                 otherNote &&

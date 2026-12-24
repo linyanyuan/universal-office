@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { PluginViewProps } from "@uoffice/plugin-sdk";
 import {
   AlertTriangle,
@@ -8,12 +9,14 @@ import {
   LayoutTemplate,
   Lock,
   Pencil,
+  Pin,
   Plus,
   RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
 import {
+  getGroupActiveNoteId,
   notesStore,
   useNotesState,
   type NotePaneId,
@@ -44,6 +47,8 @@ import { MobileNotesList } from "./components/MobileNotesList";
 import { NotesHeader } from "./components/NotesHeader";
 import { OutlinePanel } from "./components/OutlinePanel";
 import { NoteContextMenu } from "./components/NoteContextMenu";
+import { TabContextMenu } from "./components/TabContextMenu";
+import { useTabPointerDrag } from "./components/useTabPointerDrag";
 import {
   PrivateLockModal,
   type PrivateLockModalMode,
@@ -255,6 +260,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
   const leftTitleInputRef = useRef<HTMLInputElement | null>(null);
   const rightTitleInputRef = useRef<HTMLInputElement | null>(null);
   const draggingSplitRef = useRef(false);
+  const lastHandledFocusSeqRef = useRef(0);
   const externalSessionsRef = useRef<Map<string, ExternalEditSession>>(new Map());
   const checkingExternalRef = useRef(false);
   const lastOpenedHandleRef = useRef<string | null>(null);
@@ -268,6 +274,12 @@ export const NotesView: React.FC<PluginViewProps> = ({
   const [addingTagPane, setAddingTagPane] = useState<NotePaneId>("left");
   const [tagDraft, setTagDraft] = useState("");
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    paneId: NotePaneId;
+    noteId: string;
+    sourceIndex: number;
+    position: { x: number; y: number };
+  } | null>(null);
   const [renamingNoteId, setRenamingNoteId] = useState<string | null>(null);
   const [lockModal, setLockModal] = useState<LockModalState | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -283,6 +295,36 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const isMobile = layoutMode === "mobile";
   const isSplitMode = !isMobile && state.panes.right !== null;
+  const isVerticalSplit = isSplitMode && state.splitDirection === "vertical";
+
+  const {
+    activeDrag: activeTabDrag,
+    handleTabPointerDown,
+    shouldSuppressTabClick,
+  } = useTabPointerDrag({
+    enabled: !isMobile,
+    isSplitMode,
+    onDropTab: (source, target) => {
+      if (target.kind === "reorder") {
+        notesStore.dragMoveTab(
+          source.fromPane,
+          source.fromIndex,
+          target.toPane,
+          target.toIndex
+        );
+      } else if (target.kind === "move-pane") {
+        notesStore.dragMoveTab(source.fromPane, source.fromIndex, target.toPane);
+      } else if (target.kind === "split") {
+        notesStore.dragMoveTab(
+          source.fromPane,
+          source.fromIndex,
+          "right",
+          0,
+          target.direction
+        );
+      }
+    },
+  });
 
   const isSplitModeRef = useRef(isSplitMode);
   isSplitModeRef.current = isSplitMode;
@@ -470,6 +512,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
         !templateModalOpen &&
         !lockModal &&
         !contextMenu &&
+        !tabContextMenu &&
         !addingTag
       ) {
         notesStore.setFocusMode(false);
@@ -477,7 +520,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [state.focusMode, templateModalOpen, lockModal, contextMenu, addingTag]);
+  }, [state.focusMode, templateModalOpen, lockModal, contextMenu, tabContextMenu, addingTag]);
 
   // Honor external navigation params (e.g., global Ctrl+K search opening a specific note)
   useEffect(() => {
@@ -571,18 +614,14 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const leftNote: NoteRecord | null = useMemo(() => {
     if (!isSplitMode) return singlePaneNote;
-    const g = state.panes.left;
-    if (g.tabs.length === 0) return null;
-    const id = g.tabs[Math.max(0, Math.min(g.activeIndex, g.tabs.length - 1))];
-    return notesById.get(id) ?? null;
+    const id = getGroupActiveNoteId(state.panes.left);
+    return id ? notesById.get(id) ?? null : null;
   }, [isSplitMode, singlePaneNote, state.panes.left, notesById]);
 
   const rightNote: NoteRecord | null = useMemo(() => {
     if (!isSplitMode || !state.panes.right) return null;
-    const g = state.panes.right;
-    if (g.tabs.length === 0) return null;
-    const id = g.tabs[Math.max(0, Math.min(g.activeIndex, g.tabs.length - 1))];
-    return notesById.get(id) ?? null;
+    const id = getGroupActiveNoteId(state.panes.right);
+    return id ? notesById.get(id) ?? null : null;
   }, [isSplitMode, state.panes.right, notesById]);
 
   const activeNote: NoteRecord | null = isSplitMode
@@ -1965,11 +2004,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
               ? curState.panes.right
               : curState.panes.left;
           const targetId =
-            targetGroup && targetGroup.tabs.length > 0
-              ? targetGroup.tabs[
-                  Math.max(0, Math.min(targetGroup.activeIndex, targetGroup.tabs.length - 1))
-                ]
-              : curState.activeNoteId;
+            getGroupActiveNoteId(targetGroup) || curState.activeNoteId;
           const targetNote = isSplitModeRef.current
             ? curState.notes.find((n) => n.id === targetId) ?? activeNoteRef.current
             : activeNoteRef.current ?? curState.notes.find((n) => n.id === targetId);
@@ -2042,7 +2077,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
               ? curState.panes.right
               : curState.panes.left;
           if (group && group.tabs.length > 0) {
-            notesStore.closePaneTab(curState.focusedPane, group.activeIndex);
+            if (group.tabs[group.activeIndex]?.locked) {
+              ctx.ui.toast(nt("tabs.lockedBadge"), "info");
+            } else {
+              notesStore.closePaneTab(curState.focusedPane, group.activeIndex);
+            }
           }
           break;
         }
@@ -2085,6 +2124,24 @@ export const NotesView: React.FC<PluginViewProps> = ({
     };
   }, [ctx, handleNotesCommand]);
 
+  // Move editor cursor to the target pane ONLY when focusRequestSeq actually increments
+  useEffect(() => {
+    if (isMobile || state.focusRequestSeq <= lastHandledFocusSeqRef.current) return;
+    lastHandledFocusSeqRef.current = state.focusRequestSeq;
+    const curState = notesStore.getState();
+    const pane = curState.focusedPane;
+    const splitActive = curState.panes.right !== null;
+    const group = pane === "right" && splitActive ? curState.panes.right : curState.panes.left;
+    const targetId = getGroupActiveNoteId(group) || curState.activeNoteId;
+    const targetNote = curState.notes.find((n) => n.id === targetId);
+    if (!targetNote || notesStore.isNoteLocked(targetNote)) return;
+    const raf = requestAnimationFrame(() => {
+      const ref = pane === "right" && splitActive ? rightEditorRef : leftEditorRef;
+      ref.current?.focusPreserveScroll();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [state.focusRequestSeq, isMobile]);
+
   const handleDividerPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 || !splitContainerRef.current) return;
@@ -2092,22 +2149,28 @@ export const NotesView: React.FC<PluginViewProps> = ({
       draggingSplitRef.current = true;
       const el = e.currentTarget;
       el.setPointerCapture(e.pointerId);
+      const vertical = notesStore.getState().splitDirection === "vertical";
       const prevCursor = document.body.style.cursor;
       const prevSelect = document.body.style.userSelect;
-      document.body.style.cursor = "col-resize";
+      document.body.style.cursor = vertical ? "row-resize" : "col-resize";
       document.body.style.userSelect = "none";
 
-      const updateRatio = (clientX: number) => {
+      const updateRatio = (clientX: number, clientY: number) => {
         const container = splitContainerRef.current;
         if (!container) return;
         const rect = container.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        notesStore.setSplitRatio((clientX - rect.left) / rect.width);
+        if (vertical) {
+          if (rect.height <= 0) return;
+          notesStore.setSplitRatio((clientY - rect.top) / rect.height);
+        } else {
+          if (rect.width <= 0) return;
+          notesStore.setSplitRatio((clientX - rect.left) / rect.width);
+        }
       };
 
       const onMove = (ev: PointerEvent) => {
         if (!draggingSplitRef.current) return;
-        updateRatio(ev.clientX);
+        updateRatio(ev.clientX, ev.clientY);
       };
       const onUp = () => {
         draggingSplitRef.current = false;
@@ -2154,6 +2217,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
           noteId: string;
           title: string;
           isPrivate?: boolean;
+          locked?: boolean;
           sourceIndex: number;
         }>,
         activeTabIndex: 0,
@@ -2163,11 +2227,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
       noteId: string;
       title: string;
       isPrivate?: boolean;
+      locked?: boolean;
       sourceIndex: number;
     }> = [];
     let mappedActiveIdx = 0;
     for (let i = 0; i < group.tabs.length; i += 1) {
-      const note = notesById.get(group.tabs[i]);
+      const tabItem = group.tabs[i];
+      const note = notesById.get(tabItem.noteId);
       if (!note) continue;
       if (i === group.activeIndex) {
         mappedActiveIdx = docTabs.length;
@@ -2176,6 +2242,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
         noteId: note.id,
         title: note.title || t("common.untitledNote"),
         isPrivate: Boolean(note.isPrivate),
+        locked: Boolean(tabItem.locked),
         sourceIndex: i,
       });
     }
@@ -2511,12 +2578,16 @@ export const NotesView: React.FC<PluginViewProps> = ({
         }}
         style={
           isSplitMode && paneId === "left"
-            ? { width: `${state.splitRatio * 100}%` }
+            ? isVerticalSplit
+              ? { height: `${state.splitRatio * 100}%` }
+              : { width: `${state.splitRatio * 100}%` }
             : undefined
         }
         className={`${
           isSplitMode && paneId === "left" ? "shrink-0" : "flex-1"
-        } min-w-0 h-full flex flex-col overflow-hidden relative ${
+        } min-w-0 min-h-0 ${
+          isVerticalSplit ? "w-full" : "h-full"
+        } flex flex-col overflow-hidden relative ${
           isMobile
             ? "bg-light-background dark:bg-dark-background"
             : "bg-light-surface dark:bg-dark-surface"
@@ -2604,18 +2675,78 @@ export const NotesView: React.FC<PluginViewProps> = ({
           isSplitMode={isSplitMode}
           isFocusedPane={isFocused}
           paneSide={paneId}
+          draggingTabSourceIndex={
+            activeTabDrag?.source.fromPane === paneId
+              ? activeTabDrag.source.fromIndex
+              : null
+          }
           onSelectDocTab={(idx) => notesStore.selectPaneTab(paneId, idx)}
           onCloseDocTab={(idx) => notesStore.closePaneTab(paneId, idx)}
           onNewDocTab={() => handleCreateNoteInPane(paneId)}
           onSplitRight={() =>
-            paneNote && notesStore.openNoteInSplit(paneNote.id)
+            paneNote && notesStore.openNoteInSplit(paneNote.id, "horizontal", paneId)
           }
           onClosePaneGroup={() => notesStore.closeSplitPane(paneId)}
           onMoveTabToOtherPane={(idx) =>
             notesStore.moveTabToOtherPane(paneId, idx)
           }
           onCloseOtherTabs={(idx) => notesStore.closeOtherPaneTabs(paneId, idx)}
+          onTabPointerDown={(tab, e) =>
+            handleTabPointerDown(
+              {
+                fromPane: paneId,
+                fromIndex: tab.sourceIndex,
+                noteId: tab.noteId,
+                title: tab.title,
+                locked: tab.locked,
+              },
+              e
+            )
+          }
+          onShouldSuppressTabClick={shouldSuppressTabClick}
+          onOpenTabContextMenu={(tab, position) =>
+            setTabContextMenu({
+              paneId,
+              noteId: tab.noteId,
+              sourceIndex: tab.sourceIndex,
+              position,
+            })
+          }
         />
+
+        {/* Pane body strictly below header so header drags never trigger edge auto-split */}
+        <div
+          data-note-pane-body={paneId}
+          className="flex-1 min-h-0 flex flex-col overflow-hidden relative"
+        >
+        {/* Drag-and-drop visual overlay for cross-pane move or single-pane edge auto-split */}
+        {!isMobile &&
+          activeTabDrag?.target?.kind === "move-pane" &&
+          activeTabDrag.target.toPane === paneId && (
+            <div className="absolute inset-2 z-30 rounded-lg border-2 border-dashed border-office-blue dark:border-dark-primary bg-office-blue/10 dark:bg-dark-primary/15 pointer-events-none flex items-center justify-center">
+              <span className="px-3 py-1 rounded-full bg-light-surface/95 dark:bg-dark-surface/95 border border-office-blue/30 dark:border-dark-primary/40 text-label-md font-medium text-office-blue dark:text-dark-primary shadow-sm">
+                {t("tabs.dragMoveHereHint")}
+              </span>
+            </div>
+          )}
+        {!isMobile &&
+          !isSplitMode &&
+          paneId === "left" &&
+          activeTabDrag?.target?.kind === "split" && (
+            <div
+              className={`absolute z-30 rounded-lg border-2 border-dashed border-office-blue dark:border-dark-primary bg-office-blue/10 dark:bg-dark-primary/15 pointer-events-none flex items-center justify-center ${
+                activeTabDrag.target.direction === "horizontal"
+                  ? "right-2 top-2 bottom-2 w-[45%]"
+                  : "inset-x-2 bottom-2 h-[42%]"
+              }`}
+            >
+              <span className="px-3 py-1 rounded-full bg-light-surface/95 dark:bg-dark-surface/95 border border-office-blue/30 dark:border-dark-primary/40 text-label-md font-medium text-office-blue dark:text-dark-primary shadow-sm">
+                {activeTabDrag.target.direction === "horizontal"
+                  ? t("tabs.dragSplitRightHint")
+                  : t("tabs.dragSplitDownHint")}
+              </span>
+            </div>
+          )}
 
         {!paneNote ? (
           <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 py-12 text-center gap-3">
@@ -2753,6 +2884,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
             )}
           </div>
         )}
+        </div>
       </div>
     );
   };
@@ -2795,6 +2927,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
           leftPaneNoteId={isSplitMode ? (leftNote?.id ?? null) : null}
           rightPaneNoteId={isSplitMode ? (rightNote?.id ?? null) : null}
           focusedPane={state.focusedPane}
+          splitDirection={state.splitDirection}
           renamingNoteId={renamingNoteId}
           onFinishRenameNote={() => setRenamingNoteId(null)}
           onOpenNoteContextMenu={(note, position) =>
@@ -2874,19 +3007,29 @@ export const NotesView: React.FC<PluginViewProps> = ({
           <div className="flex-1 min-h-0 flex overflow-hidden relative">
             <div
               ref={splitContainerRef}
-              className="flex-1 min-w-0 h-full flex overflow-hidden"
+              className={`flex-1 min-w-0 min-h-0 h-full flex ${
+                isVerticalSplit ? "flex-col" : "flex-row"
+              } overflow-hidden`}
             >
               {renderPane("left")}
               {isSplitMode && (
                 <>
                   <div
                     role="separator"
-                    aria-orientation="vertical"
+                    aria-orientation={isVerticalSplit ? "horizontal" : "vertical"}
                     onPointerDown={handleDividerPointerDown}
                     onDoubleClick={() => notesStore.setSplitRatio(0.5)}
-                    className="w-[5px] shrink-0 cursor-col-resize relative group/divider flex items-center justify-center bg-transparent select-none"
+                    className={`${
+                      isVerticalSplit
+                        ? "h-[5px] w-full cursor-row-resize"
+                        : "w-[5px] h-full cursor-col-resize"
+                    } shrink-0 relative group/divider flex items-center justify-center bg-transparent select-none`}
                   >
-                    <span className="w-px h-full bg-light-outline-variant dark:bg-dark-outline-variant group-hover/divider:bg-office-blue dark:group-hover/divider:bg-dark-primary transition-colors" />
+                    <span
+                      className={`${
+                        isVerticalSplit ? "h-px w-full" : "w-px h-full"
+                      } bg-light-outline-variant dark:bg-dark-outline-variant group-hover/divider:bg-office-blue dark:group-hover/divider:bg-dark-primary transition-colors`}
+                    />
                   </div>
                   {renderPane("right")}
                 </>
@@ -2955,6 +3098,140 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onDeletePermanently={(note) => void handleDeleteNotePermanently(note)}
         />
       )}
+
+      {/* Desktop Tab Right-Click Context Menu (Obsidian-style categorized actions) */}
+      {tabContextMenu &&
+        (() => {
+          const tabNote = notesById.get(tabContextMenu.noteId);
+          const group =
+            tabContextMenu.paneId === "right" ? state.panes.right : state.panes.left;
+          const tabItem = group?.tabs[tabContextMenu.sourceIndex];
+          if (!tabNote || !group || !tabItem || tabItem.noteId !== tabNote.id) {
+            return null;
+          }
+          const isTabLocked = Boolean(tabItem.locked);
+          const canCloseTab = isSplitMode || group.tabs.length > 1;
+          const canCloseOtherTabs = group.tabs.some(
+            (item, idx) => idx !== tabContextMenu.sourceIndex && !item.locked
+          );
+          return (
+            <TabContextMenu
+              note={tabNote}
+              position={tabContextMenu.position}
+              folders={state.folders}
+              isTabLocked={isTabLocked}
+              canCloseTab={canCloseTab}
+              canCloseOtherTabs={canCloseOtherTabs}
+              isSplitMode={isSplitMode}
+              splitDirection={state.splitDirection}
+              onClose={() => setTabContextMenu(null)}
+              onCloseTab={() =>
+                notesStore.closePaneTab(tabContextMenu.paneId, tabContextMenu.sourceIndex)
+              }
+              onToggleTabLock={() =>
+                notesStore.toggleTabLock(tabContextMenu.paneId, tabContextMenu.sourceIndex)
+              }
+              onCloseOtherTabs={() =>
+                notesStore.closeOtherPaneTabs(
+                  tabContextMenu.paneId,
+                  tabContextMenu.sourceIndex
+                )
+              }
+              onSplitHorizontal={() =>
+                notesStore.openNoteInSplit(tabNote.id, "horizontal", tabContextMenu.paneId)
+              }
+              onSplitVertical={() =>
+                notesStore.openNoteInSplit(tabNote.id, "vertical", tabContextMenu.paneId)
+              }
+              onSwitchSplitDirection={() =>
+                notesStore.setSplitDirection(
+                  state.splitDirection === "horizontal" ? "vertical" : "horizontal"
+                )
+              }
+              onMoveTabToOtherPane={() =>
+                notesStore.moveTabToOtherPane(
+                  tabContextMenu.paneId,
+                  tabContextMenu.sourceIndex
+                )
+              }
+              onOpenInOtherPane={() =>
+                notesStore.openNoteInSplit(
+                  tabNote.id,
+                  state.splitDirection,
+                  tabContextMenu.paneId
+                )
+              }
+              onOpenInNewTab={() =>
+                notesStore.openNoteInNewTab(tabNote.id, tabContextMenu.paneId)
+              }
+              onRename={() => {
+                notesStore.selectPaneTab(tabContextMenu.paneId, tabContextMenu.sourceIndex);
+                if (!notesStore.isNoteLocked(tabNote) && !tabNote.trashed) {
+                  requestAnimationFrame(() => {
+                    const inputRef =
+                      tabContextMenu.paneId === "right"
+                        ? rightTitleInputRef
+                        : leftTitleInputRef;
+                    if (inputRef.current) {
+                      inputRef.current.focus();
+                      inputRef.current.select();
+                    } else {
+                      handleStartRenameNote(tabNote);
+                    }
+                  });
+                } else {
+                  handleStartRenameNote(tabNote);
+                }
+              }}
+              onMoveToFolder={(folderId) => handleMoveNoteToFolder(tabNote, folderId)}
+              onToggleStar={() => handleToggleStarNote(tabNote)}
+              onTogglePinNote={() => handleTogglePinNote(tabNote)}
+              onTogglePrivate={() => void handleTogglePrivateNote(tabNote)}
+              onDuplicate={() => handleDuplicateNote(tabNote)}
+              onExportMarkdown={() => void handleExportNote(tabNote)}
+              onRevealInExplorer={() => void handleRevealInExplorer(tabNote)}
+              onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(tabNote)}
+              onTrash={() => handleTrashNote(tabNote)}
+              onRestore={() => handleRestoreNote(tabNote)}
+              onDeletePermanently={() => void handleDeleteNotePermanently(tabNote)}
+            />
+          );
+        })()}
+
+      {/* Tab Pointer Drag Insertion Indicator & Ghost Pill */}
+      {!isMobile &&
+        activeTabDrag &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <>
+            {activeTabDrag.target?.kind === "reorder" && (
+              <div
+                style={{
+                  left: activeTabDrag.target.indicatorX,
+                  top: activeTabDrag.target.indicatorTop,
+                  height: activeTabDrag.target.indicatorHeight,
+                }}
+                className="fixed z-[65] w-[2px] rounded-full bg-office-blue dark:bg-dark-primary pointer-events-none"
+              />
+            )}
+            <div
+              style={{
+                left: activeTabDrag.clientX + 12,
+                top: activeTabDrag.clientY + 10,
+              }}
+              className="fixed z-[70] max-w-[200px] h-7 px-2.5 rounded-md bg-light-surface/95 dark:bg-dark-surface/95 border border-office-blue/50 dark:border-dark-primary/60 shadow-[0_8px_22px_rgba(15,23,42,0.18)] text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1.5 pointer-events-none select-none"
+            >
+              {activeTabDrag.source.locked && (
+                <Pin
+                  className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary"
+                  fill="currentColor"
+                />
+              )}
+              <span className="truncate">{activeTabDrag.source.title}</span>
+            </div>
+          </>,
+          document.body
+        )}
 
       {/* Template Picker Modal */}
       <TemplatePickerModal

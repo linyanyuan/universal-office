@@ -417,8 +417,11 @@ function loadSavedRailOrder(): string[] {
   }
 
   const browserState = tauriBridge.getBrowserPluginState();
-  const isNotUninstalled = (id: string): boolean => {
+  const isInstalledInBrowserState = (id: string): boolean => {
     const meta = browserState[id] as { installed?: boolean } | undefined;
+    const bundled = BUNDLED_PLUGIN_CATALOG[id];
+    if (bundled?.builtin) return meta?.installed !== false;
+    if (bundled) return meta?.installed === true;
     return meta?.installed !== false;
   };
 
@@ -429,8 +432,8 @@ function loadSavedRailOrder(): string[] {
   const allDefaultsHaveDistinctSortOrder =
     defaultEntries.every(
       (entry) =>
+        isInstalledInBrowserState(entry.id) &&
         entry.meta &&
-        entry.meta.installed !== false &&
         typeof entry.meta.sortOrder === "number" &&
         Number.isFinite(entry.meta.sortOrder)
     ) &&
@@ -441,7 +444,7 @@ function loadSavedRailOrder(): string[] {
     ? [...defaultEntries]
         .sort((a, b) => a.meta!.sortOrder! - b.meta!.sortOrder!)
         .map((entry) => entry.id)
-    : DEFAULT_RAIL_ORDER.filter(isNotUninstalled);
+    : DEFAULT_RAIL_ORDER.filter(isInstalledInBrowserState);
 
   const defaultSet = new Set(DEFAULT_RAIL_ORDER);
   const extras = Object.entries(browserState)
@@ -887,7 +890,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
         category: normalizeCategory(m.category ?? remote?.category, kind),
         tags: remote?.tags,
         kind,
-        sizeLabel: m.sizeLabel ?? (desc.builtin ? "内置官方" : "官方预装"),
+        sizeLabel: m.sizeLabel ?? (desc.builtin ? "内置官方" : "官方离线包"),
         platforms: m.platforms ?? ["windows", "macos"],
         permissions: m.permissions ?? [],
         icon: m.icon ?? m.contributes?.views?.[0]?.icon ?? "puzzle",
