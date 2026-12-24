@@ -17,6 +17,7 @@ import {
   Lock,
   LockOpen,
   MoreHorizontal,
+  PanelLeftClose,
   Pencil,
   Pin,
   Plus,
@@ -35,7 +36,7 @@ import {
   type QuickFilter,
 } from "../store";
 import { extractSnippet, formatRelativeTime } from "../markdownUtils";
-import { nt, useNotesI18n } from "../i18n";
+import { getToggleSidebarShortcutLabel, nt, useNotesI18n } from "../i18n";
 import {
   useTreePointerDrag,
   type TreeDragItem,
@@ -61,6 +62,8 @@ export interface NotesSidebarProps {
   onImportMarkdown: () => void;
   onSelectNote?: (noteId: string) => void;
   onOpenNoteInNewTab?: (noteId: string) => void;
+  width?: number;
+  onCollapseSidebar?: () => void;
   onClose?: () => void;
 }
 
@@ -121,11 +124,14 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
   onImportMarkdown,
   onSelectNote,
   onOpenNoteInNewTab,
+  width,
+  onCollapseSidebar,
   onClose,
 }) => {
   const isMobile = layoutMode === "mobile";
   const { locale, t } = useNotesI18n(ctx);
   const state = useNotesState();
+  const sidebarShortcutHint = useMemo(() => getToggleSidebarShortcutLabel(), []);
 
   const sortOptions = useMemo<Array<{ value: NoteSortBy; label: string }>>(
     () => [
@@ -1306,10 +1312,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
   return (
     <aside
       aria-label={t("sidebar.navAria")}
+      data-sidebar-width={!isMobile && width !== undefined ? width : undefined}
       className={
         isMobile
           ? "fixed inset-y-0 left-0 z-30 w-[min(84vw,300px)] h-full flex flex-col overflow-hidden border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low shadow-xl"
-          : "w-[254px] shrink-0 h-full flex flex-col overflow-hidden border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
+          : "w-full h-full flex flex-col overflow-hidden border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
       }
     >
       {/* Mobile Drawer Header with explicit Close Button */}
@@ -1332,9 +1339,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
         </div>
       )}
 
-      {/* Top Search Box — h-11 (44px) seamlessly aligned with NotesHeader */}
-      <div className="h-11 px-2.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center">
-        <div className="relative flex items-center w-full">
+      {/* Top Search Box + Desktop Collapse Button — h-11 (44px) seamlessly aligned with NotesHeader */}
+      <div className="h-11 px-2.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center gap-1.5">
+        <div className="relative flex items-center flex-1 min-w-0">
           <Search className="w-3.5 h-3.5 absolute left-2.5 text-light-outline dark:text-dark-outline pointer-events-none" />
           <input
             type="text"
@@ -1357,6 +1364,17 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
             </button>
           )}
         </div>
+        {!isMobile && onCollapseSidebar && (
+          <button
+            type="button"
+            onClick={onCollapseSidebar}
+            title={t("sidebar.collapseWithShortcut", { shortcut: sidebarShortcutHint })}
+            aria-label={t("header.collapseSidebar")}
+            className="w-7 h-7 rounded-sm flex items-center justify-center shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-150"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Elevated Top Navigation: Spacious 32px Quick Filters + Collapsible Tags (+ Collapsible Folders in Flat List Mode) */}

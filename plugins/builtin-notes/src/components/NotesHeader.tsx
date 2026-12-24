@@ -24,7 +24,7 @@ import {
   MessageSquare,
   Minimize2,
   MoreHorizontal,
-  PanelLeft,
+  PanelLeftOpen,
   Pin,
   Plus,
   RotateCcw,
@@ -34,7 +34,7 @@ import {
   X,
 } from "lucide-react";
 import type { FolderRecord, NoteRecord, PageWidthMode } from "../store";
-import { useNotesI18n } from "../i18n";
+import { getToggleSidebarShortcutLabel, useNotesI18n } from "../i18n";
 import {
   copyNoteAsMarkdown,
   copyNoteAsRichText,
@@ -224,6 +224,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
 }) => {
   const isMobile = layoutMode === "mobile";
   const { t } = useNotesI18n(ctx);
+  const sidebarShortcutHint = useMemo(() => getToggleSidebarShortcutLabel(), []);
   const handleMoveToTrash = onMoveToTrash ?? onDeleteNote;
   const handleDeletePermanently = onDeletePermanently ?? onDeleteNotePermanently;
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
@@ -1472,21 +1473,17 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
         />
       )}
 
-      {/* Left: Sidebar Toggle + Integrated Capsule Tabs (Option B) OR Folder Breadcrumb */}
+      {/* Left: Sidebar Expand Toggle (only when collapsed) + Integrated Capsule Tabs (Option B) OR Folder Breadcrumb */}
       <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
-        {!focusMode && (!isSplitMode || paneSide !== "right") && (
+        {sidebarCollapsed && !focusMode && (!isSplitMode || paneSide !== "right") && (
           <button
             type="button"
             onClick={onToggleSidebar}
-            title={sidebarCollapsed ? t("header.expandSidebar") : t("header.collapseSidebar")}
-            aria-label={sidebarCollapsed ? t("header.expandSidebar") : t("header.collapseSidebar")}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center shrink-0 transition-colors duration-150 ${
-              !sidebarCollapsed
-                ? "text-light-on-surface dark:text-dark-on-surface bg-light-surface-container dark:bg-dark-surface-container"
-                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-            }`}
+            title={t("header.expandSidebarWithShortcut", { shortcut: sidebarShortcutHint })}
+            aria-label={t("header.expandSidebar")}
+            className="w-7 h-7 rounded-sm flex items-center justify-center shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-150"
           >
-            <PanelLeft className="w-4 h-4" />
+            <PanelLeftOpen className="w-4 h-4" />
           </button>
         )}
 

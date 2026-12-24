@@ -6,19 +6,19 @@ use office_core::{
     AiProviderView, AiSessionRecord, AppError, AppResult, AutostartState, CliLoginLaunchResult,
     CliProviderStatus, DataDirChangeResult, DevMountInfo, ExternalNoteCheckResult,
     ExternalNoteFileInfo, FetchModelsRequest, FetchModelsResult, GithubTokenStatus,
-    HttpProxyResponse, LocalContextAttachment, LocalImageFile, LocalProviderDiscovery,
+    HttpProxyResponse, InstallKind, LocalContextAttachment, LocalImageFile, LocalProviderDiscovery,
     LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle, PluginInstallPreview,
     PluginRecord, PreparedPublishPackage, PublishMetadataInput, PublishSubmitResult,
     RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput, SkillIndexItem,
     SqlExecuteResult, StreamEvent, SubmissionStatusItem, SyncConfigInput, SyncConfigView,
     SyncPluginStorageStat, SyncReconcileSummary, SyncRunResult, SyncStatusView, SyncTestResult,
-    SystemFontInfo, SystemInfo,
-    TestConnectionRequest, TestConnectionResult, ThemeDraftInput, UnpublishResult,
+    SystemFontInfo, SystemInfo, TestConnectionRequest, TestConnectionResult, ThemeDraftInput,
+    UnpublishResult, UpdateApplyResult, UpdateCheckResult, UpdateDownloadResult,
     WithdrawSubmissionResult,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::dev_watcher::DevWatcher;
 use crate::overlay::{OverlayBoundsInput, OverlayOpenRequest, OverlayRegistry, OverlayWindowMeta};
@@ -1594,6 +1594,96 @@ pub async fn ai_read_context_path(
     })
     .await
     .map_err(|e| AppError::Internal(format!("Context path read task failed: {e}")))?
+}
+
+// -----------------------------------------------------------------------------
+// In-App Updater Commands
+// -----------------------------------------------------------------------------
+
+const EVENT_UPDATE_DOWNLOAD_PROGRESS: &str = "uoffice:update-download-progress";
+
+#[tauri::command]
+pub async fn updater_get_install_kind(core: State<'_, OfficeCore>) -> AppResult<InstallKind> {
+    let core_owned = core.inner().clone();
+    tokio::task::spawn_blocking(move || core_owned.updater_get_install_kind())
+        .await
+        .map_err(|e| AppError::Internal(format!("Detect install kind task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn updater_check(
+    core: State<'_, OfficeCore>,
+    channel: Option<String>,
+    custom_mirror_url: Option<String>,
+) -> AppResult<UpdateCheckResult> {
+    let core_owned = core.inner().clone();
+    core_owned
+        .updater_check(channel.as_deref(), custom_mirror_url.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn updater_download(
+    app: AppHandle,
+    core: State<'_, OfficeCore>,
+    download_id: String,
+    download_url: String,
+    file_name: String,
+    expected_sha256: Option<String>,
+) -> AppResult<UpdateDownloadResult> {
+    let core_owned = core.inner().clone();
+    let app_for_emit = app.clone();
+    core_owned
+        .updater_download(
+            download_id,
+            download_url,
+            file_name,
+            expected_sha256,
+            move |progress| {
+                if let Err(err) = app_for_emit.emit(EVENT_UPDATE_DOWNLOAD_PROGRESS, progress) {
+                    tracing::warn!("Failed to emit update download progress: {}", err);
+                }
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn updater_cancel_download(
+    core: State<'_, OfficeCore>,
+    download_id: String,
+) -> AppResult<bool> {
+    Ok(core.updater_cancel_download(&download_id))
+}
+
+#[tauri::command]
+pub async fn updater_apply_update(
+    app: AppHandle,
+    core: State<'_, OfficeCore>,
+    file_path: String,
+    install_kind: InstallKind,
+) -> AppResult<UpdateApplyResult> {
+    let core_owned = core.inner().clone();
+    let result = tokio::task::spawn_blocking(move || {
+        core_owned.updater_apply_update(&file_path, install_kind)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Apply update task failed: {e}")))??;
+
+    if result.should_exit {
+        let delay_ms = if result.mode == "portable_replace" {
+            350
+        } else {
+            450
+        };
+        let app_for_exit = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            app_for_exit.exit(0);
+        });
+    }
+
+    Ok(result)
 }
 
 #[cfg(test)]

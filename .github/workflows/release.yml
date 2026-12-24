@@ -480,6 +480,71 @@ jobs:
             echo "Custom release notes not found; using fallback + GitHub auto notes."
           fi
 
+      - name: Generate latest.json
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            const distDir = "dist-release";
+            const tag = process.env.RELEASE_TAG;
+            const version = process.env.RELEASE_VERSION;
+            const repo = process.env.GITHUB_REPO || "linyanyuan/universal-office";
+            const prerelease = tag.split("+")[0].includes("-");
+            const notes = fs.existsSync("/tmp/release-body.md")
+              ? fs.readFileSync("/tmp/release-body.md", "utf8").trim()
+              : "";
+
+            const shaMap = new Map();
+            const sumsPath = path.join(distDir, "SHA256SUMS.txt");
+            if (fs.existsSync(sumsPath)) {
+              for (const line of fs.readFileSync(sumsPath, "utf8").split(/\r?\n/)) {
+                const match = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+                if (match) {
+                  shaMap.set(path.basename(match[2].trim()), match[1].toLowerCase());
+                }
+              }
+            }
+
+            const entries = fs.readdirSync(distDir, { withFileTypes: true })
+              .filter((e) => e.isFile())
+              .map((e) => e.name)
+              .filter((name) => name !== "SHA256SUMS.txt" && name !== "latest.json")
+              .sort();
+
+            const assets = entries.map((name) => {
+              if (!shaMap.has(name)) {
+                throw new Error(`Missing SHA-256 entry in SHA256SUMS.txt for asset: ${name}`);
+              }
+              const stat = fs.statSync(path.join(distDir, name));
+              return {
+                name,
+                downloadUrl: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`,
+                size: stat.size,
+                sha256: shaMap.get(name),
+              };
+            });
+
+            const manifest = {
+              version,
+              tag,
+              publishedAt: new Date().toISOString(),
+              prerelease,
+              notes,
+              releaseUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
+              assets,
+            };
+
+            const outPath = path.join(distDir, "latest.json");
+            fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n");
+            console.log(`Generated ${outPath} with ${assets.length} assets`);
+          '
+
       - name: Create GitHub Release and upload assets
         uses: softprops/action-gh-release@v2
         with:

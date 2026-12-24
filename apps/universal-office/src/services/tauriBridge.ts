@@ -698,6 +698,67 @@ export interface SystemFontInfo {
 
 export type CloseBehavior = "exit" | "tray";
 
+export type UpdateChannel = "stable" | "prerelease";
+export type UpdateNotifyMode = "modal" | "badge";
+export type InstallKind =
+  | "windows_portable"
+  | "windows_installer"
+  | "macos_dmg"
+  | "linux_app_image"
+  | "linux_package"
+  | "android_apk"
+  | "unknown";
+
+export interface UpdateAssetInfo {
+  name: string;
+  downloadUrl: string;
+  size: number;
+  sha256?: string | null;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  tagName: string;
+  hasUpdate: boolean;
+  prerelease: boolean;
+  publishedAt: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  source: string;
+  installKind: InstallKind;
+  recommendedAsset?: UpdateAssetInfo | null;
+  canInAppApply: boolean;
+  checkedAt: number;
+}
+
+export interface UpdateDownloadProgress {
+  downloadId: string;
+  phase: "downloading" | "verifying" | "ready" | "error" | "cancelled";
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  message?: string | null;
+}
+
+export interface UpdateDownloadResult {
+  downloadId: string;
+  filePath: string;
+  fileName: string;
+  bytes: number;
+  sha256Actual: string;
+  sha256Expected?: string | null;
+  sha256Verified: boolean;
+  installKind: InstallKind;
+}
+
+export interface UpdateApplyResult {
+  ok: boolean;
+  mode: string;
+  shouldExit: boolean;
+  message: string;
+}
+
 // ============================================================================
 // Browser Fallback Storage & State
 // ============================================================================
@@ -3692,6 +3753,143 @@ export const tauriBridge = {
       event,
       payload,
       sourceWindow,
+    });
+  },
+
+  // --------------------------------------------------------------------------
+  // 7. In-App Updater Domain
+  // --------------------------------------------------------------------------
+
+  async updaterGetInstallKind(): Promise<InstallKind> {
+    if (!isTauriRuntime()) return "unknown";
+    return invoke<InstallKind>("updater_get_install_kind");
+  },
+
+  async updaterCheck(
+    channel?: UpdateChannel,
+    customMirrorUrl?: string
+  ): Promise<UpdateCheckResult> {
+    if (isTauriRuntime()) {
+      return invoke<UpdateCheckResult>("updater_check", {
+        channel: channel ?? "stable",
+        customMirrorUrl: customMirrorUrl ?? null,
+      });
+    }
+    const currentVersion = "0.3.0";
+    const now = Date.now();
+    const fallbackResult: UpdateCheckResult = {
+      currentVersion,
+      latestVersion: currentVersion,
+      tagName: `v${currentVersion}`,
+      hasUpdate: false,
+      prerelease: false,
+      publishedAt: "",
+      releaseNotes: "",
+      releaseUrl: "https://github.com/linyanyuan/universal-office/releases",
+      source: "browser-fallback",
+      installKind: "unknown",
+      recommendedAsset: null,
+      canInAppApply: false,
+      checkedAt: now,
+    };
+    if (typeof fetch !== "function") {
+      return fallbackResult;
+    }
+    try {
+      const apiUrl =
+        channel === "prerelease"
+          ? "https://api.github.com/repos/linyanyuan/universal-office/releases?per_page=10"
+          : "https://api.github.com/repos/linyanyuan/universal-office/releases/latest";
+      const resp = await fetch(apiUrl, {
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!resp.ok) {
+        return fallbackResult;
+      }
+      const data: unknown = await resp.json();
+      const release = Array.isArray(data)
+        ? (data.find(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              !(item as { draft?: boolean }).draft
+          ) as Record<string, unknown> | undefined)
+        : (data as Record<string, unknown> | null);
+      if (!release || typeof release.tag_name !== "string") {
+        return fallbackResult;
+      }
+      const tagName = release.tag_name.trim();
+      const latestVersion = tagName.replace(/^v/i, "");
+      const parseSemver = (v: string): [number, number, number, string] => {
+        const [core, pre = ""] = v.split("-", 2);
+        const parts = core.split(".").map((n) => Number.parseInt(n, 10) || 0);
+        return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, pre];
+      };
+      const isNewer = (latest: string, current: string): boolean => {
+        const [lMaj, lMin, lPat, lPre] = parseSemver(latest);
+        const [cMaj, cMin, cPat, cPre] = parseSemver(current);
+        if (lMaj !== cMaj) return lMaj > cMaj;
+        if (lMin !== cMin) return lMin > cMin;
+        if (lPat !== cPat) return lPat > cPat;
+        if (!lPre && cPre) return true;
+        if (lPre && !cPre) return false;
+        return lPre > cPre;
+      };
+      return {
+        currentVersion,
+        latestVersion,
+        tagName,
+        hasUpdate: isNewer(latestVersion, currentVersion),
+        prerelease: Boolean(release.prerelease),
+        publishedAt: typeof release.published_at === "string" ? release.published_at : "",
+        releaseNotes: typeof release.body === "string" ? release.body : "",
+        releaseUrl:
+          typeof release.html_url === "string" && /^https:\/\//i.test(release.html_url)
+            ? release.html_url
+            : fallbackResult.releaseUrl,
+        source: "github-api-browser",
+        installKind: "unknown",
+        recommendedAsset: null,
+        canInAppApply: false,
+        checkedAt: Date.now(),
+      };
+    } catch {
+      return fallbackResult;
+    }
+  },
+
+  async updaterDownload(
+    downloadId: string,
+    downloadUrl: string,
+    fileName: string,
+    expectedSha256?: string | null
+  ): Promise<UpdateDownloadResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持应用内下载更新，请前往 GitHub 发布页手动下载。");
+    }
+    return invoke<UpdateDownloadResult>("updater_download", {
+      downloadId,
+      downloadUrl,
+      fileName,
+      expectedSha256: expectedSha256 ?? null,
+    });
+  },
+
+  async updaterCancelDownload(downloadId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("updater_cancel_download", { downloadId });
+  },
+
+  async updaterApplyUpdate(
+    filePath: string,
+    installKind: InstallKind
+  ): Promise<UpdateApplyResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持应用内安装更新。");
+    }
+    return invoke<UpdateApplyResult>("updater_apply_update", {
+      filePath,
+      installKind,
     });
   },
 };

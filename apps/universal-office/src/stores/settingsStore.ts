@@ -40,6 +40,8 @@ import {
   type SystemInfo,
   type TestConnectionRequest,
   type TestConnectionResult,
+  type UpdateChannel,
+  type UpdateNotifyMode,
 } from "@/services/tauriBridge";
 
 // ============================================================================
@@ -102,6 +104,10 @@ export interface AppPreferences {
   actionRingTrigger: string;
   actionRingMiddleClick: boolean;
   actionRingSlotsByPlugin: Record<string, string[]>;
+  updateAutoCheck: boolean;
+  updateNotifyMode: UpdateNotifyMode;
+  updateChannel: UpdateChannel;
+  skippedUpdateVersion: string;
 }
 
 export interface FontPresetOption {
@@ -141,6 +147,10 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   actionRingTrigger: "Alt+Q",
   actionRingMiddleClick: true,
   actionRingSlotsByPlugin: {},
+  updateAutoCheck: true,
+  updateNotifyMode: "modal",
+  updateChannel: "stable",
+  skippedUpdateVersion: "",
 };
 
 const UI_FALLBACK_STACK =
@@ -307,6 +317,8 @@ const VALID_STARTUP_BEHAVIORS = new Set<StartupBehavior>(["restore", "plugin"]);
 const VALID_COPILOT_MODES = new Set<CopilotStartupMode>(["auto", "open", "closed"]);
 const VALID_SEND_SHORTCUTS = new Set<AiSendShortcut>(["enter", "ctrl_enter"]);
 const VALID_CLOSE_BEHAVIORS = new Set<CloseBehavior>(["exit", "tray"]);
+const VALID_UPDATE_NOTIFY_MODES = new Set<UpdateNotifyMode>(["modal", "badge"]);
+const VALID_UPDATE_CHANNELS = new Set<UpdateChannel>(["stable", "prerelease"]);
 
 const RECOGNIZED_PREF_KEYS = new Set<string>(Object.keys(DEFAULT_APP_PREFERENCES));
 
@@ -584,6 +596,28 @@ function sanitizePreferences(
       ? sanitizeActionRingSlotsByPlugin(obj.actionRingSlotsByPlugin, base.actionRingSlotsByPlugin)
       : sanitizeActionRingSlotsByPlugin(base.actionRingSlotsByPlugin, {});
 
+  const updateAutoCheck =
+    typeof obj.updateAutoCheck === "boolean"
+      ? obj.updateAutoCheck
+      : base.updateAutoCheck;
+
+  const updateNotifyMode =
+    typeof obj.updateNotifyMode === "string" &&
+    VALID_UPDATE_NOTIFY_MODES.has(obj.updateNotifyMode as UpdateNotifyMode)
+      ? (obj.updateNotifyMode as UpdateNotifyMode)
+      : base.updateNotifyMode;
+
+  const updateChannel =
+    typeof obj.updateChannel === "string" &&
+    VALID_UPDATE_CHANNELS.has(obj.updateChannel as UpdateChannel)
+      ? (obj.updateChannel as UpdateChannel)
+      : base.updateChannel;
+
+  const skippedUpdateVersion =
+    typeof obj.skippedUpdateVersion === "string"
+      ? obj.skippedUpdateVersion.trim().slice(0, 64)
+      : base.skippedUpdateVersion;
+
   return {
     version: 1,
     locale,
@@ -614,6 +648,10 @@ function sanitizePreferences(
     actionRingTrigger,
     actionRingMiddleClick,
     actionRingSlotsByPlugin,
+    updateAutoCheck,
+    updateNotifyMode,
+    updateChannel,
+    skippedUpdateVersion,
   };
 }
 
@@ -1031,6 +1069,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       copilotStartup: DEFAULT_APP_PREFERENCES.copilotStartup,
       aiSendShortcut: DEFAULT_APP_PREFERENCES.aiSendShortcut,
       closeBehavior: DEFAULT_APP_PREFERENCES.closeBehavior,
+      updateAutoCheck: DEFAULT_APP_PREFERENCES.updateAutoCheck,
+      updateNotifyMode: DEFAULT_APP_PREFERENCES.updateNotifyMode,
+      updateChannel: DEFAULT_APP_PREFERENCES.updateChannel,
+      skippedUpdateVersion: "",
     });
   },
 

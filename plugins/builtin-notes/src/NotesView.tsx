@@ -16,6 +16,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
   getGroupActiveNoteId,
   notesStore,
   useNotesState,
@@ -61,6 +64,7 @@ const IMPORTABLE_NOTE_EXTENSIONS = [".md", ".markdown", ".txt"];
 const NOTE_FILE_EXT_RE = /\.(md|markdown|txt)$/i;
 const MAX_DROPPED_NOTE_BYTES = 5 * 1024 * 1024;
 const BINARY_PROBE_BYTES = 8 * 1024;
+const SIDEBAR_COLLAPSE_SNAP_PX = 130;
 
 interface NativeFileDragPayload {
   kind: "enter" | "over" | "leave" | "drop";
@@ -254,12 +258,15 @@ export const NotesView: React.FC<PluginViewProps> = ({
   const { locale, t } = useNotesI18n(ctx);
   const state = useNotesState();
   const notesRootRef = useRef<HTMLDivElement | null>(null);
+  const desktopSidebarWrapRef = useRef<HTMLDivElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const leftEditorRef = useRef<TiptapMarkdownEditorHandle | null>(null);
   const rightEditorRef = useRef<TiptapMarkdownEditorHandle | null>(null);
   const leftTitleInputRef = useRef<HTMLInputElement | null>(null);
   const rightTitleInputRef = useRef<HTMLInputElement | null>(null);
   const draggingSplitRef = useRef(false);
+  const draggingSidebarRef = useRef(false);
+  const sidebarResizeCleanupRef = useRef<(() => void) | null>(null);
   const lastHandledFocusSeqRef = useRef(0);
   const externalSessionsRef = useRef<Map<string, ExternalEditSession>>(new Map());
   const checkingExternalRef = useRef(false);
@@ -270,6 +277,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
   focusModeActiveRef.current = state.focusMode;
 
   const [isDraggingNoteFile, setIsDraggingNoteFile] = useState(false);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const [addingTag, setAddingTag] = useState(false);
   const [addingTagPane, setAddingTagPane] = useState<NotePaneId>("left");
   const [tagDraft, setTagDraft] = useState("");
@@ -2024,11 +2032,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
             }
           }
           requestAnimationFrame(() => {
-            const input = notesRootRef.current?.querySelector<HTMLInputElement>(
-              'input[data-notes-search="true"]'
-            );
-            input?.focus();
-            input?.select();
+            requestAnimationFrame(() => {
+              const input = notesRootRef.current?.querySelector<HTMLInputElement>(
+                'input[data-notes-search="true"]'
+              );
+              input?.focus();
+              input?.select();
+            });
           });
           break;
         case "notes.openTrash":
@@ -2187,6 +2197,102 @@ export const NotesView: React.FC<PluginViewProps> = ({
     []
   );
 
+  useEffect(() => {
+    return () => {
+      sidebarResizeCleanupRef.current?.();
+      sidebarResizeCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleSidebarResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      sidebarResizeCleanupRef.current?.();
+
+      const el = e.currentTarget;
+      const pointerId = e.pointerId;
+      try {
+        el.setPointerCapture(pointerId);
+      } catch {
+        // Ignore if pointer capture is not supported
+      }
+
+      const startX = e.clientX;
+      const currentWidth = notesStore.getState().sidebarWidth;
+      const previousValidWidth =
+        Number.isFinite(currentWidth) &&
+        currentWidth >= MIN_SIDEBAR_WIDTH &&
+        currentWidth <= MAX_SIDEBAR_WIDTH
+          ? currentWidth
+          : DEFAULT_SIDEBAR_WIDTH;
+
+      draggingSidebarRef.current = true;
+      setIsResizingSidebar(true);
+
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        draggingSidebarRef.current = false;
+        setIsResizingSidebar(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        try {
+          if (el.hasPointerCapture(pointerId)) {
+            el.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
+        if (sidebarResizeCleanupRef.current === cleanup) {
+          sidebarResizeCleanupRef.current = null;
+        }
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!draggingSidebarRef.current || ev.pointerId !== pointerId) return;
+        const rawWidth = previousValidWidth + (ev.clientX - startX);
+        if (rawWidth < SIDEBAR_COLLAPSE_SNAP_PX) {
+          cleanup();
+          notesStore.setSidebarWidth(previousValidWidth);
+          if (!notesStore.getState().sidebarCollapsed) {
+            notesStore.toggleSidebar();
+          }
+          return;
+        }
+        const rootWidth = notesRootRef.current?.getBoundingClientRect().width ?? 0;
+        const dynamicMaxWidth =
+          rootWidth > 0
+            ? Math.min(
+                MAX_SIDEBAR_WIDTH,
+                Math.max(MIN_SIDEBAR_WIDTH, Math.floor(rootWidth - 320))
+              )
+            : MAX_SIDEBAR_WIDTH;
+        notesStore.setSidebarWidth(Math.min(rawWidth, dynamicMaxWidth));
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+      };
+
+      sidebarResizeCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    []
+  );
+
   const hasActiveFilter = Boolean(
     state.searchQuery.trim() ||
       (!isTreeMode && state.activeFolderId) ||
@@ -2195,6 +2301,20 @@ export const NotesView: React.FC<PluginViewProps> = ({
   );
 
   const isSidebarOpen = isMobile ? mobileSidebarOpen : !state.sidebarCollapsed;
+  const desktopSidebarVisible = !isMobile && isSidebarOpen && !state.focusMode;
+
+  // Prevent hidden sidebar controls from holding or receiving keyboard focus
+  useEffect(() => {
+    const el = desktopSidebarWrapRef.current;
+    if (!el) return;
+    if (!desktopSidebarVisible) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && el.contains(active)) {
+        active.blur();
+      }
+    }
+    el.inert = !desktopSidebarVisible;
+  }, [desktopSidebarVisible, isMobile]);
 
   const showOutlinePanel = Boolean(
     (isMobile ? mobileOutlineOpen : state.showOutline) &&
@@ -2918,27 +3038,78 @@ export const NotesView: React.FC<PluginViewProps> = ({
           </p>
         </div>
       )}
-      {/* Desktop Left Collapsible Sidebar (100% preserved) */}
-      {!isMobile && isSidebarOpen && !state.focusMode && (
-        <NotesSidebar
-          ctx={ctx}
-          layoutMode={layoutMode}
-          activeNoteId={activeNote?.id ?? null}
-          leftPaneNoteId={isSplitMode ? (leftNote?.id ?? null) : null}
-          rightPaneNoteId={isSplitMode ? (rightNote?.id ?? null) : null}
-          focusedPane={state.focusedPane}
-          splitDirection={state.splitDirection}
-          renamingNoteId={renamingNoteId}
-          onFinishRenameNote={() => setRenamingNoteId(null)}
-          onOpenNoteContextMenu={(note, position) =>
-            setContextMenu({ noteId: note.id, position })
-          }
-          onCreateNote={handleCreateNote}
-          onOpenTemplates={() => setTemplateModalOpen(true)}
-          onImportMarkdown={() => void handleImportMarkdown()}
-          onOpenNoteInNewTab={(noteId) => notesStore.openNoteInNewTab(noteId)}
-        />
-      )}
+      {/* Desktop Left Collapsible & Resizable Sidebar */}
+      {!isMobile && (() => {
+        const effectiveSidebarWidth = state.sidebarWidth;
+        return (
+          <>
+            <div
+              ref={desktopSidebarWrapRef}
+              aria-hidden={!desktopSidebarVisible}
+              style={{
+                width: desktopSidebarVisible ? `${effectiveSidebarWidth}px` : 0,
+                maxWidth: desktopSidebarVisible
+                  ? "max(210px, calc(100% - 320px))"
+                  : undefined,
+              }}
+              className={`shrink-0 h-full overflow-hidden ${
+                isResizingSidebar
+                  ? ""
+                  : "transition-[width,opacity] duration-200 ease-out"
+              } ${
+                desktopSidebarVisible
+                  ? "opacity-100 visible"
+                  : "opacity-0 pointer-events-none invisible"
+              }`}
+            >
+              <div className="h-full w-full min-w-[210px]">
+                <NotesSidebar
+                  ctx={ctx}
+                  layoutMode={layoutMode}
+                  width={effectiveSidebarWidth}
+                  onCollapseSidebar={handleToggleSidebar}
+                  activeNoteId={activeNote?.id ?? null}
+                  leftPaneNoteId={isSplitMode ? (leftNote?.id ?? null) : null}
+                  rightPaneNoteId={isSplitMode ? (rightNote?.id ?? null) : null}
+                  focusedPane={state.focusedPane}
+                  splitDirection={state.splitDirection}
+                  renamingNoteId={renamingNoteId}
+                  onFinishRenameNote={() => setRenamingNoteId(null)}
+                  onOpenNoteContextMenu={(note, position) =>
+                    setContextMenu({ noteId: note.id, position })
+                  }
+                  onCreateNote={handleCreateNote}
+                  onOpenTemplates={() => setTemplateModalOpen(true)}
+                  onImportMarkdown={() => void handleImportMarkdown()}
+                  onOpenNoteInNewTab={(noteId) => notesStore.openNoteInNewTab(noteId)}
+                />
+              </div>
+            </div>
+            {desktopSidebarVisible && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t("sidebar.resizeAria")}
+                aria-valuenow={effectiveSidebarWidth}
+                aria-valuemin={MIN_SIDEBAR_WIDTH}
+                aria-valuemax={MAX_SIDEBAR_WIDTH}
+                title={t("sidebar.resizeTooltip")}
+                onPointerDown={handleSidebarResizePointerDown}
+                onDoubleClick={() => notesStore.setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+                className="w-[5px] -ml-[3px] -mr-[2px] z-10 h-full shrink-0 cursor-col-resize relative group/sidebar-divider flex items-center justify-center bg-transparent select-none"
+              >
+                <span
+                  className={`h-full transition-colors ${
+                    isResizingSidebar
+                      ? "w-[2px] bg-office-blue dark:bg-dark-primary"
+                      : "w-px bg-transparent group-hover/sidebar-divider:w-[2px] group-hover/sidebar-divider:bg-office-blue dark:group-hover/sidebar-divider:bg-dark-primary"
+                  }`}
+                />
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {/* Mobile Screen 1: Editorial Notes Library */}
       {showMobileLibrary ? (

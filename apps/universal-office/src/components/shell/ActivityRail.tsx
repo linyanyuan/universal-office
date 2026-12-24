@@ -3,6 +3,8 @@ import { Blocks, Search, Settings } from "lucide-react";
 import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useT } from "@/i18n";
 import { usePluginStore } from "@/stores/pluginStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 const DRAG_ACTIVATION_THRESHOLD_PX = 6;
@@ -38,6 +40,15 @@ export function ActivityRail() {
   const commandPaletteOpen = useWorkspaceStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useWorkspaceStore((s) => s.setCommandPaletteOpen);
   const addToast = useWorkspaceStore((s) => s.addToast);
+
+  const skippedUpdateVersion = useSettingsStore(
+    (s) => s.preferences.skippedUpdateVersion
+  );
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const updateCheckResult = useUpdaterStore((s) => s.checkResult);
+  const hasUpdateBadge =
+    updaterStatus === "ready" ||
+    isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
 
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -342,15 +353,24 @@ export function ActivityRail() {
           <button
             type="button"
             onClick={() => openSystemView("settings")}
-            title={t("rail.settings")}
+            title={
+              hasUpdateBadge && updateCheckResult?.latestVersion
+                ? `${t("rail.settings")} · ${t("statusbar.updateAvailable", {
+                    version: updateCheckResult.latestVersion,
+                  })}`
+                : t("rail.settings")
+            }
             aria-label={t("rail.settings")}
-            className={`w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
+            className={`relative w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
               activeView === "settings"
                 ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                 : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
             }`}
           >
             <Settings className="w-[18px] h-[18px]" />
+            {hasUpdateBadge && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-office-blue dark:bg-dark-primary ring-2 ring-light-surface-container dark:ring-dark-surface-container-lowest pointer-events-none" />
+            )}
           </button>
         </div>
       </div>

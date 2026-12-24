@@ -10,6 +10,7 @@ mod secret_vault;
 pub mod storage;
 pub mod sync;
 pub mod system_prefs;
+pub mod updater;
 
 use std::collections::HashMap;
 use std::fs;
@@ -52,6 +53,10 @@ pub use sync::{
     SyncWorkspaceExtensionEntry, WebDavSyncConfig,
 };
 pub use system_prefs::{AutostartState, SystemFontInfo};
+pub use updater::{
+    AppUpdater, InstallKind, UpdateApplyResult, UpdateAssetInfo, UpdateChannel, UpdateCheckResult,
+    UpdateDownloadProgress, UpdateDownloadResult,
+};
 
 const BOOTSTRAP_CONFIG_FILE: &str = "bootstrap.json";
 
@@ -131,6 +136,7 @@ pub struct OfficeCore {
     llm: Arc<LlmProxy>,
     files: Arc<FileRegistry>,
     sync: Arc<SyncEngine>,
+    updater: Arc<AppUpdater>,
 }
 
 impl OfficeCore {
@@ -171,6 +177,7 @@ impl OfficeCore {
             use_os_keyring,
             Some(Arc::clone(&llm)),
         )?);
+        let updater = Arc::new(AppUpdater::new(data_dir.clone()));
 
         Ok(Self {
             data_dir,
@@ -183,6 +190,7 @@ impl OfficeCore {
             llm,
             files,
             sync,
+            updater,
         })
     }
 
@@ -1050,6 +1058,64 @@ impl OfficeCore {
 
     pub fn system_list_fonts(&self) -> AppResult<Vec<SystemFontInfo>> {
         system_prefs::list_system_fonts()
+    }
+
+    // -------------------------------------------------------------------------
+    // In-App Updater Facade
+    // -------------------------------------------------------------------------
+
+    pub fn updater(&self) -> &AppUpdater {
+        &self.updater
+    }
+
+    pub fn updater_get_install_kind(&self) -> InstallKind {
+        self.updater.get_install_kind()
+    }
+
+    pub async fn updater_check(
+        &self,
+        channel: Option<&str>,
+        custom_mirror_url: Option<&str>,
+    ) -> AppResult<UpdateCheckResult> {
+        let parsed_channel = UpdateChannel::parse_opt(channel)?;
+        self.updater
+            .check_for_update(parsed_channel, custom_mirror_url)
+            .await
+    }
+
+    pub async fn updater_download<F>(
+        &self,
+        download_id: String,
+        download_url: String,
+        file_name: String,
+        expected_sha256: Option<String>,
+        on_progress: F,
+    ) -> AppResult<UpdateDownloadResult>
+    where
+        F: FnMut(UpdateDownloadProgress) + Send,
+    {
+        self.updater
+            .download_update(
+                download_id,
+                download_url,
+                file_name,
+                expected_sha256,
+                on_progress,
+            )
+            .await
+    }
+
+    pub fn updater_cancel_download(&self, download_id: &str) -> bool {
+        self.updater.cancel_download(download_id)
+    }
+
+    pub fn updater_apply_update(
+        &self,
+        file_path: &str,
+        install_kind: InstallKind,
+    ) -> AppResult<UpdateApplyResult> {
+        self.updater
+            .apply_update(&self.storage, file_path, install_kind)
     }
 }
 

@@ -1413,6 +1413,31 @@ pub fn build_direct_http_client(timeout_secs: Option<u64>) -> AppResult<reqwest:
         .map_err(AppError::from)
 }
 
+/// Builds a `reqwest::Client` with redirects disabled so callers can validate every hop.
+/// When `direct_no_proxy` is true, bypasses all environment and OS system proxies;
+/// otherwise respects env proxy or the active Windows system proxy (with localhost bypass).
+pub fn build_http_client_no_redirect(
+    timeout_secs: u64,
+    direct_no_proxy: bool,
+) -> AppResult<reqwest::Client> {
+    let total_secs = timeout_secs.max(1);
+    let connect_secs = total_secs.clamp(1, 20);
+
+    let mut builder = reqwest::Client::builder()
+        .user_agent("UniversalOffice/1.0")
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .timeout(Duration::from_secs(total_secs))
+        .redirect(reqwest::redirect::Policy::none());
+
+    if direct_no_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(sys_proxy) = detect_system_proxy() {
+        builder = builder.proxy(sys_proxy);
+    }
+
+    builder.build().map_err(AppError::from)
+}
+
 /// Returns `true` when either an environment proxy or an OS system proxy is active.
 pub fn has_active_proxy() -> bool {
     has_env_proxy() || detect_system_proxy().is_some()

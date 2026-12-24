@@ -30,6 +30,17 @@ export function getNotesLocale(): LocaleCode {
   return currentLocale;
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const source = `${nav.userAgentData?.platform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  return /mac|iphone|ipad|ipod/i.test(source);
+}
+
+export function getToggleSidebarShortcutLabel(): string {
+  return isMacPlatform() ? "⌘⇧B" : "Ctrl+Shift+B";
+}
+
 export function setNotesLocale(locale: LocaleCode): void {
   if (!isLocaleCode(locale) || locale === currentLocale) return;
   currentLocale = locale;
@@ -481,6 +492,15 @@ const MESSAGES = {
 
   // Sidebar
   "sidebar.navAria": { "zh-CN": "笔记导航与列表", "en-US": "Notes navigation and list" },
+  "sidebar.collapseWithShortcut": {
+    "zh-CN": "收起侧边栏 ({shortcut})",
+    "en-US": "Collapse sidebar ({shortcut})",
+  },
+  "sidebar.resizeAria": { "zh-CN": "调整侧边栏宽度", "en-US": "Resize sidebar" },
+  "sidebar.resizeTooltip": {
+    "zh-CN": "拖动调整宽度，双击恢复默认宽度",
+    "en-US": "Drag to resize, double-click to reset width",
+  },
   "sidebar.searchPlaceholder": {
     "zh-CN": "搜索笔记标题、内容或标签...",
     "en-US": "Search notes, content, or tags...",
@@ -553,6 +573,10 @@ const MESSAGES = {
 
   // Header
   "header.expandSidebar": { "zh-CN": "展开侧边栏", "en-US": "Expand sidebar" },
+  "header.expandSidebarWithShortcut": {
+    "zh-CN": "展开侧边栏 ({shortcut})",
+    "en-US": "Expand sidebar ({shortcut})",
+  },
   "header.collapseSidebar": { "zh-CN": "收起侧边栏", "en-US": "Collapse sidebar" },
   "header.focusMode": { "zh-CN": "专注模式", "en-US": "Focus" },
   "header.escToExit": { "zh-CN": "Esc 退出", "en-US": "Esc" },

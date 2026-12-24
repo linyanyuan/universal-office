@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import {
+  ArrowUpCircle,
   Blocks,
   ChevronRight,
   Cloud,
@@ -7,6 +8,7 @@ import {
   Cpu,
   Database,
   Globe,
+  Loader2,
   RefreshCw,
   Search,
   Shield,
@@ -17,22 +19,25 @@ import { useT } from "@/i18n";
 import { usePluginStore, type CatalogPluginItem } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
+import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 interface HubRowProps {
   icon: ReactNode;
   title: string;
   subtitle?: string;
-  value?: string;
+  value?: ReactNode;
+  disabled?: boolean;
   onClick: () => void;
 }
 
-function HubRow({ icon, title, subtitle, value, onClick }: HubRowProps) {
+function HubRow({ icon, title, subtitle, value, disabled, onClick }: HubRowProps) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
-      className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-[#0D0E10] active:bg-[#F3F5F8] dark:active:bg-[#1D2026] transition-colors text-left"
+      className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-[#0D0E10] active:bg-[#F3F5F8] dark:active:bg-[#1D2026] disabled:opacity-65 transition-colors text-left"
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
         <span className="w-8 h-8 rounded-lg bg-[#F3F5F8] dark:bg-[#1D2026] text-[#525866] dark:text-[#A1A7B3] flex items-center justify-center shrink-0">
@@ -51,10 +56,12 @@ function HubRow({ icon, title, subtitle, value, onClick }: HubRowProps) {
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
-        {value && (
+        {typeof value === "string" ? (
           <span className="text-[12.5px] text-[#8D94A2] dark:text-[#707786] whitespace-nowrap uo-tabular">
             {value}
           </span>
+        ) : (
+          value
         )}
         <ChevronRight className="w-4 h-4 text-[#8D94A2] dark:text-[#707786] shrink-0" />
       </div>
@@ -74,6 +81,14 @@ export function MobileMyView() {
   const setMobileReadingFont = useSettingsStore((s) => s.setMobileReadingFont);
   const providers = useSettingsStore((s) => s.providers);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
+  const skippedUpdateVersion = useSettingsStore(
+    (s) => s.preferences.skippedUpdateVersion
+  );
+
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const updateCheckResult = useUpdaterStore((s) => s.checkResult);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const openUpdateModal = useUpdaterStore((s) => s.openModal);
 
   const plugins = usePluginStore((s) => s.plugins);
   const railOrder = usePluginStore((s) => s.railOrder);
@@ -163,6 +178,48 @@ export function MobileMyView() {
   };
 
   const localeShortLabel = locale === "en-US" ? "English" : "简体中文";
+  const appVersion = systemInfo.appVersion || "0.3.0";
+  const hasUpdateBadge =
+    updaterStatus === "ready" ||
+    isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
+  const isCheckingUpdates = updaterStatus === "checking";
+  const isTransferringUpdate =
+    updaterStatus === "downloading" || updaterStatus === "verifying";
+
+  const updateRowSubtitle = (() => {
+    if (hasUpdateBadge && updateCheckResult?.latestVersion) {
+      return updaterStatus === "ready"
+        ? t("mobile.myRowUpdateReadyDesc", {
+            version: updateCheckResult.latestVersion,
+          })
+        : t("mobile.myRowUpdateAvailableDesc", {
+            version: updateCheckResult.latestVersion,
+          });
+    }
+    if (isCheckingUpdates) {
+      return t("mobile.myRowUpdateCheckingDesc");
+    }
+    return t("mobile.myRowUpdateCurrentDesc", { version: appVersion });
+  })();
+
+  const updateRowValue: ReactNode = hasUpdateBadge ? (
+    <span className="px-2 py-0.5 rounded-full bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA] text-[11.5px] font-medium whitespace-nowrap">
+      {t("mobile.myRowUpdateNewBadge")}
+    </span>
+  ) : isCheckingUpdates ? (
+    t("settings.general.checkingUpdatesBtn")
+  ) : (
+    t("mobile.myRowUpdateCheckValue")
+  );
+
+  const handleUpdateRowClick = () => {
+    if (isCheckingUpdates) return;
+    if (hasUpdateBadge || isTransferringUpdate) {
+      openUpdateModal();
+      return;
+    }
+    void checkForUpdates({ manual: true });
+  };
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-white dark:bg-[#0D0E10] text-[#111315] dark:text-[#F5F6F8]">
@@ -374,6 +431,20 @@ export function MobileMyView() {
               subtitle={t("mobile.myRowGeneralDesc")}
               value={localeShortLabel}
               onClick={() => setMobileSettingsSection("general")}
+            />
+            <HubRow
+              icon={
+                isCheckingUpdates ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ArrowUpCircle className="w-4 h-4" />
+                )
+              }
+              title={t("mobile.myRowUpdateTitle")}
+              subtitle={updateRowSubtitle}
+              value={updateRowValue}
+              disabled={isCheckingUpdates}
+              onClick={handleUpdateRowClick}
             />
             <HubRow
               icon={<Cloud className="w-4 h-4" />}

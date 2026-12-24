@@ -93,7 +93,12 @@ const VALID_DEEPLINK_NAVS = new Set<MarketplaceDeepLinkTarget["nav"]>([
   "dev",
   "installed",
 ]);
-const VALID_DEEPLINK_DEV_MODES = new Set<DevMode>(["plugin", "skill", "theme"]);
+const VALID_DEEPLINK_DEV_MODES = new Set<DevMode>([
+  "plugin",
+  "skill",
+  "theme",
+  "published",
+]);
 
 function normalizeMarketplaceTarget(raw: unknown): MarketplaceDeepLinkTarget | null {
   if (!raw || typeof raw !== "object") return null;
@@ -1517,32 +1522,34 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         </header>
       )}
 
-      {/* Desktop Left Quiet Minimal Sidebar (208px, strictly monochrome linear Lucide icons) */}
+      {/* Desktop Left Quiet Minimal Sidebar (236px, unified with System Settings, strictly monochrome linear Lucide icons) */}
       {!isMobile && (
-        <aside className="hidden lg:flex flex-col w-[208px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/55 select-none">
+        <aside className="hidden lg:flex flex-col w-[236px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low select-none">
           {/* Compact Search Box */}
-          <div className="px-3 pt-3.5 pb-2.5">
+          <div className="px-4 pt-4 pb-3 shrink-0">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 stroke-[1.7] text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 stroke-[1.7] text-light-outline dark:text-dark-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={sidebarSearchRef}
                 type="text"
                 value={query}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder={t("marketplace.searchSidebarPlaceholder")}
-                className="w-full h-8 pl-8 pr-11 rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant/85 dark:border-dark-outline-variant/85 text-[12.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/60 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors"
+                className={`w-full h-[34px] pl-8 ${
+                  query ? "pr-8" : "pr-14"
+                } rounded-full bg-light-surface dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors`}
               />
               {query ? (
                 <button
                   type="button"
                   onClick={() => setQuery("")}
-                  aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-light-on-surface-variant hover:text-light-on-surface"
+                  aria-label={locale === "en-US" ? "Clear search" : "清空搜索"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3 h-3" />
                 </button>
               ) : (
-                <kbd className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[10px] font-mono text-light-on-surface-variant/55 dark:text-dark-on-surface-variant/55 px-1 py-0.5 rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-[10px] font-mono text-light-on-surface-variant/55 dark:text-dark-on-surface-variant/55 px-1.5 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container">
                   Ctrl+F
                 </kbd>
               )}
@@ -1550,7 +1557,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
           </div>
 
           {/* Flat Navigation Lists */}
-          <nav className="flex-1 overflow-y-auto px-2.5 pb-3 flex flex-col gap-3">
+          <nav className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 flex flex-col gap-3">
             {/* Primary Browse (4 flat items) */}
             <div className="flex flex-col gap-0.5">
               {primarySidebarItems.map((item) => {
@@ -1562,16 +1569,22 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectNav(item.id)}
-                    className={`w-full h-[33px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-[13px] transition-colors ${
+                    className={`w-full h-[36px] px-3 rounded-[8px] flex items-center justify-between gap-2.5 text-[14px] transition-colors ${
                       active
-                        ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-semibold"
+                        ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-medium"
                         : isAncestor
-                        ? "text-light-on-surface dark:text-dark-on-surface font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70"
-                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70 hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        ? "text-light-on-surface dark:text-dark-on-surface font-medium hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                        : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
                     }`}
                   >
                     <span className="inline-flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 stroke-[1.65] shrink-0" />
+                      <Icon
+                        className={`w-[17px] h-[17px] stroke-[1.65] shrink-0 transition-colors ${
+                          active
+                            ? "text-light-on-surface dark:text-dark-on-surface"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        }`}
+                      />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {item.count !== null && (
@@ -1584,7 +1597,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               })}
             </div>
 
-            <div className="mx-2 h-px bg-light-outline-variant/75 dark:bg-dark-outline-variant/75 shrink-0" />
+            <div className="mx-1 h-px bg-light-outline-variant/75 dark:bg-dark-outline-variant/75 shrink-0" />
 
             {/* Manage & Build (3 flat items) */}
             <div className="flex flex-col gap-0.5">
@@ -1597,16 +1610,22 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectNav(item.id)}
-                    className={`w-full h-[33px] px-2.5 rounded-lg flex items-center justify-between gap-2 text-[13px] transition-colors ${
+                    className={`w-full h-[36px] px-3 rounded-[8px] flex items-center justify-between gap-2.5 text-[14px] transition-colors ${
                       active
-                        ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-semibold"
+                        ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-medium"
                         : isAncestor
-                        ? "text-light-on-surface dark:text-dark-on-surface font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70"
-                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium hover:bg-light-surface-container/70 dark:hover:bg-dark-surface-container/70 hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        ? "text-light-on-surface dark:text-dark-on-surface font-medium hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                        : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
                     }`}
                   >
                     <span className="inline-flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 stroke-[1.65] shrink-0" />
+                      <Icon
+                        className={`w-[17px] h-[17px] stroke-[1.65] shrink-0 transition-colors ${
+                          active
+                            ? "text-light-on-surface dark:text-dark-on-surface"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        }`}
+                      />
                       <span className="truncate">{item.label}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 shrink-0">
@@ -1626,7 +1645,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
           </nav>
 
           {/* Bottom Minimal Utilities: Sources, Refresh & Publish */}
-          <div className="p-2.5 border-t border-light-outline-variant/75 dark:border-dark-outline-variant/75 flex flex-col gap-1.5">
+          <div className="px-4 py-3 border-t border-light-outline-variant/75 dark:border-dark-outline-variant/75 flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1758,7 +1777,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 <button
                   type="button"
                   onClick={() => setQuery("")}
-                  aria-label="Clear search"
+                  aria-label={locale === "en-US" ? "Clear search" : "清空搜索"}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-light-on-surface-variant hover:text-light-on-surface"
                 >
                   <X className="w-3.5 h-3.5" />

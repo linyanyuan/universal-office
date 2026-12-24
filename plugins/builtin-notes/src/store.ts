@@ -102,6 +102,7 @@ export interface NotesState {
   searchQuery: string;
   editorMode: "rich" | "markdown";
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
   sidebarViewMode: SidebarViewMode;
   showOutline: boolean;
   sortBy: NoteSortBy;
@@ -126,6 +127,7 @@ interface PersistedNotesV2 {
   activeNoteId: string;
   editorMode?: "rich" | "markdown";
   sidebarCollapsed?: boolean;
+  sidebarWidth?: number;
   sidebarViewMode?: SidebarViewMode;
   showOutline?: boolean;
   sortBy?: NoteSortBy;
@@ -142,6 +144,7 @@ interface PersistedNotesUiV1 {
   activeNoteId?: string;
   editorMode?: "rich" | "markdown";
   sidebarCollapsed?: boolean;
+  sidebarWidth?: number;
   sidebarViewMode?: SidebarViewMode;
   showOutline?: boolean;
   sortBy?: NoteSortBy;
@@ -206,6 +209,16 @@ const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60_000;
 const MAX_CLOSED_TABS = 15;
 const MIN_SPLIT_RATIO = 0.3;
 const MAX_SPLIT_RATIO = 0.7;
+export const DEFAULT_SIDEBAR_WIDTH = 254;
+export const MIN_SIDEBAR_WIDTH = 210;
+export const MAX_SIDEBAR_WIDTH = 380;
+
+function clampSidebarWidth(width: unknown): number {
+  if (typeof width !== "number" || !Number.isFinite(width)) {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+  return Math.round(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width)));
+}
 
 function clampSplitRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return 0.5;
@@ -633,6 +646,7 @@ function createEmptyState(): NotesState {
     searchQuery: "",
     editorMode: "rich",
     sidebarCollapsed: false,
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     sidebarViewMode: "tree",
     showOutline: false,
     sortBy: "updatedAt",
@@ -1022,6 +1036,7 @@ class NotesStore {
       activeNoteId: this.state.activeNoteId,
       editorMode: this.state.editorMode,
       sidebarCollapsed: this.state.sidebarCollapsed,
+      sidebarWidth: this.state.sidebarWidth,
       sidebarViewMode: this.state.sidebarViewMode,
       showOutline: this.state.showOutline,
       sortBy: this.state.sortBy,
@@ -1314,6 +1329,7 @@ class NotesStore {
             resolveFocusedNoteId(normalizedPanes, nextFocusedPane) || resolvedActiveId;
           const uiEditorMode = savedUi?.editorMode ?? savedV2.editorMode;
           const uiSidebarCollapsed = savedUi?.sidebarCollapsed ?? savedV2.sidebarCollapsed;
+          const uiSidebarWidth = savedUi?.sidebarWidth ?? savedV2.sidebarWidth;
           const uiSidebarViewMode = savedUi?.sidebarViewMode ?? savedV2.sidebarViewMode;
           const uiShowOutline = savedUi?.showOutline ?? savedV2.showOutline;
           const uiSortBy = savedUi?.sortBy ?? savedV2.sortBy;
@@ -1328,6 +1344,7 @@ class NotesStore {
             activeNoteId: syncedActiveId,
             editorMode: uiEditorMode === "markdown" ? "markdown" : "rich",
             sidebarCollapsed: Boolean(uiSidebarCollapsed),
+            sidebarWidth: clampSidebarWidth(uiSidebarWidth),
             sidebarViewMode: isValidSidebarViewMode(uiSidebarViewMode)
               ? uiSidebarViewMode
               : "tree",
@@ -1382,6 +1399,7 @@ class NotesStore {
               folders: migratedFolders,
               notes: migratedNotes,
               activeNoteId: resolvedActiveId,
+              sidebarWidth: clampSidebarWidth(savedUi?.sidebarWidth),
               sidebarViewMode: "tree",
               sortBy: "updatedAt",
               pageWidth: "standard",
@@ -1589,6 +1607,7 @@ class NotesStore {
       snapshotsByNoteId: nextSnapshots,
       panes: nextPanes,
       focusedPane: nextFocusedPane,
+      sidebarWidth: clampSidebarWidth(this.state.sidebarWidth),
       recentlyClosedTabs: nextClosedTabs,
       hydrated: true,
     };
@@ -2627,6 +2646,15 @@ class NotesStore {
     this.setState(
       { ...this.state, sidebarCollapsed: !this.state.sidebarCollapsed },
       { persistUi: true }
+    );
+  }
+
+  setSidebarWidth(width: number): void {
+    const clamped = clampSidebarWidth(width);
+    if (this.state.sidebarWidth === clamped) return;
+    this.setState(
+      { ...this.state, sidebarWidth: clamped },
+      { persistUi: true, debouncedPersistUi: true }
     );
   }
 

@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  ArrowRight,
+  ArrowUpDown,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   Copy,
@@ -13,16 +17,22 @@ import {
   FolderOpen,
   GitPullRequest,
   KeyRound,
+  Layers,
+  LayoutGrid,
+  List,
   Loader2,
   Lock,
+  MoreHorizontal,
   PackagePlus,
   Palette,
   Pause,
   PenLine,
+  Plus,
   Radio,
   RefreshCw,
   Rocket,
   RotateCcw,
+  Search,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -50,6 +60,7 @@ import { MarketplaceIcon } from "@/components/marketplace/PluginCard";
 import { ThemeCreatorStudio } from "@/components/marketplace/ThemeCreatorStudio";
 import { useT } from "@/i18n";
 import { agentRuntime } from "@/runtime/agentRuntime";
+import { isSafeColorLiteral } from "@/runtime/themeLoader";
 import {
   isTauriRuntime,
   tauriBridge,
@@ -67,20 +78,72 @@ import {
 } from "@/stores/pluginStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
-export type DevMode = "plugin" | "skill" | "theme";
+export type DevMode = "plugin" | "skill" | "theme" | "published";
+
+type WorksStatusFilter =
+  | "all"
+  | "attention"
+  | "pending_review"
+  | "published"
+  | "withdrawn";
+type WorksKindFilter = "all" | "plugin" | "skill" | "theme";
+type WorksSortBy = "status" | "newest" | "name";
+type WorksViewMode = "list" | "grid";
+
+const WORKS_PAGE_SIZE = 10;
 
 const DEV_CREATOR_MODES: Array<{
   id: DevMode;
-  labelKey:
+  labelKey?:
     | "marketplace.devModePlugin"
     | "marketplace.devModeSkill"
     | "marketplace.devModeTheme";
+  fallbackLabel?: { zh: string; en: string };
   Icon: typeof Code2;
 }> = [
   { id: "plugin", labelKey: "marketplace.devModePlugin", Icon: Code2 },
   { id: "skill", labelKey: "marketplace.devModeSkill", Icon: Sparkles },
   { id: "theme", labelKey: "marketplace.devModeTheme", Icon: Palette },
+  {
+    id: "published",
+    fallbackLabel: { zh: "我的作品", en: "My Works" },
+    Icon: Layers,
+  },
 ];
+
+function normalizeManagedKind(kind?: string): "plugin" | "skill" | "theme" {
+  if (kind === "skill") return "skill";
+  if (kind === "theme") return "theme";
+  return "plugin";
+}
+
+function getStatusSortRank(status: string | undefined): number {
+  if (status === "changes_requested" || status === "yanked") return 0;
+  if (status === "pending_review") return 1;
+  if (status === "published" || !status) return 2;
+  if (status === "withdrawn") return 3;
+  return 4;
+}
+
+function computeClampedMenuPos(
+  rect: DOMRect,
+  menuWidth: number,
+  menuHeight: number,
+  align: "left" | "right" = "right"
+): { top: number; left: number } {
+  const margin = 8;
+  const rawLeft = align === "right" ? rect.right - menuWidth : rect.left;
+  const left = Math.max(
+    margin,
+    Math.min(rawLeft, window.innerWidth - menuWidth - margin)
+  );
+  let top = rect.bottom + 4;
+  if (top + menuHeight > window.innerHeight - margin) {
+    top = rect.top - menuHeight - 4;
+  }
+  top = Math.max(margin, Math.min(top, window.innerHeight - menuHeight - margin));
+  return { top, left };
+}
 
 const CAPABILITY_OPTIONS: Array<{
   id: AiPluginCapabilityId;
@@ -400,6 +463,8 @@ function loadDevHubDraft(): PersistedDevHubDraft {
           ? "skill"
           : parsed.mode === "theme"
           ? "theme"
+          : parsed.mode === "published"
+          ? "published"
           : "plugin",
       pluginName:
         typeof parsed.pluginName === "string"
@@ -681,8 +746,9 @@ export function DeveloperHubPanel({
   );
   const [showUrlAdvanced, setShowUrlAdvanced] = useState(!isDesktop);
 
-  // Managed publications / self-unpublish state
-  const [unpublishingId, setUnpublishingId] = useState<string | null>(null);
+  // Managed publications / "My Works" workbench & self-unpublish state
+  const [unpublishTarget, setUnpublishTarget] =
+    useState<ManagedPublishedPlugin | null>(null);
   const [unpublishReason, setUnpublishReason] = useState("");
   const [submittingUnpublish, setSubmittingUnpublish] = useState(false);
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
@@ -691,6 +757,26 @@ export function DeveloperHubPanel({
     message: string;
     prUrl?: string;
   } | null>(null);
+  const [worksStatusFilter, setWorksStatusFilter] =
+    useState<WorksStatusFilter>("all");
+  const [worksKindFilter, setWorksKindFilter] =
+    useState<WorksKindFilter>("all");
+  const [worksSearchQuery, setWorksSearchQuery] = useState("");
+  const [worksSortBy, setWorksSortBy] = useState<WorksSortBy>("status");
+  const [worksViewMode, setWorksViewMode] = useState<WorksViewMode>("list");
+  const [worksPage, setWorksPage] = useState(1);
+  const [openOverflowMenu, setOpenOverflowMenu] = useState<{
+    pluginId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [openSortMenu, setOpenSortMenu] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const sortButtonRef = useRef<HTMLButtonElement | null>(null);
 
   // Admin governance panel state (collapsed by default)
   const [adminExpanded, setAdminExpanded] = useState(false);
@@ -719,8 +805,73 @@ export function DeveloperHubPanel({
     fetchAdminQueue,
   ]);
 
+  // Refresh My Works & review statuses whenever entering the "My Works" tab while active
   useEffect(() => {
-    if (!isActive || (!rejectTarget && !deleteTarget)) return;
+    if (!isActive || mode !== "published") return;
+    void Promise.all([refreshManagedPlugins(), fetchSubmissionStatuses()]);
+  }, [isActive, mode, refreshManagedPlugins, fetchSubmissionStatuses]);
+
+  // Close transient portals/modals when switching tabs or leaving "My Works" mode
+  useEffect(() => {
+    if (isActive && mode === "published") return;
+    setOpenSortMenu(null);
+    setOpenOverflowMenu(null);
+    if (!submittingUnpublish) {
+      setUnpublishTarget(null);
+      setUnpublishReason("");
+    }
+  }, [isActive, mode, submittingUnpublish]);
+
+  // Reset pagination whenever filters, search, or sort criteria change
+  useEffect(() => {
+    setWorksPage(1);
+  }, [worksStatusFilter, worksKindFilter, worksSearchQuery, worksSortBy]);
+
+  // Close Portal popovers on outside click, scroll, or resize
+  useEffect(() => {
+    if (!openOverflowMenu && !openSortMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        openOverflowMenu &&
+        !overflowMenuRef.current?.contains(target) &&
+        !target?.closest('[data-works-overflow-trigger="true"]')
+      ) {
+        setOpenOverflowMenu(null);
+      }
+      if (
+        openSortMenu &&
+        !sortMenuRef.current?.contains(target) &&
+        !sortButtonRef.current?.contains(target)
+      ) {
+        setOpenSortMenu(null);
+      }
+    };
+    const handleDismiss = () => {
+      setOpenOverflowMenu(null);
+      setOpenSortMenu(null);
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("resize", handleDismiss);
+    window.addEventListener("scroll", handleDismiss, true);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("resize", handleDismiss);
+      window.removeEventListener("scroll", handleDismiss, true);
+    };
+  }, [openOverflowMenu, openSortMenu]);
+
+  useEffect(() => {
+    if (
+      !isActive ||
+      (!openOverflowMenu &&
+        !openSortMenu &&
+        !unpublishTarget &&
+        !rejectTarget &&
+        !deleteTarget)
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (document.querySelector('[data-shortcut-recording="true"]')) return;
@@ -728,6 +879,21 @@ export function DeveloperHubPanel({
       if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
       e.preventDefault();
       e.stopPropagation();
+      if (openOverflowMenu) {
+        setOpenOverflowMenu(null);
+        return;
+      }
+      if (openSortMenu) {
+        setOpenSortMenu(null);
+        return;
+      }
+      if (unpublishTarget) {
+        if (!submittingUnpublish) {
+          setUnpublishTarget(null);
+          setUnpublishReason("");
+        }
+        return;
+      }
       if (moderatingKey !== null) return;
       if (deleteTarget) {
         setDeleteTarget(null);
@@ -737,7 +903,16 @@ export function DeveloperHubPanel({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isActive, rejectTarget, deleteTarget, moderatingKey]);
+  }, [
+    isActive,
+    openOverflowMenu,
+    openSortMenu,
+    unpublishTarget,
+    submittingUnpublish,
+    rejectTarget,
+    deleteTarget,
+    moderatingKey,
+  ]);
 
   const effectivePluginId = useMemo(
     () => customPluginId.trim() || suggestPluginId(pluginName),
@@ -1226,7 +1401,7 @@ export function DeveloperHubPanel({
         message: res.message,
         prUrl: res.prUrl,
       });
-      setUnpublishingId(null);
+      setUnpublishTarget(null);
       setUnpublishReason("");
       addToast(
         t("marketplace.unpublishSuccessToast", { name: label }),
@@ -1407,20 +1582,188 @@ export function DeveloperHubPanel({
     }
   };
 
+  const pluginsById = useMemo(() => {
+    const map = new Map<string, CatalogPluginItem>();
+    for (const p of plugins) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [plugins]);
+
+  const managedPluginsById = useMemo(() => {
+    const map = new Map<string, ManagedPublishedPlugin>();
+    for (const p of managedPlugins) {
+      map.set(p.pluginId, p);
+    }
+    return map;
+  }, [managedPlugins]);
+
+  const activeOverflowItem = openOverflowMenu
+    ? managedPluginsById.get(openOverflowMenu.pluginId) ?? null
+    : null;
+
+  const activeUnpublishTarget = useMemo(() => {
+    if (!unpublishTarget) return null;
+    return (
+      managedPluginsById.get(unpublishTarget.pluginId) ??
+      (submittingUnpublish ? unpublishTarget : null)
+    );
+  }, [unpublishTarget, managedPluginsById, submittingUnpublish]);
+
+  // Auto-close overflow menu / unpublish modal if the underlying item disappears
+  useEffect(() => {
+    if (
+      openOverflowMenu &&
+      !managedPluginsById.has(openOverflowMenu.pluginId)
+    ) {
+      setOpenOverflowMenu(null);
+    }
+    if (
+      unpublishTarget &&
+      !submittingUnpublish &&
+      !managedPluginsById.has(unpublishTarget.pluginId)
+    ) {
+      setUnpublishTarget(null);
+      setUnpublishReason("");
+    }
+  }, [
+    managedPluginsById,
+    openOverflowMenu,
+    unpublishTarget,
+    submittingUnpublish,
+  ]);
+
+  const worksStatusCounts = useMemo(() => {
+    let attention = 0;
+    let pending_review = 0;
+    let published = 0;
+    let withdrawn = 0;
+    for (const item of managedPlugins) {
+      const st = submissionStatuses[item.pluginId]?.status;
+      if (st === "changes_requested" || st === "yanked") attention += 1;
+      else if (st === "pending_review") pending_review += 1;
+      else if (!st || st === "published") published += 1;
+      else if (st === "withdrawn") withdrawn += 1;
+    }
+    return {
+      all: managedPlugins.length,
+      attention,
+      pending_review,
+      published,
+      withdrawn,
+    };
+  }, [managedPlugins, submissionStatuses]);
+
+  const filteredSortedWorks = useMemo(() => {
+    const q = worksSearchQuery.trim().toLowerCase();
+    const list = managedPlugins.filter((item) => {
+      const rawStatus = submissionStatuses[item.pluginId]?.status;
+      if (worksStatusFilter === "attention") {
+        if (rawStatus !== "changes_requested" && rawStatus !== "yanked") {
+          return false;
+        }
+      } else if (worksStatusFilter === "published") {
+        if (rawStatus && rawStatus !== "published") return false;
+      } else if (worksStatusFilter !== "all") {
+        if (rawStatus !== worksStatusFilter) return false;
+      }
+
+      if (worksKindFilter !== "all") {
+        if (normalizeManagedKind(item.kind) !== worksKindFilter) return false;
+      }
+
+      if (q) {
+        const nameLower = (item.name || "").toLowerCase();
+        const idLower = item.pluginId.toLowerCase();
+        if (!nameLower.includes(q) && !idLower.includes(q)) return false;
+      }
+      return true;
+    });
+
+    list.sort((a, b) => {
+      if (worksSortBy === "status") {
+        const ra = getStatusSortRank(submissionStatuses[a.pluginId]?.status);
+        const rb = getStatusSortRank(submissionStatuses[b.pluginId]?.status);
+        if (ra !== rb) return ra - rb;
+        const dt = (b.publishedAt || 0) - (a.publishedAt || 0);
+        if (dt !== 0) return dt;
+        return a.pluginId.localeCompare(b.pluginId);
+      }
+      if (worksSortBy === "newest") {
+        const dt = (b.publishedAt || 0) - (a.publishedAt || 0);
+        if (dt !== 0) return dt;
+        return a.pluginId.localeCompare(b.pluginId);
+      }
+      const na = a.name || a.pluginId;
+      const nb = b.name || b.pluginId;
+      return na.localeCompare(nb, isEn ? "en" : "zh-CN");
+    });
+
+    return list;
+  }, [
+    managedPlugins,
+    submissionStatuses,
+    worksStatusFilter,
+    worksKindFilter,
+    worksSearchQuery,
+    worksSortBy,
+    isEn,
+  ]);
+
+  const worksTotalPages = Math.max(
+    1,
+    Math.ceil(filteredSortedWorks.length / WORKS_PAGE_SIZE)
+  );
+  const clampedWorksPage = Math.min(worksPage, worksTotalPages);
+
+  // Keep worksPage synced whenever shrinking results reduce total pages
+  useEffect(() => {
+    if (worksPage > worksTotalPages) {
+      setWorksPage(worksTotalPages);
+    }
+  }, [worksPage, worksTotalPages]);
+  const paginatedWorks = useMemo(() => {
+    const start = (clampedWorksPage - 1) * WORKS_PAGE_SIZE;
+    return filteredSortedWorks.slice(start, start + WORKS_PAGE_SIZE);
+  }, [filteredSortedWorks, clampedWorksPage]);
+
+  const hasActiveWorksFilters =
+    worksStatusFilter !== "all" ||
+    worksKindFilter !== "all" ||
+    worksSearchQuery.trim().length > 0;
+
+  const handleCopyWorkId = async (pluginId: string) => {
+    try {
+      await navigator.clipboard.writeText(pluginId);
+      addToast(
+        isEn ? `Copied ID: ${pluginId}` : `已复制作品 ID：${pluginId}`,
+        "success"
+      );
+    } catch {
+      addToast(isEn ? "Failed to copy ID" : "复制作品 ID 失败", "error");
+    }
+  };
+
   const activeQueueItems =
     adminTab === "pending" ? adminQueue.pending : adminQueue.yanked;
 
   return (
     <div className="w-full flex flex-col gap-6 pb-6">
-      {/* Top Mode Switcher Pill Bar — 1:1 parity with Extensions Marketplace kinds */}
-      <div className="flex items-center justify-center">
+      {/* Top Mode Switcher Pill Bar — 1:1 parity with Extensions Marketplace kinds + My Works */}
+      <div className="flex flex-col items-center gap-3">
         <div
           role="tablist"
           aria-label={isEn ? "Creator mode" : "创作模式"}
           className="inline-flex items-center p-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant overflow-x-auto max-w-full"
         >
-          {DEV_CREATOR_MODES.map(({ id, labelKey, Icon }) => {
+          {DEV_CREATOR_MODES.map(({ id, labelKey, fallbackLabel, Icon }) => {
             const selected = mode === id;
+            const label = labelKey
+              ? t(labelKey)
+              : isEn
+              ? fallbackLabel?.en ?? ""
+              : fallbackLabel?.zh ?? "";
+            const isPublishedTab = id === "published";
             return (
               <button
                 key={id}
@@ -1434,12 +1777,60 @@ export function DeveloperHubPanel({
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{t(labelKey)}</span>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+                {isPublishedTab && managedPlugins.length > 0 && (
+                  <span
+                    className={`px-1.5 py-0 rounded-full text-[10.5px] leading-[16px] tabular-nums font-medium ${
+                      selected
+                        ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                        : "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    }`}
+                  >
+                    {managedPlugins.length}
+                  </span>
+                )}
+                {isPublishedTab && worksStatusCounts.attention > 0 && (
+                  <span
+                    title={
+                      isEn
+                        ? `${worksStatusCounts.attention} work(s) need attention`
+                        : `${worksStatusCounts.attention} 个作品需要处理`
+                    }
+                    className="w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error shrink-0"
+                  />
+                )}
               </button>
             );
           })}
         </div>
+
+        {/* Subtle 1-line attention banner inside creator studios ONLY when items need action */}
+        {mode !== "published" && worksStatusCounts.attention > 0 && (
+          <div className="w-full px-3.5 py-2 rounded-xl border border-red-500/25 bg-red-500/[0.06] flex items-center justify-between gap-3 text-[12px]">
+            <div className="flex items-center gap-2 min-w-0 text-red-700 dark:text-red-300">
+              <span className="w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error shrink-0" />
+              <span className="truncate">
+                {isEn
+                  ? `${worksStatusCounts.attention} published work${worksStatusCounts.attention > 1 ? "s" : ""} require changes or review follow-up.`
+                  : `你有 ${worksStatusCounts.attention} 个已提交作品需要修改或处理审核反馈。`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setWorksStatusFilter("attention");
+                setWorksKindFilter("all");
+                setWorksSearchQuery("");
+                setMode("published");
+              }}
+              className="inline-flex items-center gap-1 font-medium text-red-700 dark:text-red-300 hover:underline whitespace-nowrap shrink-0"
+            >
+              <span>{isEn ? "Open My Works" : "前往处理"}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {mode === "plugin" ? (
@@ -2795,261 +3186,439 @@ export function DeveloperHubPanel({
             </button>
           </div>
         </section>
-      ) : (
+      ) : mode === "theme" ? (
         <ThemeCreatorStudio
           isActive={isActive && mode === "theme"}
           onOpenPublishModal={onOpenPublishModal}
         />
-      )}
-
-      {/* Bottom Section (visible in all creator modes): Developer Submissions & Lifecycle Console */}
-      <section className="p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-col gap-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0">
-              <KeyRound className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-[14.5px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                {t("marketplace.myPublishedTitle")}
-              </h3>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={loadingSubmissionStatuses}
-            onClick={() => {
-              void Promise.all([
-                refreshManagedPlugins(),
-                fetchSubmissionStatuses(),
-              ]);
-            }}
-            className="h-7 px-2.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:text-dark-primary inline-flex items-center gap-1 shrink-0 disabled:opacity-55"
-          >
-            <RefreshCw
-              className={`w-3 h-3 ${
-                loadingSubmissionStatuses ? "animate-spin" : ""
-              }`}
-            />
-            <span>{t("marketplace.gov.refreshStatuses")}</span>
-          </button>
-        </div>
-
-        {lastUnpublishNotice && (
-          <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[12px] flex items-start justify-between gap-2">
-            <div className="flex items-start gap-2 min-w-0">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="space-y-1 min-w-0">
-                <div className="break-words">{lastUnpublishNotice.message}</div>
-                {lastUnpublishNotice.prUrl && (
-                  <a
-                    href={lastUnpublishNotice.prUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
-                  >
-                    <span>
-                      {isEn ? "View unpublish PR" : "查看下架审核 PR"}
-                    </span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+      ) : (
+        /* 4th Tab: High-Density "My Published Works" Workbench */
+        <section className="p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-col gap-4">
+          {/* Header Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                    {t("marketplace.myPublishedTitle")}
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-medium tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {managedPlugins.length}
+                  </span>
+                </div>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {isEn
+                    ? "Track review status, manage versions, and handle feedback across your published extensions."
+                    : "统一追踪审核进度、版本更新与下架治理，高效管理你发布的所有作品。"}
+                </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setLastUnpublishNotice(null)}
-              aria-label={t("common.close")}
-              className="opacity-70 hover:opacity-100 shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={loadingSubmissionStatuses}
+                onClick={() => {
+                  void Promise.all([
+                    refreshManagedPlugins(),
+                    fetchSubmissionStatuses(),
+                  ]);
+                }}
+                className="h-8 px-3 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-office-blue hover:text-office-blue dark:hover:text-dark-primary inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-55 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    loadingSubmissionStatuses ? "animate-spin" : ""
+                  }`}
+                />
+                <span>{t("marketplace.gov.refreshStatuses")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPublishModal()}
+                className="h-8 px-3.5 rounded-lg bg-office-blue text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90 transition-opacity"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2]" />
+                <span>{isEn ? "Publish New" : "发布新作品"}</span>
+              </button>
+            </div>
           </div>
-        )}
 
-        {managedPlugins.length === 0 ? (
-          <p className="text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            {t("marketplace.myPublishedEmpty")}
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {managedPlugins.map((item) => {
-              const displayName = item.name || item.pluginId;
-              const isSkill = item.kind === "skill";
-              const isThemeItem = item.kind === "theme";
-              const dateLabel = formatPublishedAt(item.publishedAt, isEn);
-              const isConfirming = unpublishingId === item.pluginId;
-              const statusInfo = submissionStatuses[item.pluginId];
-              const rawStatus = statusInfo?.status;
-              const statusBadge = getGovernanceStatusBadge(rawStatus, t);
-              const hasFeedback = Boolean(
-                (rawStatus === "changes_requested" || rawStatus === "yanked") &&
-                  statusInfo?.feedback?.trim()
-              );
-              const isWithdrawing = withdrawingId === item.pluginId;
-              const rawPrUrl = statusInfo?.prUrl || item.prUrl;
-              const safePrUrl =
-                rawPrUrl && /^https?:\/\//i.test(rawPrUrl)
-                  ? rawPrUrl
-                  : undefined;
-              const isGithubChannelOnly =
-                item.channel === "github" && !item.hasManageToken;
+          {lastUnpublishNotice && (
+            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[12px] flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <div className="break-words">
+                    {lastUnpublishNotice.message}
+                  </div>
+                  {lastUnpublishNotice.prUrl && (
+                    <a
+                      href={lastUnpublishNotice.prUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
+                    >
+                      <span>
+                        {isEn ? "View unpublish PR" : "查看下架审核 PR"}
+                      </span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLastUnpublishNotice(null)}
+                aria-label={t("common.close")}
+                className="opacity-70 hover:opacity-100 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
-              return (
-                <div
-                  key={item.pluginId}
-                  className="rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden"
-                >
-                  <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
-                          {displayName}
-                        </span>
-                        {item.version && (
-                          <span className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            v{item.version}
-                          </span>
-                        )}
-                        <span
-                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${
-                            isSkill
-                              ? "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
-                              : isThemeItem
-                                ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
-                                : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+          {managedPlugins.length === 0 ? (
+            <div className="py-10 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/60 flex flex-col items-center text-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-center">
+                <Layers className="w-5 h-5 stroke-[1.6]" />
+              </div>
+              <div className="max-w-md space-y-1">
+                <p className="text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {isEn ? "No published works yet" : "还没有已发布的作品"}
+                </p>
+                <p className="text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {t("marketplace.myPublishedEmpty")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenPublishModal()}
+                className="h-8 px-4 rounded-lg bg-office-blue text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isEn ? "Publish First Work" : "发布首个作品"}</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Responsive Single-Row Filter, Search, Sort & View Toolbar */}
+              <div className="flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* Status Filter Pills */}
+                  <div
+                    role="group"
+                    aria-label={isEn ? "Filter by status" : "按状态筛选"}
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {(
+                      [
+                        {
+                          id: "all" as const,
+                          label: isEn ? "All" : "全部",
+                          count: worksStatusCounts.all,
+                          isAttention: false,
+                        },
+                        {
+                          id: "attention" as const,
+                          label: isEn ? "Attention" : "需处理",
+                          count: worksStatusCounts.attention,
+                          isAttention: true,
+                        },
+                        {
+                          id: "pending_review" as const,
+                          label: isEn ? "Pending" : "审核中",
+                          count: worksStatusCounts.pending_review,
+                          isAttention: false,
+                        },
+                        {
+                          id: "published" as const,
+                          label: isEn ? "Published" : "已上架",
+                          count: worksStatusCounts.published,
+                          isAttention: false,
+                        },
+                        {
+                          id: "withdrawn" as const,
+                          label: isEn ? "Withdrawn" : "已撤回",
+                          count: worksStatusCounts.withdrawn,
+                          isAttention: false,
+                        },
+                      ] as const
+                    ).map((pill) => {
+                      const active = worksStatusFilter === pill.id;
+                      return (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          onClick={() => setWorksStatusFilter(pill.id)}
+                          className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors border ${
+                            active
+                              ? "bg-light-secondary-container dark:bg-dark-secondary-container border-office-blue/35 text-office-blue dark:text-dark-primary"
+                              : "bg-light-surface-container-low dark:bg-dark-surface-container-low border-light-outline-variant/75 dark:border-dark-outline-variant/75 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:border-light-outline-variant"
                           }`}
                         >
-                          {isSkill
-                            ? isEn
-                              ? "AI Skill"
-                              : "AI 技能"
-                            : isThemeItem
-                              ? isEn
-                                ? "Theme"
-                                : "外观主题"
-                              : isEn
-                                ? "Plugin"
-                                : "插件"}
-                        </span>
-                        {statusBadge && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${statusBadge.cls}`}
+                          {pill.isAttention && pill.count > 0 && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error shrink-0" />
+                          )}
+                          <span>{pill.label}</span>
+                          <span className="text-[10.5px] tabular-nums opacity-70">
+                            {pill.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right Controls: Kind Strip + Search + Sort + View Toggle */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Kind Filter Segmented Strip */}
+                    <div
+                      role="group"
+                      aria-label={isEn ? "Filter by kind" : "按类型筛选"}
+                      className="inline-flex items-center p-0.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80"
+                    >
+                      {(
+                        [
+                          { id: "all" as const, label: isEn ? "All" : "全部" },
+                          {
+                            id: "plugin" as const,
+                            label: isEn ? "Apps" : "应用",
+                          },
+                          {
+                            id: "skill" as const,
+                            label: isEn ? "Skills" : "技能",
+                          },
+                          {
+                            id: "theme" as const,
+                            label: isEn ? "Themes" : "主题",
+                          },
+                        ] as const
+                      ).map((k) => {
+                        const active = worksKindFilter === k.id;
+                        return (
+                          <button
+                            key={k.id}
+                            type="button"
+                            onClick={() => setWorksKindFilter(k.id)}
+                            className={`h-6 px-2 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                              active
+                                ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-xs"
+                                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                            }`}
                           >
-                            {statusBadge.label}
-                          </span>
-                        )}
-                        {item.hasManageToken ? (
-                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium inline-flex items-center gap-1 whitespace-nowrap">
-                            <Check className="w-2.5 h-2.5" />
-                            <span>
-                              {isEn ? "Token saved" : "已保存管理凭证"}
-                            </span>
-                          </span>
-                        ) : isGithubChannelOnly ? (
-                          <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10px] font-medium inline-flex items-center gap-1 whitespace-nowrap">
-                            <GitPullRequest className="w-2.5 h-2.5" />
-                            <span>GitHub PR</span>
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10px] whitespace-nowrap">
-                            {isEn ? "No token" : "无管理凭证"}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 mt-0.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex-wrap">
-                        <span className="font-mono truncate">
-                          {item.pluginId}
-                        </span>
-                        {dateLabel && (
-                          <>
-                            <span className="opacity-40">·</span>
-                            <span>{dateLabel}</span>
-                          </>
-                        )}
-                      </div>
+                            {k.label}
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      {rawStatus === "pending_review" ? (
-                        <>
-                          {safePrUrl && (
-                            <a
-                              href={safePrUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="h-7 px-2.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[11.5px] font-medium text-office-blue dark:text-dark-primary inline-flex items-center gap-1 whitespace-nowrap hover:border-office-blue"
-                            >
-                              <GitPullRequest className="w-3 h-3" />
-                              <span>{isEn ? "View PR" : "查看审核 PR"}</span>
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            disabled={!item.hasManageToken || isWithdrawing}
-                            onClick={() => void handleWithdrawSubmission(item)}
-                            className="h-7 px-3 rounded-full border border-amber-500/45 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:bg-amber-500/20 disabled:opacity-45 disabled:cursor-not-allowed"
-                          >
-                            {isWithdrawing ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Undo2 className="w-3 h-3" />
-                            )}
-                            <span>{t("marketplace.gov.withdrawBtn")}</span>
-                          </button>
-                        </>
-                      ) : rawStatus === "changes_requested" ||
-                        rawStatus === "yanked" ||
-                        rawStatus === "withdrawn" ? (
-                        <>
-                          {safePrUrl && (
-                            <a
-                              href={safePrUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="h-7 px-2.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[11.5px] font-medium text-office-blue dark:text-dark-primary inline-flex items-center gap-1 whitespace-nowrap hover:border-office-blue"
-                            >
-                              <GitPullRequest className="w-3 h-3" />
-                              <span>{isEn ? "View PR" : "查看审核 PR"}</span>
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenPublishModal()}
-                            className="h-7 px-3 rounded-full border border-office-blue/50 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:opacity-90"
-                          >
-                            <Rocket className="w-3 h-3" />
-                            <span>{t("marketplace.gov.resubmitBtn")}</span>
-                          </button>
-                        </>
-                      ) : isGithubChannelOnly ? (
-                        <>
-                          {safePrUrl && (
-                            <a
-                              href={safePrUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="h-7 px-2.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[11.5px] font-medium text-office-blue dark:text-dark-primary inline-flex items-center gap-1 whitespace-nowrap hover:border-office-blue"
-                            >
-                              <GitPullRequest className="w-3 h-3" />
-                              <span>{isEn ? "View PR" : "查看审核 PR"}</span>
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenPublishModal()}
-                            className="h-7 px-3 rounded-full border border-office-blue/50 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:opacity-90"
-                          >
-                            <Rocket className="w-3 h-3" />
-                            <span>
-                              {isEn ? "Submit Update" : "发布新版 / 重提"}
-                            </span>
-                          </button>
-                        </>
-                      ) : (
+                    {/* Compact Search Input */}
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-light-outline dark:text-dark-outline pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={worksSearchQuery}
+                        onChange={(e) => setWorksSearchQuery(e.target.value)}
+                        placeholder={
+                          isEn ? "Search name or ID..." : "搜索名称或 ID..."
+                        }
+                        aria-label={
+                          isEn ? "Search published works" : "搜索已发布作品"
+                        }
+                        className="w-[168px] sm:w-[190px] h-7 pl-7 pr-6 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/85 dark:border-dark-outline-variant/85 text-[12px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors"
+                      />
+                      {worksSearchQuery && (
                         <button
                           type="button"
-                          disabled={!item.hasManageToken || submittingUnpublish}
+                          onClick={() => setWorksSearchQuery("")}
+                          aria-label={t("common.cancel")}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Sort Portal Menu Trigger */}
+                    <button
+                      ref={sortButtonRef}
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={openSortMenu !== null}
+                      onClick={(e) => {
+                        if (openSortMenu) {
+                          setOpenSortMenu(null);
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setOpenOverflowMenu(null);
+                        setOpenSortMenu(
+                          computeClampedMenuPos(rect, 152, 118, "right")
+                        );
+                      }}
+                      className="h-7 px-2.5 rounded-lg border border-light-outline-variant/85 dark:border-dark-outline-variant/85 bg-light-surface-container-low dark:bg-dark-surface-container-low text-[11.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:border-office-blue/50 inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <ArrowUpDown className="w-3 h-3 shrink-0" />
+                      <span>
+                        {worksSortBy === "status"
+                          ? isEn
+                            ? "Status First"
+                            : "状态优先"
+                          : worksSortBy === "newest"
+                          ? isEn
+                            ? "Newest"
+                            : "最近发布"
+                          : isEn
+                          ? "Name"
+                          : "名称"}
+                      </span>
+                      <ChevronDown className="w-3 h-3 opacity-65 shrink-0" />
+                    </button>
+
+                    {/* List vs Grid View Mode Toggle */}
+                    <div
+                      role="group"
+                      aria-label={isEn ? "View mode" : "视图切换"}
+                      className="inline-flex items-center p-0.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setWorksViewMode("list")}
+                        title={isEn ? "List view" : "列表视图"}
+                        aria-label={isEn ? "List view" : "列表视图"}
+                        aria-pressed={worksViewMode === "list"}
+                        className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors ${
+                          worksViewMode === "list"
+                            ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary shadow-xs"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        }`}
+                      >
+                        <List className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWorksViewMode("grid")}
+                        title={isEn ? "Grid view" : "网格视图"}
+                        aria-label={isEn ? "Grid view" : "网格视图"}
+                        aria-pressed={worksViewMode === "grid"}
+                        className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors ${
+                          worksViewMode === "grid"
+                            ? "bg-light-surface dark:bg-dark-surface text-office-blue dark:text-dark-primary shadow-xs"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        }`}
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Filtered Empty State vs Works List / Grid */}
+              {filteredSortedWorks.length === 0 ? (
+                <div className="py-8 px-4 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/50 dark:bg-dark-surface-container-low/50 flex flex-col items-center text-center gap-2.5">
+                  <p className="text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {isEn
+                      ? "No published works match your current filters."
+                      : "没有符合当前筛选条件的作品。"}
+                  </p>
+                  {hasActiveWorksFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorksStatusFilter("all");
+                        setWorksKindFilter("all");
+                        setWorksSearchQuery("");
+                      }}
+                      className="h-7 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-medium text-office-blue dark:text-dark-primary hover:border-office-blue transition-colors"
+                    >
+                      {isEn ? "Reset filters" : "重置筛选"}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className={
+                    worksViewMode === "grid"
+                      ? "grid grid-cols-1 sm:grid-cols-2 gap-3"
+                      : "flex flex-col divide-y divide-light-outline-variant/75 dark:divide-dark-outline-variant/75 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/55 dark:bg-dark-surface-container-low/55 overflow-hidden"
+                  }
+                >
+                  {paginatedWorks.map((item) => {
+                    const displayName = item.name || item.pluginId;
+                    const kind = normalizeManagedKind(item.kind);
+                    const isSkill = kind === "skill";
+                    const isThemeItem = kind === "theme";
+                    const dateLabel = formatPublishedAt(item.publishedAt, isEn);
+                    const statusInfo = submissionStatuses[item.pluginId];
+                    const rawStatus = statusInfo?.status;
+                    const statusBadge = getGovernanceStatusBadge(rawStatus, t);
+                    const hasFeedback = Boolean(
+                      (rawStatus === "changes_requested" ||
+                        rawStatus === "yanked") &&
+                        statusInfo?.feedback?.trim()
+                    );
+                    const isWithdrawing = withdrawingId === item.pluginId;
+                    const isGithubChannelOnly =
+                      item.channel === "github" && !item.hasManageToken;
+
+                    const catalogItem = pluginsById.get(item.pluginId);
+                    const rawSwatches =
+                      catalogItem?.manifest?.contributes?.themes?.[0]
+                        ?.previewSwatches ?? catalogItem?.previewSwatches;
+                    const safeSwatches =
+                      isThemeItem && Array.isArray(rawSwatches)
+                        ? rawSwatches
+                            .filter((hex) => isSafeColorLiteral(hex))
+                            .slice(0, 4)
+                        : [];
+
+                    const KindIcon = isSkill
+                      ? Sparkles
+                      : isThemeItem
+                      ? Palette
+                      : Code2;
+                    const kindLabel = isSkill
+                      ? isEn
+                        ? "Skill"
+                        : "技能"
+                      : isThemeItem
+                      ? isEn
+                        ? "Theme"
+                        : "主题"
+                      : isEn
+                      ? "App"
+                      : "应用";
+                    const kindBadgeCls = isSkill
+                      ? "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+                      : isThemeItem
+                      ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                      : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant";
+
+                    // Single primary contextual action per row/card
+                    let primaryActionNode: React.ReactNode;
+                    if (
+                      rawStatus === "changes_requested" ||
+                      rawStatus === "yanked"
+                    ) {
+                      primaryActionNode = (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPublishModal()}
+                          className="h-7 px-3 rounded-full border border-amber-500/50 bg-amber-500/12 text-amber-800 dark:text-amber-300 text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:bg-amber-500/20 transition-colors"
+                        >
+                          <Rocket className="w-3 h-3 shrink-0" />
+                          <span>{isEn ? "Fix & Resubmit" : "修复并重提"}</span>
+                        </button>
+                      );
+                    } else if (rawStatus === "pending_review") {
+                      primaryActionNode = (
+                        <button
+                          type="button"
+                          disabled={!item.hasManageToken || isWithdrawing}
                           title={
                             !item.hasManageToken
                               ? isEn
@@ -3057,92 +3626,365 @@ export function DeveloperHubPanel({
                                 : "本机钥匙串中未保存该作品的管理凭证"
                               : undefined
                           }
-                          onClick={() => {
-                            if (isConfirming) {
-                              setUnpublishingId(null);
-                              setUnpublishReason("");
-                            } else {
-                              setUnpublishingId(item.pluginId);
-                              setUnpublishReason("");
-                            }
-                          }}
-                          className="h-7 px-3 rounded-full border border-light-error/40 text-light-error dark:text-dark-error text-[12px] font-medium whitespace-nowrap hover:bg-light-error-container/40 disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                          onClick={() => void handleWithdrawSubmission(item)}
+                          className="h-7 px-3 rounded-full border border-amber-500/45 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:bg-amber-500/20 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                         >
-                          {t("marketplace.unpublishBtn")}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {hasFeedback && (
-                    <div
-                      className={`mx-3.5 mb-2.5 p-2.5 rounded-lg border text-[12px] leading-[18px] flex items-start gap-2 ${
-                        rawStatus === "yanked"
-                          ? "bg-orange-500/[0.08] border-orange-500/25 text-orange-800 dark:text-orange-300"
-                          : "bg-red-500/[0.08] border-red-500/25 text-red-700 dark:text-red-300"
-                      }`}
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <div className="min-w-0 break-words">
-                        <span className="font-semibold">
-                          {t("marketplace.gov.feedbackLabel")}：
-                        </span>
-                        <span>{statusInfo?.feedback}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {isConfirming && (
-                    <div className="px-3.5 py-3 border-t border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface dark:bg-dark-surface flex flex-col gap-2.5">
-                      <div className="space-y-0.5">
-                        <div className="text-[12.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-                          {t("marketplace.unpublishConfirmTitle", {
-                            name: displayName,
-                          })}
-                        </div>
-                        <p className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                          {t("marketplace.unpublishConfirmDesc")}
-                        </p>
-                      </div>
-                      <input
-                        type="text"
-                        value={unpublishReason}
-                        onChange={(e) => setUnpublishReason(e.target.value)}
-                        placeholder={t("marketplace.unpublishReasonPlaceholder")}
-                        className="h-8 px-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-error"
-                      />
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={submittingUnpublish}
-                          onClick={() => {
-                            setUnpublishingId(null);
-                            setUnpublishReason("");
-                          }}
-                          className="h-7 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-50"
-                        >
-                          {t("common.cancel")}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submittingUnpublish}
-                          onClick={() => void handleConfirmUnpublish(item)}
-                          className="h-7 px-3.5 rounded-full bg-light-error dark:bg-dark-error text-white dark:text-black text-[12px] font-medium inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-50"
-                        >
-                          {submittingUnpublish && (
-                            <Loader2 className="w-3 h-3 animate-spin" />
+                          {isWithdrawing ? (
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                          ) : (
+                            <Undo2 className="w-3 h-3 shrink-0" />
                           )}
-                          <span>{t("marketplace.unpublishBtn")}</span>
+                          <span>{t("marketplace.gov.withdrawBtn")}</span>
                         </button>
+                      );
+                    } else if (rawStatus === "withdrawn") {
+                      primaryActionNode = (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPublishModal()}
+                          className="h-7 px-3 rounded-full border border-office-blue/45 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:opacity-90 transition-opacity"
+                        >
+                          <Rocket className="w-3 h-3 shrink-0" />
+                          <span>{isEn ? "Resubmit" : "重新提交"}</span>
+                        </button>
+                      );
+                    } else {
+                      primaryActionNode = (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPublishModal()}
+                          className="h-7 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap hover:border-office-blue hover:text-office-blue dark:hover:text-dark-primary transition-colors"
+                        >
+                          <Upload className="w-3 h-3 shrink-0" />
+                          <span>{isEn ? "Publish Update" : "发布更新"}</span>
+                        </button>
+                      );
+                    }
+
+                    const isOverflowOpen =
+                      openOverflowMenu?.pluginId === item.pluginId;
+
+                    const overflowTriggerBtn = (
+                      <button
+                        type="button"
+                        data-works-overflow-trigger="true"
+                        aria-haspopup="menu"
+                        aria-expanded={isOverflowOpen}
+                        aria-label={isEn ? "More actions" : "更多操作"}
+                        onClick={(e) => {
+                          if (isOverflowOpen) {
+                            setOpenOverflowMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const rawPrUrl = statusInfo?.prUrl || item.prUrl;
+                          const hasPrLink = Boolean(
+                            rawPrUrl && /^https?:\/\//i.test(rawPrUrl)
+                          );
+                          const hasUnpublishOption =
+                            rawStatus !== "pending_review" &&
+                            rawStatus !== "withdrawn";
+                          const itemCount =
+                            1 +
+                            (hasPrLink ? 1 : 0) +
+                            (hasUnpublishOption ? 1 : 0);
+                          const estimatedMenuHeight = itemCount * 34 + 12;
+                          setOpenSortMenu(null);
+                          setOpenOverflowMenu({
+                            pluginId: item.pluginId,
+                            ...computeClampedMenuPos(
+                              rect,
+                              168,
+                              estimatedMenuHeight,
+                              "right"
+                            ),
+                          });
+                        }}
+                        className={`w-7 h-7 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 ${
+                          isOverflowOpen
+                            ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        }`}
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
+                    );
+
+                    const tokenBadge = item.hasManageToken ? (
+                      <span
+                        title={
+                          isEn
+                            ? "Management token saved in OS keyring"
+                            : "本机钥匙串已保存管理凭证"
+                        }
+                        className="px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium inline-flex items-center gap-0.5 whitespace-nowrap"
+                      >
+                        <Check className="w-2.5 h-2.5 shrink-0" />
+                        <span>{isEn ? "Token" : "凭证"}</span>
+                      </span>
+                    ) : isGithubChannelOnly ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10px] font-medium inline-flex items-center gap-0.5 whitespace-nowrap">
+                        <GitPullRequest className="w-2.5 h-2.5 shrink-0" />
+                        <span>GitHub PR</span>
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 text-[10px] whitespace-nowrap">
+                        {isEn ? "No token" : "无凭证"}
+                      </span>
+                    );
+
+                    if (worksViewMode === "grid") {
+                      return (
+                        <div
+                          key={item.pluginId}
+                          className="p-3.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/65 flex flex-col justify-between gap-3"
+                        >
+                          <div className="flex flex-col gap-2 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div
+                                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${kindBadgeCls}`}
+                                >
+                                  <KindIcon className="w-4 h-4 stroke-[1.7]" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate max-w-[180px]">
+                                      {displayName}
+                                    </span>
+                                    {item.version && (
+                                      <span className="font-mono text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                        v{item.version}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                                    <span className="font-mono truncate max-w-[160px]">
+                                      {item.pluginId}
+                                    </span>
+                                    {dateLabel && (
+                                      <>
+                                        <span className="opacity-40">·</span>
+                                        <span className="whitespace-nowrap">
+                                          {dateLabel}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              {overflowTriggerBtn}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${kindBadgeCls}`}
+                              >
+                                {kindLabel}
+                              </span>
+                              {statusBadge && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${statusBadge.cls}`}
+                                >
+                                  {statusBadge.label}
+                                </span>
+                              )}
+                              {tokenBadge}
+                              {safeSwatches.length > 0 && (
+                                <span
+                                  aria-label={
+                                    isEn ? "Theme swatches" : "主题色板"
+                                  }
+                                  className="inline-flex items-center gap-1 ml-0.5"
+                                >
+                                  {safeSwatches.map((hex, idx) => (
+                                    <span
+                                      key={`${item.pluginId}-sw-${idx}`}
+                                      style={{ backgroundColor: hex }}
+                                      className="w-2.5 h-2.5 rounded-full border border-black/15 dark:border-white/20 shrink-0"
+                                    />
+                                  ))}
+                                </span>
+                              )}
+                            </div>
+
+                            {hasFeedback && (
+                              <div
+                                className={`px-2.5 py-1.5 rounded-lg border text-[11.5px] leading-[16.5px] flex items-start gap-1.5 ${
+                                  rawStatus === "yanked"
+                                    ? "bg-orange-500/[0.08] border-orange-500/25 text-orange-800 dark:text-orange-300"
+                                    : "bg-red-500/[0.08] border-red-500/25 text-red-700 dark:text-red-300"
+                                }`}
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span className="min-w-0 line-clamp-2 break-words">
+                                  <strong className="font-semibold">
+                                    {t("marketplace.gov.feedbackLabel")}
+                                    {isEn ? ": " : "："}
+                                  </strong>
+                                  {statusInfo?.feedback}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex items-center justify-end gap-1.5">
+                            {primaryActionNode}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    /* Compact 52px List Row */
+                    return (
+                      <div
+                        key={item.pluginId}
+                        className="flex flex-col hover:bg-light-surface-container/45 dark:hover:bg-dark-surface-container/45 transition-colors"
+                      >
+                        <div className="min-h-[52px] px-3.5 py-2 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${kindBadgeCls}`}
+                            >
+                              <KindIcon className="w-3.5 h-3.5 stroke-[1.75]" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface truncate max-w-[220px]">
+                                  {displayName}
+                                </span>
+                                {item.version && (
+                                  <span className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                    v{item.version}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${kindBadgeCls}`}
+                                >
+                                  {kindLabel}
+                                </span>
+                                {safeSwatches.length > 0 && (
+                                  <span
+                                    aria-label={
+                                      isEn ? "Theme swatches" : "主题色板"
+                                    }
+                                    className="inline-flex items-center gap-1"
+                                  >
+                                    {safeSwatches.map((hex, idx) => (
+                                      <span
+                                        key={`${item.pluginId}-sw-${idx}`}
+                                        style={{ backgroundColor: hex }}
+                                        className="w-2.5 h-2.5 rounded-full border border-black/15 dark:border-white/20 shrink-0"
+                                      />
+                                    ))}
+                                  </span>
+                                )}
+                                {statusBadge && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${statusBadge.cls}`}
+                                  >
+                                    {statusBadge.label}
+                                  </span>
+                                )}
+                                {tokenBadge}
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                                <span className="font-mono truncate max-w-[260px]">
+                                  {item.pluginId}
+                                </span>
+                                {dateLabel && (
+                                  <>
+                                    <span className="opacity-40">·</span>
+                                    <span className="whitespace-nowrap">
+                                      {dateLabel}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {primaryActionNode}
+                            {overflowTriggerBtn}
+                          </div>
+                        </div>
+
+                        {hasFeedback && (
+                          <div
+                            className={`mx-3.5 mb-2.5 px-2.5 py-1.5 rounded-lg border text-[11.5px] leading-[17px] flex items-center gap-1.5 ${
+                              rawStatus === "yanked"
+                                ? "bg-orange-500/[0.08] border-orange-500/25 text-orange-800 dark:text-orange-300"
+                                : "bg-red-500/[0.08] border-red-500/25 text-red-700 dark:text-red-300"
+                            }`}
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <div className="min-w-0 truncate">
+                              <span className="font-semibold">
+                                {t("marketplace.gov.feedbackLabel")}
+                                {isEn ? ": " : "："}
+                              </span>
+                              <span title={statusInfo?.feedback ?? undefined}>
+                                {statusInfo?.feedback}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+              )}
+
+              {/* Pagination Controls (shown when > 10 matching items) */}
+              {filteredSortedWorks.length > WORKS_PAGE_SIZE && (
+                <div className="pt-1 flex items-center justify-between gap-2 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span className="tabular-nums">
+                    {isEn
+                      ? `Showing ${(clampedWorksPage - 1) * WORKS_PAGE_SIZE + 1}–${Math.min(
+                          clampedWorksPage * WORKS_PAGE_SIZE,
+                          filteredSortedWorks.length
+                        )} of ${filteredSortedWorks.length}`
+                      : `显示第 ${(clampedWorksPage - 1) * WORKS_PAGE_SIZE + 1}–${Math.min(
+                          clampedWorksPage * WORKS_PAGE_SIZE,
+                          filteredSortedWorks.length
+                        )} 项，共 ${filteredSortedWorks.length} 项`}
+                  </span>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={clampedWorksPage <= 1}
+                      onClick={() =>
+                        setWorksPage(Math.max(1, clampedWorksPage - 1))
+                      }
+                      className="h-7 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low inline-flex items-center gap-1 text-[12px] text-light-on-surface dark:text-dark-on-surface hover:border-office-blue disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>{isEn ? "Prev" : "上一页"}</span>
+                    </button>
+                    <span className="px-2 tabular-nums font-medium text-light-on-surface dark:text-dark-on-surface">
+                      {clampedWorksPage} / {worksTotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={clampedWorksPage >= worksTotalPages}
+                      onClick={() =>
+                        setWorksPage(
+                          Math.min(worksTotalPages, clampedWorksPage + 1)
+                        )
+                      }
+                      className="h-7 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low inline-flex items-center gap-1 text-[12px] text-light-on-surface dark:text-dark-on-surface hover:border-office-blue disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <span>{isEn ? "Next" : "下一页"}</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {/* Collapsible Marketplace Admin Governance Section (collapsed by default) */}
       <section className="rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface overflow-hidden">
@@ -3454,7 +4296,8 @@ export function DeveloperHubPanel({
                           {item.feedback && (
                             <div className="px-2.5 py-1.5 rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
                               <span className="font-medium text-light-on-surface dark:text-dark-on-surface">
-                                {t("marketplace.gov.feedbackLabel")}：
+                                {t("marketplace.gov.feedbackLabel")}
+                                {isEn ? ": " : "："}
                               </span>
                               <span>{item.feedback}</span>
                             </div>
@@ -3469,6 +4312,250 @@ export function DeveloperHubPanel({
           </div>
         )}
       </section>
+
+      {/* Portal: Sort Menu for "My Works" */}
+      {isActive &&
+        mode === "published" &&
+        openSortMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={sortMenuRef}
+            role="menu"
+            style={{
+              position: "fixed",
+              top: openSortMenu.top,
+              left: openSortMenu.left,
+              backgroundColor: "var(--uo-bg-surface)",
+            }}
+            className="z-50 w-[152px] p-1 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-lg flex flex-col gap-0.5"
+          >
+            {(
+              [
+                {
+                  id: "status" as const,
+                  label: isEn ? "Status First" : "状态优先",
+                },
+                {
+                  id: "newest" as const,
+                  label: isEn ? "Newest" : "最近发布",
+                },
+                {
+                  id: "name" as const,
+                  label: isEn ? "Name" : "名称",
+                },
+              ] as const
+            ).map((opt) => {
+              const selected = worksSortBy === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  onClick={() => {
+                    setWorksSortBy(opt.id);
+                    setOpenSortMenu(null);
+                  }}
+                  className={`h-8 px-2.5 rounded-lg text-[12px] flex items-center justify-between gap-2 transition-colors ${
+                    selected
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                      : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+
+      {/* Portal: Overflow Actions Menu (`⋯`) for a Published Work */}
+      {isActive &&
+        mode === "published" &&
+        openOverflowMenu &&
+        activeOverflowItem &&
+        typeof document !== "undefined" &&
+        (() => {
+          const item = activeOverflowItem;
+          const statusInfo = submissionStatuses[item.pluginId];
+          const rawStatus = statusInfo?.status;
+          const rawPrUrl = statusInfo?.prUrl || item.prUrl;
+          const safePrUrl =
+            rawPrUrl && /^https?:\/\//i.test(rawPrUrl) ? rawPrUrl : undefined;
+          const isGithubChannelOnly =
+            item.channel === "github" && !item.hasManageToken;
+          const showUnpublishOption =
+            rawStatus !== "pending_review" && rawStatus !== "withdrawn";
+          const canSelfUnpublish =
+            showUnpublishOption && item.hasManageToken && !isGithubChannelOnly;
+
+          return createPortal(
+            <div
+              ref={overflowMenuRef}
+              role="menu"
+              style={{
+                position: "fixed",
+                top: openOverflowMenu.top,
+                left: openOverflowMenu.left,
+                backgroundColor: "var(--uo-bg-surface)",
+              }}
+              className="z-50 w-[168px] p-1 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-lg flex flex-col gap-0.5"
+            >
+              {safePrUrl && (
+                <a
+                  href={safePrUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  onClick={() => setOpenOverflowMenu(null)}
+                  className="h-8 px-2.5 rounded-lg text-[12px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container flex items-center gap-2 transition-colors"
+                >
+                  <GitPullRequest className="w-3.5 h-3.5 text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" />
+                  <span className="truncate">
+                    {isEn ? "View Review PR" : "查看审核 PR"}
+                  </span>
+                </a>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenOverflowMenu(null);
+                  void handleCopyWorkId(item.pluginId);
+                }}
+                className="h-8 px-2.5 rounded-lg text-[12px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container flex items-center gap-2 transition-colors text-left"
+              >
+                <Copy className="w-3.5 h-3.5 text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" />
+                <span className="truncate">{isEn ? "Copy ID" : "复制 ID"}</span>
+              </button>
+              {showUnpublishOption && (
+                <>
+                  <div className="my-0.5 h-px bg-light-outline-variant/70 dark:bg-dark-outline-variant/70" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!canSelfUnpublish || submittingUnpublish}
+                    title={
+                      isGithubChannelOnly
+                        ? isEn
+                          ? "Submitted via GitHub PR; unpublish via repository PR"
+                          : "通过 GitHub PR 渠道发布，请在仓库 PR 中下架"
+                        : !item.hasManageToken
+                        ? isEn
+                          ? "No management token stored in OS keyring"
+                          : "本机钥匙串中未保存该作品的管理凭证"
+                        : undefined
+                    }
+                    onClick={() => {
+                      setOpenOverflowMenu(null);
+                      setUnpublishTarget(item);
+                      setUnpublishReason("");
+                    }}
+                    className="h-8 px-2.5 rounded-lg text-[12px] text-light-error dark:text-dark-error hover:bg-light-error-container/40 flex items-center gap-2 transition-colors text-left disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {t("marketplace.unpublishBtn")}
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>,
+            document.body
+          );
+        })()}
+
+      {/* Portal: Self-Unpublish Confirmation Modal */}
+      {isActive &&
+        activeUnpublishTarget &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            onClick={() => {
+              if (!submittingUnpublish) {
+                setUnpublishTarget(null);
+                setUnpublishReason("");
+              }
+            }}
+            className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center px-4"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!submittingUnpublish) {
+                  void handleConfirmUnpublish(activeUnpublishTarget);
+                }
+              }}
+              onClick={(e) => e.stopPropagation()}
+              style={{ backgroundColor: "var(--uo-bg-surface)" }}
+              className="w-full max-w-md p-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl flex flex-col gap-3.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                    {t("marketplace.unpublishConfirmTitle", {
+                      name:
+                        activeUnpublishTarget.name ||
+                        activeUnpublishTarget.pluginId,
+                    })}
+                  </h3>
+                  <p className="mt-1 text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {t("marketplace.unpublishConfirmDesc")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={submittingUnpublish}
+                  onClick={() => {
+                    setUnpublishTarget(null);
+                    setUnpublishReason("");
+                  }}
+                  aria-label={t("common.close")}
+                  className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-light-surface-container dark:hover:bg-dark-surface-container shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <input
+                type="text"
+                autoFocus
+                value={unpublishReason}
+                onChange={(e) => setUnpublishReason(e.target.value)}
+                placeholder={t("marketplace.unpublishReasonPlaceholder")}
+                className="h-9 px-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-error"
+              />
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={submittingUnpublish}
+                  onClick={() => {
+                    setUnpublishTarget(null);
+                    setUnpublishReason("");
+                  }}
+                  className="h-8 px-3.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface disabled:opacity-50"
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingUnpublish}
+                  className="h-8 px-4 rounded-lg bg-light-error dark:bg-dark-error text-white dark:text-black text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                >
+                  {submittingUnpublish && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  <span>{t("marketplace.unpublishBtn")}</span>
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
       {/* Admin Reject / Request Changes Modal */}
       {rejectTarget && (

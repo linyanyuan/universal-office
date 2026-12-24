@@ -5,6 +5,7 @@ import { useAiStore } from "@/stores/aiStore";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
+import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
@@ -35,7 +36,7 @@ function formatTooltipTime(ts: number | null | undefined, t: TranslateFn): strin
 }
 
 export function StatusBar() {
-  const { t } = useT();
+  const { t, locale } = useT();
   const enabledCount = usePluginStore((s) => s.enabledCount);
   const skillsCount = usePluginStore((s) => s.skillsCount);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
@@ -48,6 +49,15 @@ export function StatusBar() {
   const syncConfig = useSyncStore((s) => s.config);
   const syncStatus = useSyncStore((s) => s.status);
   const syncNow = useSyncStore((s) => s.syncNow);
+
+  const skippedUpdateVersion = useSettingsStore(
+    (s) => s.preferences.skippedUpdateVersion
+  );
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const updateCheckResult = useUpdaterStore((s) => s.checkResult);
+  const updateProgress = useUpdaterStore((s) => s.progress);
+  const updateError = useUpdaterStore((s) => s.error);
+  const openUpdateModal = useUpdaterStore((s) => s.openModal);
 
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -74,6 +84,25 @@ export function StatusBar() {
   );
   const lastSyncTs = syncStatus.lastSyncAt ?? syncStatus.lastResult?.timestamp ?? null;
   const compactRelative = formatCompactRelativeTime(lastSyncTs, t);
+
+  const isUpdateTransferring =
+    updaterStatus === "downloading" || updaterStatus === "verifying";
+  const isUpdateReady =
+    updaterStatus === "ready" && Boolean(updateCheckResult?.latestVersion);
+  const isUpdateError =
+    updaterStatus === "error" && Boolean(updateCheckResult?.hasUpdate);
+  const isUpdateAvailable =
+    updaterStatus !== "error" &&
+    isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
+  const showUpdatePill =
+    isUpdateTransferring || isUpdateReady || isUpdateError || isUpdateAvailable;
+  const updatePercent =
+    updateProgress && updateProgress.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round((updateProgress.downloadedBytes / updateProgress.totalBytes) * 100)
+        )
+      : null;
 
   const contextLabel = (() => {
     if (activeView === "marketplace") return t("statusbar.marketplace");
@@ -118,6 +147,57 @@ export function StatusBar() {
       </div>
 
       <div className="flex items-center gap-2.5 font-mono tabular-nums shrink-0">
+        {showUpdatePill && (
+          <>
+            <button
+              type="button"
+              onClick={openUpdateModal}
+              title={
+                isUpdateError
+                  ? updateError
+                    ? locale === "en-US"
+                      ? `Update failed: ${updateError} (click to retry)`
+                      : `更新失败：${updateError}（点击重试）`
+                    : locale === "en-US"
+                    ? "Update failed — click to retry"
+                    : "更新失败，点击重试"
+                  : t("statusbar.updateTooltip")
+              }
+              className={`h-[18px] px-1.5 rounded-xs inline-flex items-center gap-1 transition-colors font-sans whitespace-nowrap shrink-0 hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high ${
+                isUpdateError
+                  ? "text-light-error dark:text-dark-error font-medium"
+                  : isUpdateReady
+                  ? "text-success font-medium"
+                  : "text-office-blue dark:text-dark-primary font-medium"
+              }`}
+            >
+              {isUpdateError && (
+                <span className="w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error shrink-0" />
+              )}
+              <span>
+                {isUpdateError
+                  ? locale === "en-US"
+                    ? "Update failed · Retry"
+                    : "更新失败 · 点击重试"
+                  : updaterStatus === "verifying"
+                  ? t("statusbar.updateVerifying")
+                  : isUpdateTransferring
+                  ? updatePercent !== null
+                    ? t("statusbar.updateDownloadingPct", { percent: updatePercent })
+                    : t("statusbar.updateDownloading")
+                  : isUpdateReady && updateCheckResult
+                  ? t("statusbar.updateReady", { version: updateCheckResult.latestVersion })
+                  : updateCheckResult
+                  ? t("statusbar.updateAvailable", {
+                      version: updateCheckResult.latestVersion,
+                    })
+                  : ""}
+              </span>
+            </button>
+            <span className="opacity-40">·</span>
+          </>
+        )}
+
         {syncStatus.syncing ? (
           <span className="h-[18px] px-1.5 rounded-xs inline-flex items-center gap-1 text-office-blue dark:text-dark-primary font-sans whitespace-nowrap shrink-0">
             <RefreshCw className="w-3 h-3 animate-spin" />

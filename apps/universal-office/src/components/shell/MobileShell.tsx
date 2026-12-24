@@ -6,6 +6,8 @@ import { useT } from "@/i18n";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
 import { useAiStore } from "@/stores/aiStore";
 import { usePluginStore, type CatalogPluginItem } from "@/stores/pluginStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 interface MobileShellProps {
@@ -42,6 +44,15 @@ export function MobileShell({ children }: MobileShellProps) {
   );
 
   const isStreaming = useAiStore((s) => s.isStreaming);
+
+  const skippedUpdateVersion = useSettingsStore(
+    (s) => s.preferences.skippedUpdateVersion
+  );
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const updateCheckResult = useUpdaterStore((s) => s.checkResult);
+  const hasUpdateBadge =
+    updaterStatus === "ready" ||
+    isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
 
   void plugins;
   void railOrder;
@@ -218,11 +229,19 @@ export function MobileShell({ children }: MobileShellProps) {
                   : "text-[#8D94A2] dark:text-[#707786]"
               }`}
             >
-              <User
-                className={`w-[20px] h-[20px] ${
-                  isMyTabActive ? "stroke-[2.1]" : "stroke-[1.75]"
-                }`}
-              />
+              <span className="relative inline-flex items-center justify-center">
+                <User
+                  className={`w-[20px] h-[20px] ${
+                    isMyTabActive ? "stroke-[2.1]" : "stroke-[1.75]"
+                  }`}
+                />
+                {hasUpdateBadge && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-office-blue dark:bg-dark-primary ring-2 ring-white dark:ring-[#0D0E10] pointer-events-none"
+                  />
+                )}
+              </span>
               <span
                 className={`text-[10.5px] leading-none truncate max-w-full ${
                   isMyTabActive ? "font-semibold" : "font-normal"

@@ -14,6 +14,7 @@ import { StatusBar } from "@/components/shell/StatusBar";
 import { ThemeArtworkHost } from "@/components/shell/ThemeArtworkHost";
 import { TitleBar } from "@/components/shell/TitleBar";
 import { ToastHost } from "@/components/shell/ToastHost";
+import { UpdateModal } from "@/components/shell/UpdateModal";
 import {
   detectIsMobileLayout,
   useIsAndroid,
@@ -33,6 +34,7 @@ import { useAiStore } from "@/stores/aiStore";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
+import { useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 function PluginWorkspaceSlot({
@@ -233,6 +235,7 @@ export function App() {
     let copilotBeforeFocus: boolean | null = null;
     const focusModeSub = pluginRuntime.onEvent("host:focus-mode", (payload) => {
       const enabled = Boolean((payload as { enabled?: boolean } | null)?.enabled);
+      useUpdaterStore.getState().setFocusModeActive(enabled);
       const ws = useWorkspaceStore.getState();
       if (enabled) {
         if (copilotBeforeFocus === null) {
@@ -244,6 +247,7 @@ export function App() {
         copilotBeforeFocus = null;
       }
     });
+    const disposeUpdater = useUpdaterStore.getState().init();
     const mobileImmersiveSub = pluginRuntime.onEvent(
       "host:mobile-immersive",
       (payload) => {
@@ -353,6 +357,7 @@ export function App() {
       unsubscribeRuntime();
       contextChangedSub.dispose();
       focusModeSub.dispose();
+      disposeUpdater();
       mobileImmersiveSub.dispose();
       openCommandPaletteSub.dispose();
       unlistenOverlayEvt?.();
@@ -509,6 +514,28 @@ export function App() {
     useWorkspaceStore.getState().syncSystemTabTitles();
   }, [resolvedLocale]);
 
+  // Scheduled silent update check after app boot (8s delay + 24h interval)
+  useEffect(() => {
+    if (booting || !isTauriRuntime() || !preferences.updateAutoCheck) {
+      return;
+    }
+    const initialTimer = window.setTimeout(() => {
+      void useUpdaterStore
+        .getState()
+        .checkForUpdates({ manual: false, silent: true });
+    }, 8_000);
+    const periodicTimer = window.setInterval(() => {
+      void useUpdaterStore
+        .getState()
+        .checkForUpdates({ manual: false, silent: true });
+    }, 24 * 60 * 60 * 1000);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(periodicTimer);
+    };
+  }, [booting, preferences.updateAutoCheck]);
+
   // Foreground pull (60s cooldown) & debounced silent sync (8s) on KV mutations
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -647,6 +674,15 @@ export function App() {
   useEffect(() => {
     const win = window as Window & { __uofficeHandleBack?: () => boolean };
     win.__uofficeHandleBack = () => {
+      const updater = useUpdaterStore.getState();
+      if (updater.modalOpen) {
+        if (updater.status === "downloading" || updater.status === "verifying") {
+          updater.dismissModalToBackground();
+        } else if (!updater.applying) {
+          updater.closeModal();
+        }
+        return true;
+      }
       const ws = useWorkspaceStore.getState();
       if (actionRingOpen) {
         setActionRingOpen(false);
@@ -864,7 +900,11 @@ export function App() {
       }
 
       const ws = useWorkspaceStore.getState();
-      if (ws.confirmDialog !== null || ws.commandPaletteOpen) {
+      if (
+        ws.confirmDialog !== null ||
+        ws.commandPaletteOpen ||
+        useUpdaterStore.getState().modalOpen
+      ) {
         if (matchesCloseTabShortcut) {
           e.preventDefault();
           return;
@@ -1129,6 +1169,7 @@ export function App() {
         <CommandPalette />
         <ToastHost />
         <ConfirmModal />
+        <UpdateModal />
       </>
     );
   }
@@ -1162,6 +1203,7 @@ export function App() {
       <CommandPalette />
       <ToastHost />
       <ConfirmModal />
+      <UpdateModal />
       <ActionRingOverlay
         open={actionRingOpen}
         anchor={actionRingAnchor}

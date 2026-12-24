@@ -199,6 +199,11 @@ pub fn run() {
             commands::overlay_start_dragging,
             commands::overlay_update_params,
             commands::overlay_broadcast_event,
+            commands::updater_get_install_kind,
+            commands::updater_check,
+            commands::updater_download,
+            commands::updater_cancel_download,
+            commands::updater_apply_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Universal Office");
