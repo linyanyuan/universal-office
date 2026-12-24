@@ -244,7 +244,7 @@ jobs:
             else
               cp -f "$f" "release-artifacts/${ARCH_TAG}-${safe_base}"
             fi
-          done < <(find "$BUNDLE_DIR" -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) | sort)
+          done < <(find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) ! -iname "*linuxdeploy*" | sort)
           ls -lh release-artifacts/
           test -n "$(ls -A release-artifacts/)"
 
