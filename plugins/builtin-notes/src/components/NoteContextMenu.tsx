@@ -1,7 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
   Check,
+  ChevronLeft,
   ChevronRight,
   Columns2,
   Copy,
@@ -17,6 +19,7 @@ import {
   RotateCcw,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import type { FolderRecord, NoteRecord } from "../store";
 import { useNotesI18n } from "../i18n";
@@ -192,21 +195,32 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({
     }
   }, [submenuOpen, flattenedFolders.length, coords.left, coords.top]);
 
-  // Dismiss on outside mousedown, Escape, resize, or external scroll
+  // Dismiss on outside mousedown, Escape, resize, or external scroll (desktop floating menu only; mobile sheet handles backdrop & Escape cleanly)
   useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isMobile && submenuOpen) {
+          setSubmenuOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+
+    if (isMobile) {
+      document.addEventListener("keydown", handleKeyDown);
+      return () => {
+        document.removeEventListener("keydown", handleKeyDown);
+      };
+    }
+
     const handleMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (menuRef.current?.contains(target)) return;
       if (submenuRef.current?.contains(target)) return;
       onClose();
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
     };
 
     const handleWindowChange = () => {
@@ -229,12 +243,263 @@ export const NoteContextMenu: React.FC<NoteContextMenuProps> = ({
       window.removeEventListener("resize", handleWindowChange);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [onClose]);
+  }, [onClose, isMobile, submenuOpen]);
 
   const runAction = (fn: () => void) => {
     fn();
     onClose();
   };
+
+  if (isMobile) {
+    const mobileRowClass =
+      "w-full min-h-[46px] px-4 py-2.5 rounded-xl text-left text-[14.5px] flex items-center justify-between gap-3 text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors select-none";
+    const mobileDangerRowClass =
+      "w-full min-h-[46px] px-4 py-2.5 rounded-xl text-left text-[14.5px] flex items-center gap-3 text-light-error dark:text-dark-error active:bg-light-error-container/50 dark:active:bg-dark-error-container/35 transition-colors select-none";
+
+    const mobileSheet = (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("context.menuAria")}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose();
+          }
+        }}
+        className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px]"
+      >
+        <div
+          ref={menuRef}
+          className="w-full max-w-[520px] max-h-[82dvh] rounded-t-[22px] bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.52)] flex flex-col overflow-hidden animate-fade-slide"
+        >
+          {/* Handle */}
+          <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+            <span
+              aria-hidden="true"
+              className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+            />
+          </div>
+
+          {/* Sheet Header */}
+          <div className="px-4 pt-1 pb-3 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 shrink-0">
+            {submenuOpen ? (
+              <button
+                type="button"
+                onClick={() => setSubmenuOpen(false)}
+                className="h-8 -ml-1.5 px-1.5 pr-2.5 rounded-lg inline-flex items-center gap-0.5 text-[14px] font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container"
+              >
+                <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={2} />
+                <span>{t("mobile.backToActions")}</span>
+              </button>
+            ) : (
+              <div className="min-w-0 flex-1">
+                <div className="text-[15px] leading-[21px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                  {note.title || t("common.untitledNote")}
+                </div>
+                <div className="text-[11.5px] text-light-outline dark:text-dark-outline truncate">
+                  {t("mobile.moreActionsTitle")}
+                </div>
+              </div>
+            )}
+
+            {submenuOpen && (
+              <div className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate flex-1 text-center">
+                {t("context.moveToFolder")}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close")}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container dark:active:bg-dark-surface-container shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Sheet Body */}
+          <div
+            style={{ paddingBottom: "max(18px, env(safe-area-inset-bottom, 0px))" }}
+            className="flex-1 min-h-0 overflow-y-auto px-2.5 pt-2 flex flex-col gap-0.5"
+          >
+            {submenuOpen ? (
+              flattenedFolders.map(({ folder, depth }) => {
+                const isCurrent = folder.id === note.folderId;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    style={{ paddingLeft: `${16 + Math.min(depth, 4) * 16}px` }}
+                    onClick={() => {
+                      if (!isCurrent) onMoveToFolder(note, folder.id);
+                      onClose();
+                    }}
+                    className={`w-full min-h-[44px] pr-4 py-2 rounded-xl text-left text-[14.5px] flex items-center justify-between gap-2 transition-colors ${
+                      isCurrent
+                        ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                        : "text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Folder className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.7} />
+                      <span className="truncate">{folder.name}</span>
+                    </span>
+                    {isCurrent && <Check className="w-4 h-4 shrink-0" />}
+                  </button>
+                );
+              })
+            ) : note.trashed ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onRestore(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <RotateCcw className="w-4.5 h-4.5 shrink-0 text-office-blue dark:text-dark-primary" />
+                    <span className="truncate">{t("context.restore")}</span>
+                  </span>
+                </button>
+                <div className="h-px my-1 mx-3 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onDeletePermanently(note))}
+                  className={mobileDangerRowClass}
+                >
+                  <Trash2 className="w-4.5 h-4.5 shrink-0" />
+                  <span className="truncate">{t("context.deletePermanently")}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onTogglePin(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Pin
+                      className={`w-4.5 h-4.5 shrink-0 ${
+                        note.pinned
+                          ? "text-office-blue dark:text-dark-primary"
+                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      }`}
+                      fill={note.pinned ? "currentColor" : "none"}
+                    />
+                    <span className="truncate">
+                      {note.pinned ? t("context.unpin") : t("context.pin")}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onToggleStar(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Star
+                      className={`w-4.5 h-4.5 shrink-0 ${
+                        note.starred
+                          ? "text-light-warning dark:text-dark-warning"
+                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      }`}
+                      fill={note.starred ? "currentColor" : "none"}
+                    />
+                    <span className="truncate">
+                      {note.starred ? t("context.unstar") : t("context.star")}
+                    </span>
+                  </span>
+                </button>
+
+                {flattenedFolders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSubmenuOpen(true)}
+                    className={mobileRowClass}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <FolderInput className="w-4.5 h-4.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                      <span className="truncate">{t("context.moveTo")}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 shrink-0 text-light-outline dark:text-dark-outline" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onTogglePrivate(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    {note.isPrivate ? (
+                      <LockOpen className="w-4.5 h-4.5 shrink-0 text-office-blue dark:text-dark-primary" />
+                    ) : (
+                      <Lock className="w-4.5 h-4.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    )}
+                    <span className="truncate">
+                      {note.isPrivate ? t("context.removePrivate") : t("context.makePrivate")}
+                    </span>
+                  </span>
+                </button>
+
+                <div className="h-px my-1 mx-3 bg-light-outline-variant dark:bg-dark-outline-variant" />
+
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onRename(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Pencil className="w-4.5 h-4.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    <span className="truncate">{t("context.rename")}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onDuplicate(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Copy className="w-4.5 h-4.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    <span className="truncate">{t("context.duplicate")}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onExportMarkdown(note))}
+                  className={mobileRowClass}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Download className="w-4.5 h-4.5 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
+                    <span className="truncate">{t("context.exportMd")}</span>
+                  </span>
+                </button>
+
+                <div className="h-px my-1 mx-3 bg-light-outline-variant dark:bg-dark-outline-variant" />
+
+                <button
+                  type="button"
+                  onClick={() => runAction(() => onTrash(note))}
+                  className={mobileDangerRowClass}
+                >
+                  <Trash2 className="w-4.5 h-4.5 shrink-0" />
+                  <span className="truncate">{t("context.moveToTrash")}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+
+    return typeof document !== "undefined"
+      ? createPortal(mobileSheet, document.body)
+      : mobileSheet;
+  }
 
   const baseItemClass =
     "w-full px-2.5 py-1.5 rounded-sm text-left text-body-sm flex items-center gap-2 text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-100 select-none";

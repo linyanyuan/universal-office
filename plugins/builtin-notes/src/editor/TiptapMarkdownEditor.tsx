@@ -40,10 +40,12 @@ import {
   Heading2,
   Heading3,
   ImagePlus,
+  Italic,
   List,
   ListTodo,
   Quote,
   Redo2,
+  Strikethrough,
   Table2,
   Undo2,
 } from "lucide-react";
@@ -1385,7 +1387,11 @@ export const TiptapMarkdownEditor = forwardRef<
         <div
           ref={paperScrollRef}
           className={`flex-1 min-h-0 overflow-y-auto ${
-            isMobile ? "px-5 pt-4 pb-6 bg-light-background dark:bg-dark-background" : "px-6 md:px-10 py-6"
+            isMobile
+              ? mobileEditing
+                ? "px-5 pt-4 pb-8 bg-light-background dark:bg-dark-background"
+                : "px-5 pt-4 pb-24 bg-light-background dark:bg-dark-background"
+              : "px-6 md:px-10 py-6"
           } uo-paper-scroll`}
         >
           <div
@@ -1545,6 +1551,30 @@ export const TiptapMarkdownEditor = forwardRef<
               <button
                 type="button"
                 className={`uo-mobile-fmt-btn ${
+                  editor.isActive("italic") ? "is-active" : ""
+                }`}
+                title={t("toolbar.italicShort")}
+                aria-label={t("toolbar.italicShort")}
+                onMouseDown={preventMobileFocusLoss}
+                onClick={() => editor.chain().focus().toggleItalic().run()}
+              >
+                <Italic className="w-[17px] h-[17px]" strokeWidth={1.85} />
+              </button>
+              <button
+                type="button"
+                className={`uo-mobile-fmt-btn ${
+                  editor.isActive("strike") ? "is-active" : ""
+                }`}
+                title={t("toolbar.strike")}
+                aria-label={t("toolbar.strike")}
+                onMouseDown={preventMobileFocusLoss}
+                onClick={() => editor.chain().focus().toggleStrike().run()}
+              >
+                <Strikethrough className="w-[17px] h-[17px]" strokeWidth={1.85} />
+              </button>
+              <button
+                type="button"
+                className={`uo-mobile-fmt-btn ${
                   editor.isActive("bulletList") ? "is-active" : ""
                 }`}
                 title={t("toolbar.bulletList")}
@@ -1577,6 +1607,16 @@ export const TiptapMarkdownEditor = forwardRef<
                 onClick={() => editor.chain().focus().toggleBlockquote().run()}
               >
                 <Quote className="w-[17px] h-[17px]" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                className="uo-mobile-fmt-btn"
+                title={t("mobile.insertImage")}
+                aria-label={t("mobile.insertImage")}
+                onMouseDown={preventMobileFocusLoss}
+                onClick={handleRequestInsertImage}
+              >
+                <ImagePlus className="w-[17px] h-[17px]" strokeWidth={1.75} />
               </button>
               <button
                 type="button"

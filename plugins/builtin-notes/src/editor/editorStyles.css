@@ -2663,6 +2663,62 @@ html.dark .uo-mobile-fmt-btn.is-active {
   background: color-mix(in srgb, var(--uo-accent) 14%, transparent);
 }
 
+/* Mobile In-Note Find & Replace Bar */
+.uo-editor-mobile .uo-find-bar {
+  padding: 8px 12px;
+  gap: 8px;
+}
+
+.uo-editor-mobile .uo-find-field {
+  flex: 1 1 180px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+
+.uo-editor-mobile .uo-find-input {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 14px;
+}
+
+.uo-editor-mobile .uo-find-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+}
+
+.uo-editor-mobile .uo-find-action-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.uo-editor-mobile .uo-editor-toolbar-sep {
+  display: none;
+}
+
+/* Narrow-Viewport Floating Popover & Bubble Safety */
+@media (max-width: 640px) {
+  .uo-inline-ai-card {
+    max-width: calc(100vw - 24px);
+  }
+
+  .uo-bubble-bar,
+  .uo-link-bubble {
+    max-width: calc(100vw - 16px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .uo-bubble-bar::-webkit-scrollbar,
+  .uo-link-bubble::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* =========================================================================
    LinkBubbleBar
    ========================================================================= */

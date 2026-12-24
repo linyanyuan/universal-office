@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import type { LayoutMode } from "@uoffice/plugin-sdk";
 import { Eye, EyeOff, KeyRound, Lock, LockOpen, ShieldCheck, X } from "lucide-react";
 import { notesStore } from "../store";
 import { useNotesI18n } from "../i18n";
@@ -13,6 +14,7 @@ export type PrivateLockModalMode =
 export interface PrivateLockModalProps {
   open: boolean;
   mode: PrivateLockModalMode;
+  layoutMode?: LayoutMode;
   noteTitle?: string;
   onClose: () => void;
   onSuccess: () => void;
@@ -21,10 +23,12 @@ export interface PrivateLockModalProps {
 export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
   open,
   mode,
+  layoutMode = "desktop",
   noteTitle,
   onClose,
   onSuccess,
 }) => {
+  const isMobile = layoutMode === "mobile";
   const { t } = useNotesI18n();
   const [oldPassword, setOldPassword] = useState("");
   const [password, setPassword] = useState("");
@@ -54,8 +58,9 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) {
+      if (e.key === "Escape" && !e.defaultPrevented && !submitting) {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
@@ -205,8 +210,9 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
     ? "bg-light-error hover:opacity-90 text-white"
     : "bg-office-blue hover:bg-light-primary text-white";
 
-  const inputBaseClass =
-    "w-full h-9 pl-3 pr-9 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors duration-150";
+  const inputBaseClass = isMobile
+    ? "w-full h-10 pl-3.5 pr-10 rounded-xl bg-light-surface-container/60 dark:bg-dark-surface-container/70 border border-light-outline-variant dark:border-dark-outline-variant text-[14.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors duration-150"
+    : "w-full h-9 pl-3 pr-9 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors duration-150";
 
   return (
     <div
@@ -218,9 +224,30 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
           onClose();
         }
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+      className={`fixed inset-0 z-50 flex justify-center bg-black/40 backdrop-blur-[2px] ${
+        isMobile ? "items-end p-0" : "items-center p-4"
+      }`}
     >
-      <div className="w-full max-w-[400px] rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_18px_48px_rgba(15,23,42,0.18)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.55)] overflow-hidden animate-fade-slide">
+      <div
+        style={
+          isMobile
+            ? { paddingBottom: "max(10px, env(safe-area-inset-bottom, 0px))" }
+            : undefined
+        }
+        className={`w-full ${
+          isMobile
+            ? "max-w-[500px] max-h-[90dvh] rounded-t-[22px] border-t overflow-y-auto"
+            : "max-w-[400px] rounded-lg border overflow-hidden"
+        } bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant shadow-[0_18px_48px_rgba(15,23,42,0.18)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.55)] animate-fade-slide`}
+      >
+        {isMobile && (
+          <div className="pt-2.5 pb-0.5 flex justify-center">
+            <span
+              aria-hidden="true"
+              className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+            />
+          </div>
+        )}
         {/* Header */}
         <div className="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
@@ -414,14 +441,18 @@ export const PrivateLockModal: React.FC<PrivateLockModalProps> = ({
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="h-8 px-3.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150 disabled:opacity-50"
+              className={`${
+                isMobile ? "flex-1 h-10 rounded-xl text-[14px]" : "h-8 rounded-sm text-label-lg"
+              } px-3.5 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150 disabled:opacity-50`}
             >
               {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className={`h-8 px-4 rounded-sm text-label-lg font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-150 disabled:opacity-55 ${submitButtonClass}`}
+              className={`${
+                isMobile ? "flex-1 h-10 rounded-xl text-[14px]" : "h-8 rounded-sm text-label-lg"
+              } px-4 font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-150 disabled:opacity-55 ${submitButtonClass}`}
             >
               <span>{submitting ? t("common.processing") : submitLabel}</span>
             </button>

@@ -5,17 +5,88 @@ mod protocol;
 mod tray;
 mod window_state;
 
+use std::fmt::Write as _;
+
 use office_core::OfficeCore;
 use tauri::Manager;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
+
+struct DiagnosticFieldVisitor {
+    message: Option<String>,
+    fields: Vec<String>,
+}
+
+impl DiagnosticFieldVisitor {
+    fn new() -> Self {
+        Self {
+            message: None,
+            fields: Vec::new(),
+        }
+    }
+
+    fn into_formatted(self) -> String {
+        let mut out = self.message.unwrap_or_default();
+        for kv in self.fields {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&kv);
+        }
+        out
+    }
+}
+
+impl Visit for DiagnosticFieldVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.message = Some(value.to_string());
+        } else {
+            self.fields.push(format!("{}={}", field.name(), value));
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let mut buf = String::new();
+            let _ = write!(&mut buf, "{:?}", value);
+            self.message = Some(buf);
+        } else {
+            let mut buf = String::new();
+            let _ = write!(&mut buf, "{}={:?}", field.name(), value);
+            self.fields.push(buf);
+        }
+    }
+}
+
+struct DiagnosticLogLayer;
+
+impl<S: Subscriber> Layer<S> for DiagnosticLogLayer {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        let meta = event.metadata();
+        let mut visitor = DiagnosticFieldVisitor::new();
+        event.record(&mut visitor);
+        office_core::diagnostics::record_event(
+            meta.level().as_str(),
+            meta.target(),
+            &visitor.into_formatted(),
+        );
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,office_core=debug")),
-        )
+    office_core::diagnostics::install_panic_hook();
+
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,office_core=debug"));
+    let _ = tracing_subscriber::registry()
+        .with(env_filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(DiagnosticLogLayer)
         .try_init();
 
     tauri::Builder::default()
@@ -176,6 +247,8 @@ pub fn run() {
             commands::system_show_main_window,
             commands::system_set_close_behavior,
             commands::system_update_tray_labels,
+            commands::system_collect_diagnostic_logs,
+            commands::system_submit_feedback,
             commands::sync_get_config,
             commands::sync_save_config,
             commands::sync_test_connection,

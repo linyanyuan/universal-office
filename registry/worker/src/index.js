@@ -15,6 +15,9 @@
  *   POST /v1/ratings               -> Submit/update 1-5 star rating & curated tags
  *   GET  /v1/ratings               -> Fetch aggregate rating stats (+ optional myRating)
  *   POST /v1/report                -> Report broken/malicious plugin (24h dedup + 7d health rollup)
+ *   POST /v1/feedback              -> Submit in-app problem feedback (D1 storage + best-effort GitHub Issue)
+ *   GET  /v1/admin/feedback        -> Admin list of submitted problem feedback reports
+ *   POST /v1/admin/feedback/status -> Admin update of feedback ticket status (open | triaged | resolved | closed)
  *   GET  /mirror/<path>            -> China-friendly cached proxy with live D1 stats merge & yank filtering
  *
  * Required Wrangler secret:
@@ -56,8 +59,31 @@ const ALLOWED_MOD_ACTIONS = new Set([
   "delete",
 ]);
 const ALLOWED_SYNC_ACTIONS = new Set(["deprecate", "yank", "restore", "delete"]);
+const ALLOWED_FEEDBACK_CATEGORIES = new Set([
+  "bug",
+  "feature",
+  "plugin",
+  "ai_sync",
+  "developer",
+]);
+const ALLOWED_FEEDBACK_STATUSES = new Set([
+  "open",
+  "triaged",
+  "resolved",
+  "closed",
+]);
+const FEEDBACK_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const FEEDBACK_RATE_LIMIT_MAX = 3;
+const MAX_FEEDBACK_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_FEEDBACK_LOGS_CHARS = 65536;
+const MAX_FEEDBACK_ISSUE_LOGS_CHARS = 24000;
+const MAX_FEEDBACK_SCREENSHOTS = 3;
+const MAX_FEEDBACK_SCREENSHOT_DATA_URL_LEN = 420 * 1024;
+const FEEDBACK_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/;
 const MAX_SUBMISSION_STATUS_ITEMS = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+let feedbackTableEnsured = false;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -2874,6 +2900,576 @@ async function handleAdminSyncD1(request, url, env) {
   });
 }
 
+async function ensureFeedbackTable(db) {
+  if (feedbackTableEnsured || !db) return;
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS feedback_reports (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         ticket_id TEXT NOT NULL UNIQUE,
+         category TEXT NOT NULL
+           CHECK (category IN ('bug', 'feature', 'plugin', 'ai_sync', 'developer')),
+         title TEXT NOT NULL,
+         description TEXT NOT NULL,
+         plugin_id TEXT,
+         sdk_ref TEXT,
+         contact TEXT,
+         device_hash TEXT NOT NULL,
+         env_json TEXT NOT NULL DEFAULT '{}',
+         logs_excerpt TEXT,
+         screenshot_count INTEGER NOT NULL DEFAULT 0,
+         screenshots_json TEXT,
+         issue_number INTEGER,
+         issue_url TEXT,
+         status TEXT NOT NULL DEFAULT 'open'
+           CHECK (status IN ('open', 'triaged', 'resolved', 'closed')),
+         created_at INTEGER NOT NULL,
+         updated_at INTEGER NOT NULL
+       )`
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_feedback_reports_device_created
+         ON feedback_reports (device_hash, created_at)`
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_feedback_reports_status_created
+         ON feedback_reports (status, created_at)`
+    ),
+  ]);
+  feedbackTableEnsured = true;
+}
+
+function generateFeedbackTicketId() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    suffix += alphabet[bytes[i] & 31];
+  }
+  return `FB-${new Date().getUTCFullYear()}-${suffix}`;
+}
+
+function sanitizeFeedbackEnvironment(rawEnv) {
+  if (!rawEnv || typeof rawEnv !== "object" || Array.isArray(rawEnv)) {
+    return { obj: {}, json: "{}" };
+  }
+  const clean = {};
+  const entries = Object.entries(rawEnv).slice(0, 32);
+  for (const [rawKey, rawVal] of entries) {
+    const key = String(rawKey || "").trim().slice(0, 64);
+    if (!key) continue;
+    if (typeof rawVal === "string") {
+      clean[key] = rawVal.trim().slice(0, 256);
+    } else if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      clean[key] = rawVal;
+    } else if (typeof rawVal === "boolean") {
+      clean[key] = rawVal;
+    } else if (Array.isArray(rawVal)) {
+      clean[key] = rawVal
+        .slice(0, 40)
+        .map((item) => String(item ?? "").trim().slice(0, 96))
+        .filter(Boolean);
+    }
+  }
+  let json = JSON.stringify(clean);
+  if (json.length > 4096) {
+    const trimmed = {};
+    for (const [k, v] of Object.entries(clean)) {
+      const candidate = { ...trimmed, [k]: v };
+      if (JSON.stringify(candidate).length > 4096) break;
+      trimmed[k] = v;
+    }
+    json = JSON.stringify(trimmed);
+    return { obj: trimmed, json };
+  }
+  return { obj: clean, json };
+}
+
+function validateFeedbackScreenshots(rawScreenshots) {
+  if (rawScreenshots === undefined || rawScreenshots === null) {
+    return { ok: true, screenshots: [] };
+  }
+  if (!Array.isArray(rawScreenshots)) {
+    return { ok: false, error: "screenshots 字段格式无效" };
+  }
+  if (rawScreenshots.length > MAX_FEEDBACK_SCREENSHOTS) {
+    return {
+      ok: false,
+      error: `最多只能附带 ${MAX_FEEDBACK_SCREENSHOTS} 张截图`,
+    };
+  }
+  const allowedMimes = new Set(["image/png", "image/jpeg", "image/webp"]);
+  const normalized = [];
+  for (let i = 0; i < rawScreenshots.length; i += 1) {
+    const item = rawScreenshots[i];
+    if (!item || typeof item !== "object") {
+      return { ok: false, error: `第 ${i + 1} 张截图数据格式无效` };
+    }
+    const name = String(item.name || "").trim().slice(0, 160);
+    const mimeType = String(item.mimeType || "").trim().toLowerCase();
+    const dataUrl = String(item.dataUrl || "").trim();
+    if (!name) {
+      return { ok: false, error: `第 ${i + 1} 张截图缺少文件名` };
+    }
+    if (!allowedMimes.has(mimeType)) {
+      return { ok: false, error: `第 ${i + 1} 张截图格式不受支持（仅支持 png/jpeg/webp）` };
+    }
+    if (
+      !dataUrl ||
+      dataUrl.length > MAX_FEEDBACK_SCREENSHOT_DATA_URL_LEN ||
+      !FEEDBACK_DATA_URL_RE.test(dataUrl) ||
+      !dataUrl.startsWith(`data:${mimeType};base64,`)
+    ) {
+      return { ok: false, error: `第 ${i + 1} 张截图内容无效或超过大小限制` };
+    }
+    normalized.push({ name, mimeType, dataUrl });
+  }
+  return { ok: true, screenshots: normalized };
+}
+
+function buildFeedbackGitHubIssuePayload({
+  ticketId,
+  category,
+  title,
+  description,
+  pluginId,
+  sdkRef,
+  environment,
+  logsExcerpt,
+  screenshotCount,
+}) {
+  const categoryMeta = {
+    bug: { label: "bug", display: "Bug 反馈" },
+    feature: { label: "enhancement", display: "功能建议" },
+    plugin: { label: "plugin", display: "插件问题" },
+    ai_sync: { label: "ai-sync", display: "AI 与同步" },
+    developer: { label: "developer", display: "开发者与 SDK" },
+  };
+  const meta = categoryMeta[category] || { label: "bug", display: category };
+  const labels = ["user-feedback", meta.label];
+  if (environment?.layoutMode === "mobile") {
+    labels.push("mobile");
+  }
+
+  const singleLineTitle = title.replace(/[\r\n]+/g, " ").trim();
+  const issueTitle = `[${meta.display}] ${singleLineTitle}`.slice(0, 240);
+
+  const metaLines = [
+    `- **工单编号**: \`${ticketId}\``,
+    `- **反馈分类**: ${meta.display} (\`${category}\`)`,
+  ];
+  if (pluginId) {
+    metaLines.push(`- **关联插件**: \`${pluginId}\``);
+  }
+  if (sdkRef) {
+    metaLines.push(`- **SDK / 模块参考**: \`${sdkRef}\``);
+  }
+  if (screenshotCount > 0) {
+    metaLines.push(`- **附带截图**：${screenshotCount} 张（保存在后台数据库）`);
+  }
+
+  const envEntries = Object.entries(environment || {});
+  const envSection =
+    envEntries.length > 0
+      ? [
+          "### 环境信息",
+          "",
+          ...envEntries.map(([k, v]) => {
+            const formatted = Array.isArray(v)
+              ? v.length > 0
+                ? v.join(", ")
+                : "(none)"
+              : String(v);
+            return `- **${k}**: \`${formatted.replace(/`/g, "'")}\``;
+          }),
+        ].join("\n")
+      : "";
+
+  const sections = [
+    "### 反馈摘要",
+    "",
+    metaLines.join("\n"),
+  ];
+
+  if (envSection) {
+    sections.push("", envSection);
+  }
+
+  sections.push("", "### 详细描述", "", description);
+
+  if (logsExcerpt) {
+    const cappedLogs =
+      logsExcerpt.length > MAX_FEEDBACK_ISSUE_LOGS_CHARS
+        ? `${logsExcerpt.slice(0, MAX_FEEDBACK_ISSUE_LOGS_CHARS)}\n... [truncated for GitHub Issue]`
+        : logsExcerpt;
+    const safeLogs = cappedLogs.replace(/```/g, "` ` `");
+    sections.push(
+      "",
+      "<details>",
+      "<summary>脱敏运行日志</summary>",
+      "",
+      "```text",
+      safeLogs,
+      "```",
+      "",
+      "</details>"
+    );
+  }
+
+  sections.push("", "---", `*由 Universal Office 应用内问题反馈自动创建（单号：${ticketId}）*`);
+
+  return {
+    issueTitle,
+    issueBody: sections.join("\n"),
+    labels,
+  };
+}
+
+async function handleFeedback(request, env) {
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader) {
+    const declaredLen = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_FEEDBACK_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: "请求体超过 2 MB 大小限制" }, 400);
+    }
+  }
+
+  let rawText;
+  try {
+    rawText = await request.text();
+  } catch {
+    return jsonResponse({ ok: false, error: "读取请求体失败" }, 400);
+  }
+
+  if (new TextEncoder().encode(rawText).byteLength > MAX_FEEDBACK_BODY_BYTES) {
+    return jsonResponse({ ok: false, error: "请求体超过 2 MB 大小限制" }, 400);
+  }
+
+  let body;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    return jsonResponse({ ok: false, error: "请求体不是有效的 JSON" }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: "请求体必须为 JSON 对象" }, 400);
+  }
+
+  const category = String(body.category || "").trim();
+  const title = String(body.title || "").trim();
+  const description = String(body.description || "").trim();
+
+  if (!ALLOWED_FEEDBACK_CATEGORIES.has(category)) {
+    return jsonResponse({ ok: false, error: `不支持的反馈分类 "${category}"` }, 400);
+  }
+  if (!title || title.length > 140) {
+    return jsonResponse({ ok: false, error: "反馈标题不能为空且不能超过 140 字" }, 400);
+  }
+  if (!description || description.length > 4000) {
+    return jsonResponse({ ok: false, error: "问题描述不能为空且不能超过 4000 字" }, 400);
+  }
+
+  let deviceHash = String(body.deviceHash || "").trim();
+  if (!DEVICE_HASH_RE.test(deviceHash)) {
+    const ip =
+      request.headers.get("CF-Connecting-IP") ||
+      (request.headers.get("X-Forwarded-For") || "").split(",")[0].trim() ||
+      "anon";
+    deviceHash = (await computeSha256HexString(ip)).slice(0, 32);
+  }
+
+  const pluginId =
+    typeof body.pluginId === "string" && body.pluginId.trim()
+      ? body.pluginId.trim().slice(0, 80)
+      : null;
+  const sdkRef =
+    typeof body.sdkRef === "string" && body.sdkRef.trim()
+      ? body.sdkRef.trim().slice(0, 120)
+      : null;
+  const contact =
+    typeof body.contact === "string" && body.contact.trim()
+      ? body.contact.trim().slice(0, 120)
+      : null;
+
+  const { obj: sanitizedEnv, json: envJson } = sanitizeFeedbackEnvironment(body.environment);
+  const rawLogs = typeof body.diagnosticLogs === "string" ? body.diagnosticLogs.trim() : "";
+  const logsExcerpt = rawLogs
+    ? rawLogs.length > MAX_FEEDBACK_LOGS_CHARS
+      ? rawLogs.slice(0, MAX_FEEDBACK_LOGS_CHARS)
+      : rawLogs
+    : null;
+
+  const screenshotCheck = validateFeedbackScreenshots(body.screenshots);
+  if (!screenshotCheck.ok) {
+    return jsonResponse({ ok: false, error: screenshotCheck.error }, 400);
+  }
+  const screenshots = screenshotCheck.screenshots;
+  const screenshotCount = screenshots.length;
+  const screenshotsJson = screenshotCount > 0 ? JSON.stringify(screenshots) : null;
+
+  const now = Date.now();
+  let ticketId = generateFeedbackTicketId();
+  let dbInserted = false;
+
+  if (env.MARKET_DB) {
+    try {
+      await ensureFeedbackTable(env.MARKET_DB);
+
+      const rateRow = await env.MARKET_DB.prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM feedback_reports
+         WHERE device_hash = ?1 AND created_at >= ?2`
+      )
+        .bind(deviceHash, now - FEEDBACK_RATE_LIMIT_WINDOW_MS)
+        .first();
+
+      if (Number(rateRow?.cnt || 0) >= FEEDBACK_RATE_LIMIT_MAX) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "RATE_LIMITED",
+            error: "提交过于频繁，请 10 分钟后再试",
+          },
+          429
+        );
+      }
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await env.MARKET_DB.prepare(
+            `INSERT INTO feedback_reports (
+               ticket_id, category, title, description,
+               plugin_id, sdk_ref, contact, device_hash,
+               env_json, logs_excerpt, screenshot_count, screenshots_json,
+               status, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'open', ?13, ?13)`
+          )
+            .bind(
+              ticketId,
+              category,
+              title,
+              description,
+              pluginId,
+              sdkRef,
+              contact,
+              deviceHash,
+              envJson,
+              logsExcerpt,
+              screenshotCount,
+              screenshotsJson,
+              now
+            )
+            .run();
+          dbInserted = true;
+          break;
+        } catch (insertErr) {
+          const msg = String(insertErr?.message || insertErr || "");
+          if (attempt === 0 && /unique/i.test(msg)) {
+            ticketId = generateFeedbackTicketId();
+            continue;
+          }
+          throw insertErr;
+        }
+      }
+    } catch (dbErr) {
+      console.error("[feedback] D1 write failed:", dbErr?.message || dbErr);
+    }
+  }
+
+  let issueNumber = null;
+  let issueUrl = null;
+  let githubSynced = false;
+
+  const token = String(env.GITHUB_BOT_TOKEN || "").trim();
+  if (token) {
+    const feedbackRepo = String(env.FEEDBACK_REPO || "linyanyuan/universal-office").trim();
+    const { issueTitle, issueBody, labels } = buildFeedbackGitHubIssuePayload({
+      ticketId,
+      category,
+      title,
+      description,
+      pluginId,
+      sdkRef,
+      environment: sanitizedEnv,
+      logsExcerpt,
+      screenshotCount,
+    });
+
+    try {
+      let createdIssue = null;
+      try {
+        createdIssue = await githubApi(token, "POST", `/repos/${feedbackRepo}/issues`, {
+          title: issueTitle,
+          body: issueBody,
+          labels,
+        });
+      } catch (err) {
+        if (err?.status === 422) {
+          createdIssue = await githubApi(token, "POST", `/repos/${feedbackRepo}/issues`, {
+            title: issueTitle,
+            body: issueBody,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      if (createdIssue && typeof createdIssue === "object") {
+        issueNumber = Number.isInteger(createdIssue.number) ? createdIssue.number : null;
+        issueUrl = typeof createdIssue.html_url === "string" ? createdIssue.html_url : null;
+        githubSynced = Boolean(issueNumber || issueUrl);
+      }
+    } catch (ghErr) {
+      console.warn("[feedback] GitHub issue sync failed:", ghErr?.message || ghErr);
+    }
+
+    if (githubSynced && dbInserted && env.MARKET_DB) {
+      try {
+        await env.MARKET_DB.prepare(
+          `UPDATE feedback_reports
+           SET issue_number = ?2, issue_url = ?3, updated_at = ?4
+           WHERE ticket_id = ?1`
+        )
+          .bind(ticketId, issueNumber, issueUrl, Date.now())
+          .run();
+      } catch (updateErr) {
+        console.warn("[feedback] Failed to update issue metadata in D1:", updateErr?.message || updateErr);
+      }
+    }
+  }
+
+  if (!dbInserted && !githubSynced) {
+    return jsonResponse(
+      { ok: false, code: "FEEDBACK_UNAVAILABLE", error: "反馈服务暂不可用" },
+      503
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    ticketId,
+    issueNumber,
+    issueUrl,
+    githubSynced,
+    createdAt: now,
+  });
+}
+
+async function handleAdminFeedbackList(request, url, env) {
+  const authError = requireAdmin(request, env);
+  if (authError) return authError;
+  if (!env.MARKET_DB) return dbNotConfiguredResponse();
+
+  await ensureFeedbackTable(env.MARKET_DB);
+
+  const statusParam = String(url.searchParams.get("status") || "").trim();
+  const categoryParam = String(url.searchParams.get("category") || "").trim();
+  const rawLimit = Number(url.searchParams.get("limit") || 50);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(100, Math.floor(rawLimit)))
+    : 50;
+
+  const conditions = [];
+  const binds = [];
+
+  if (statusParam && statusParam !== "all") {
+    if (!ALLOWED_FEEDBACK_STATUSES.has(statusParam)) {
+      return jsonResponse({ ok: false, error: `不支持的状态筛选 "${statusParam}"` }, 400);
+    }
+    binds.push(statusParam);
+    conditions.push(`status = ?${binds.length}`);
+  }
+
+  if (categoryParam && categoryParam !== "all") {
+    if (!ALLOWED_FEEDBACK_CATEGORIES.has(categoryParam)) {
+      return jsonResponse({ ok: false, error: `不支持的分类筛选 "${categoryParam}"` }, 400);
+    }
+    binds.push(categoryParam);
+    conditions.push(`category = ?${binds.length}`);
+  }
+
+  binds.push(limit);
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const sql = `SELECT ticket_id, category, title, description, plugin_id, sdk_ref, contact,
+                      env_json, logs_excerpt, screenshot_count, issue_number, issue_url,
+                      status, created_at, updated_at
+               FROM feedback_reports
+               ${whereClause}
+               ORDER BY created_at DESC
+               LIMIT ?${binds.length}`;
+
+  const res = await env.MARKET_DB.prepare(sql).bind(...binds).all();
+  const rows = Array.isArray(res?.results) ? res.results : [];
+
+  const items = rows.map((row) => ({
+    ticketId: row.ticket_id,
+    category: row.category,
+    title: row.title,
+    description: row.description,
+    pluginId: row.plugin_id || null,
+    sdkRef: row.sdk_ref || null,
+    contact: row.contact || null,
+    env: safeJsonParse(row.env_json || "{}", {}),
+    logsExcerpt: row.logs_excerpt || null,
+    screenshotCount: Number(row.screenshot_count || 0),
+    issueNumber:
+      row.issue_number !== null && row.issue_number !== undefined
+        ? Number(row.issue_number)
+        : null,
+    issueUrl: row.issue_url || null,
+    status: row.status,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  }));
+
+  return jsonResponse({ ok: true, items });
+}
+
+async function handleAdminFeedbackStatus(request, env) {
+  const authError = requireAdmin(request, env);
+  if (authError) return authError;
+  if (!env.MARKET_DB) return dbNotConfiguredResponse();
+
+  await ensureFeedbackTable(env.MARKET_DB);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: "请求体不是有效的 JSON" }, 400);
+  }
+
+  const ticketId = String(body?.ticketId || "").trim();
+  const status = String(body?.status || "").trim();
+
+  if (!ticketId || ticketId.length > 64) {
+    return jsonResponse({ ok: false, error: "缺少有效的反馈工单编号 ticketId" }, 400);
+  }
+  if (!ALLOWED_FEEDBACK_STATUSES.has(status)) {
+    return jsonResponse({ ok: false, error: `不支持的反馈状态 "${status}"` }, 400);
+  }
+
+  const now = Date.now();
+  const res = await env.MARKET_DB.prepare(
+    `UPDATE feedback_reports
+     SET status = ?2, updated_at = ?3
+     WHERE ticket_id = ?1`
+  )
+    .bind(ticketId, status, now)
+    .run();
+
+  if (Number(res?.meta?.changes || 0) === 0) {
+    return jsonResponse({ ok: false, error: `未找到反馈工单 "${ticketId}"` }, 404);
+  }
+
+  return jsonResponse({
+    ok: true,
+    ticketId,
+    status,
+  });
+}
+
 async function enrichRegistryWithStats(rawText, env) {
   const registryObj = safeJsonParse(rawText, null);
   if (!registryObj || !Array.isArray(registryObj.plugins)) {
@@ -3133,6 +3729,10 @@ export default {
         return await handleReport(request, url, env);
       }
 
+      if (request.method === "POST" && url.pathname === "/v1/feedback") {
+        return await handleFeedback(request, env);
+      }
+
       if (request.method === "POST" && url.pathname === "/v1/submit") {
         return await handleSubmit(request, env);
       }
@@ -3163,6 +3763,14 @@ export default {
 
       if (request.method === "POST" && url.pathname === "/v1/admin/sync-d1") {
         return await handleAdminSyncD1(request, url, env);
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/admin/feedback") {
+        return await handleAdminFeedbackList(request, url, env);
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/admin/feedback/status") {
+        return await handleAdminFeedbackStatus(request, env);
       }
 
       if (request.method === "GET" && url.pathname.startsWith("/mirror/")) {

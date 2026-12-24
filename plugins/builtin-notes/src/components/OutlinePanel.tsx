@@ -44,18 +44,34 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
       aria-label={t("outline.title")}
       className={
         isMobile
-          ? "fixed inset-y-0 right-0 z-30 w-[min(80vw,280px)] h-full flex flex-col overflow-hidden border-l border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low shadow-xl"
+          ? "fixed inset-x-0 bottom-0 z-30 max-h-[72dvh] rounded-t-[22px] flex flex-col overflow-hidden border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.52)] animate-fade-slide"
           : "w-[208px] shrink-0 h-full flex flex-col overflow-hidden border-l border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
       }
     >
-      <div className="h-10 shrink-0 px-3 flex items-center justify-between border-b border-light-outline-variant dark:border-dark-outline-variant">
-        <span className="flex items-center gap-1.5 text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          <ListTree className="w-3.5 h-3.5 shrink-0" />
+      {isMobile && (
+        <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+          <span
+            aria-hidden="true"
+            className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+          />
+        </div>
+      )}
+      <div
+        className={`${
+          isMobile ? "h-11 px-4" : "h-10 px-3"
+        } shrink-0 flex items-center justify-between border-b border-light-outline-variant dark:border-dark-outline-variant`}
+      >
+        <span
+          className={`flex items-center gap-1.5 ${
+            isMobile ? "text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface" : "text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+          }`}
+        >
+          <ListTree className={isMobile ? "w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary" : "w-3.5 h-3.5 shrink-0"} />
           <span>{t("outline.title")}</span>
         </span>
         <div className="flex items-center gap-1.5">
           {headings.length > 0 && (
-            <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline">
+            <span className="font-mono text-[11.5px] tabular-nums text-light-outline dark:text-dark-outline">
               {headings.length}
             </span>
           )}
@@ -65,7 +81,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
               onClick={onClose}
               title={t("common.close")}
               aria-label={t("common.close")}
-              className="w-8 h-8 rounded-sm flex items-center justify-center text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+              className="w-8 h-8 -mr-1 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -73,7 +89,14 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-2">
+      <div
+        style={
+          isMobile
+            ? { paddingBottom: "max(18px, env(safe-area-inset-bottom, 0px))" }
+            : undefined
+        }
+        className={`flex-1 min-h-0 overflow-y-auto ${isMobile ? "p-3" : "p-2"}`}
+      >
         {headings.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-3 py-8 gap-2">
             <div className="w-8 h-8 rounded-sm bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-center text-light-outline dark:text-dark-outline">
@@ -91,7 +114,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
             </p>
           </div>
         ) : (
-          <nav className="flex flex-col gap-0.5">
+          <nav className={`flex flex-col ${isMobile ? "gap-1" : "gap-0.5"}`}>
             {headings.map((heading) => {
               const isSelected = effectiveActiveIndex === heading.index;
               const indentClass =
@@ -109,7 +132,9 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
                   type="button"
                   onClick={() => handleSelect(heading.index)}
                   title={heading.text}
-                  className={`relative group w-full text-left pr-2 py-1.5 rounded-sm text-body-sm transition-colors duration-150 flex items-baseline gap-1.5 ${indentClass} ${
+                  className={`relative group w-full text-left pr-2.5 ${
+                    isMobile ? "min-h-[42px] py-2.5 rounded-xl text-[14px]" : "py-1.5 rounded-sm text-body-sm"
+                  } transition-colors duration-150 flex items-baseline gap-1.5 ${indentClass} ${
                     isSelected
                       ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
                       : "hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"

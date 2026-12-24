@@ -1,5 +1,6 @@
 pub mod cli_agent;
 pub mod context_reader;
+pub mod diagnostics;
 pub mod error;
 pub mod external_files;
 pub mod files;
@@ -23,6 +24,10 @@ use url::Url;
 
 pub use cli_agent::{CliLoginLaunchResult, CliProviderStatus};
 pub use context_reader::{LocalContextAttachment, LocalImageFile, LocalTextFile};
+pub use diagnostics::{
+    DiagnosticLogsBundle, FeedbackEnvironmentInput, FeedbackScreenshotInput,
+    SubmitFeedbackRequest, SubmitFeedbackResult, DEFAULT_FEEDBACK_GATEWAY_URL,
+};
 pub use error::{AppError, AppResult};
 pub use external_files::{ExternalNoteCheckResult, ExternalNoteFileInfo};
 pub use files::{FileRegistry, OpenedFileHandle};
@@ -156,6 +161,7 @@ impl OfficeCore {
     ) -> AppResult<Self> {
         let data_dir = clean_path(&active_data_dir.into());
         let default_data_dir = clean_path(&default_data_dir.into());
+        diagnostics::attach_log_dir(&data_dir.join("logs"));
         let is_custom_data_dir = !paths_equivalent(&data_dir, &default_data_dir);
         let storage = Arc::new(Storage::new(&data_dir)?);
         let secret_vault = Arc::new(SecretVault::new(default_data_dir.clone()));
@@ -1058,6 +1064,17 @@ impl OfficeCore {
 
     pub fn system_list_fonts(&self) -> AppResult<Vec<SystemFontInfo>> {
         system_prefs::list_system_fonts()
+    }
+
+    pub fn collect_diagnostic_logs(&self, max_lines: usize) -> DiagnosticLogsBundle {
+        diagnostics::collect_diagnostic_logs(&self.data_dir.join("logs"), max_lines)
+    }
+
+    pub async fn submit_feedback(
+        &self,
+        req: SubmitFeedbackRequest,
+    ) -> AppResult<SubmitFeedbackResult> {
+        diagnostics::submit_feedback(req).await
     }
 
     // -------------------------------------------------------------------------

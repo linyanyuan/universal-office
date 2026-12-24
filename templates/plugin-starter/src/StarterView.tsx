@@ -95,21 +95,32 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
     ctx.ui.toast("已删除条目", "info");
   }
 
+  const isMobile = layoutMode === "mobile";
+
   return (
     <div
       style={{
+        flex: 1,
+        width: "100%",
         height: "100%",
+        minWidth: 0,
+        minHeight: 0,
+        boxSizing: "border-box",
+        overflowX: "hidden",
         overflowY: "auto",
         background: "var(--uo-bg-app)",
         color: "var(--uo-text-primary)",
-        padding: layoutMode === "mobile" ? "16px" : "24px 32px",
-        fontFamily: "var(--uo-font-sans)",
+        padding: isMobile
+          ? "16px 16px max(24px, env(safe-area-inset-bottom, 0px))"
+          : "24px 32px",
+        fontFamily: "var(--uo-font-ui, var(--uo-font-sans))",
       }}
     >
-      <div style={{ maxWidth: 760, margin: "0 auto", display: "grid", gap: 16 }}>
+      <div style={{ maxWidth: 760, width: "100%", minWidth: 0, margin: "0 auto", display: "grid", gap: 16 }}>
         <header
           style={{
             display: "flex",
+            flexWrap: "wrap",
             alignItems: "center",
             justifyContent: "space-between",
             gap: 12,
@@ -117,9 +128,9 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
             borderBottom: "1px solid var(--uo-border)",
           }}
         >
-          <div>
+          <div style={{ minWidth: 0, flex: "1 1 200px" }}>
             <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>Starter Plugin</h1>
-            <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--uo-text-secondary)" }}>
+            <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--uo-text-secondary)", wordBreak: "break-word" }}>
               插件 ID: <code>{ctx.pluginId}</code> · 主题: {theme} · 平台: {ctx.platform}
             </p>
           </div>
@@ -132,9 +143,11 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
               border: "1px solid var(--uo-border)",
               background: "var(--uo-bg-surface)",
               color: "var(--uo-accent)",
-              padding: "6px 12px",
+              minHeight: isMobile ? 40 : 32,
+              padding: "6px 14px",
               borderRadius: 8,
               fontSize: 13,
+              whiteSpace: "nowrap",
               cursor: "pointer",
             }}
           >
@@ -161,6 +174,10 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
             }}
             placeholder="输入新条目标题，按 Enter 保存..."
             style={{
+              width: "100%",
+              minWidth: 0,
+              boxSizing: "border-box",
+              minHeight: isMobile ? 42 : 36,
               padding: "8px 12px",
               borderRadius: 8,
               border: "1px solid var(--uo-border)",
@@ -169,19 +186,21 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
               fontSize: 14,
             }}
           />
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, minWidth: 0 }}>
             <input
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="可选备注..."
               style={{
                 flex: 1,
+                minWidth: 0,
+                minHeight: isMobile ? 42 : 36,
                 padding: "8px 12px",
                 borderRadius: 8,
                 border: "1px solid var(--uo-border)",
                 background: "var(--uo-bg-subtle)",
                 color: "var(--uo-text-primary)",
-                fontSize: 13,
+                fontSize: isMobile ? 14 : 13,
               }}
             />
             <button
@@ -191,10 +210,13 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
                 border: "none",
                 background: "var(--uo-accent)",
                 color: "#FFFFFF",
+                minHeight: isMobile ? 42 : 36,
                 padding: "8px 16px",
                 borderRadius: 8,
-                fontSize: 13,
+                fontSize: isMobile ? 14 : 13,
                 fontWeight: 500,
+                whiteSpace: "nowrap",
+                flexShrink: 0,
                 cursor: "pointer",
               }}
             >
@@ -230,6 +252,7 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
                   borderRadius: 10,
                   background: "var(--uo-bg-surface)",
                   border: "1px solid var(--uo-border)",
+                  userSelect: "text",
                 }}
               >
                 <label
@@ -239,6 +262,7 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
                     gap: 10,
                     cursor: "pointer",
                     flex: 1,
+                    minWidth: 0,
                   }}
                 >
                   <input
@@ -246,11 +270,12 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
                     checked={item.done}
                     onChange={() => void handleToggle(item.id)}
                   />
-                  <div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
                     <div
                       style={{
                         fontSize: 14,
                         fontWeight: 500,
+                        wordBreak: "break-word",
                         textDecoration: item.done ? "line-through" : "none",
                         color: item.done ? "var(--uo-text-muted)" : "var(--uo-text-primary)",
                       }}
@@ -258,7 +283,7 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
                       {item.title}
                     </div>
                     {item.note && (
-                      <div style={{ fontSize: 12, color: "var(--uo-text-secondary)" }}>
+                      <div style={{ fontSize: 12, color: "var(--uo-text-secondary)", wordBreak: "break-word" }}>
                         {item.note}
                       </div>
                     )}
@@ -271,9 +296,12 @@ export function StarterView({ ctx, layoutMode }: PluginViewProps) {
                     border: "1px solid var(--uo-border)",
                     background: "transparent",
                     color: "var(--uo-error)",
+                    minHeight: isMobile ? 36 : 28,
                     padding: "4px 10px",
                     borderRadius: 6,
                     fontSize: 12,
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
                     cursor: "pointer",
                   }}
                 >

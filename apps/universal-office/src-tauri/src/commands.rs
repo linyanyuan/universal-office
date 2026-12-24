@@ -4,17 +4,17 @@ use std::path::PathBuf;
 use office_core::{
     AdminModerateResult, AdminModerationQueue, AdminTokenStatus, AiMessageRecord, AiProviderConfig,
     AiProviderView, AiSessionRecord, AppError, AppResult, AutostartState, CliLoginLaunchResult,
-    CliProviderStatus, DataDirChangeResult, DevMountInfo, ExternalNoteCheckResult,
-    ExternalNoteFileInfo, FetchModelsRequest, FetchModelsResult, GithubTokenStatus,
-    HttpProxyResponse, InstallKind, LocalContextAttachment, LocalImageFile, LocalProviderDiscovery,
-    LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle, PluginInstallPreview,
-    PluginRecord, PreparedPublishPackage, PublishMetadataInput, PublishSubmitResult,
-    RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput, SkillIndexItem,
-    SqlExecuteResult, StreamEvent, SubmissionStatusItem, SyncConfigInput, SyncConfigView,
-    SyncPluginStorageStat, SyncReconcileSummary, SyncRunResult, SyncStatusView, SyncTestResult,
-    SystemFontInfo, SystemInfo, TestConnectionRequest, TestConnectionResult, ThemeDraftInput,
-    UnpublishResult, UpdateApplyResult, UpdateCheckResult, UpdateDownloadResult,
-    WithdrawSubmissionResult,
+    CliProviderStatus, DataDirChangeResult, DevMountInfo, DiagnosticLogsBundle,
+    ExternalNoteCheckResult, ExternalNoteFileInfo, FetchModelsRequest, FetchModelsResult,
+    GithubTokenStatus, HttpProxyResponse, InstallKind, LocalContextAttachment, LocalImageFile,
+    LocalProviderDiscovery, LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle,
+    PluginInstallPreview, PluginRecord, PreparedPublishPackage, PublishMetadataInput,
+    PublishSubmitResult, RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput,
+    SkillIndexItem, SqlExecuteResult, StreamEvent, SubmissionStatusItem, SubmitFeedbackRequest,
+    SubmitFeedbackResult, SyncConfigInput, SyncConfigView, SyncPluginStorageStat,
+    SyncReconcileSummary, SyncRunResult, SyncStatusView, SyncTestResult, SystemFontInfo,
+    SystemInfo, TestConnectionRequest, TestConnectionResult, ThemeDraftInput, UnpublishResult,
+    UpdateApplyResult, UpdateCheckResult, UpdateDownloadResult, WithdrawSubmissionResult,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
@@ -1184,6 +1184,23 @@ pub fn system_update_tray_labels(
     quit_label: String,
 ) -> AppResult<()> {
     tray.update_labels(&show_label, &settings_label, &quit_label)
+}
+
+#[tauri::command]
+pub fn system_collect_diagnostic_logs(
+    core: State<'_, OfficeCore>,
+    max_lines: Option<usize>,
+) -> AppResult<DiagnosticLogsBundle> {
+    Ok(core.collect_diagnostic_logs(max_lines.unwrap_or(200)))
+}
+
+#[tauri::command]
+pub async fn system_submit_feedback(
+    core: State<'_, OfficeCore>,
+    request: SubmitFeedbackRequest,
+) -> AppResult<SubmitFeedbackResult> {
+    let core_owned = core.inner().clone();
+    core_owned.submit_feedback(request).await
 }
 
 // -----------------------------------------------------------------------------

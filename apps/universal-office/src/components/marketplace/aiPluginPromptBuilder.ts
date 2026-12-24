@@ -85,7 +85,7 @@ export function buildAiIconDesignPrompt(
 - Canvas: \`48×48\` pure static SVG (\`xmlns="http://www.w3.org/2000/svg"\`, \`viewBox="0 0 48 48"\`).
 - Semantic originality: Choose a distinctive, tasteful brand color palette and a clean, iconic geometric symbol derived directly from "${cleanName}" and its purpose. Do NOT use generic puzzle pieces or default sparkle stars.
 ${styleGuidance}
-- Multi-size legibility: Keep shapes bold and uncluttered (2–5 clean paths/primitives) so the icon looks crisp both at \`48px\` in the Extensions Marketplace and downscaled to \`18px\` in the sidebar/tabs.
+- Multi-size legibility (Desktop + Mobile): Keep shapes bold and uncluttered (2–5 clean paths/primitives) so the icon looks crisp at \`48px\` in the Extensions Marketplace, \`20px\` in the mobile bottom tab bar, and downscaled to \`18px\` in the desktop sidebar/tabs.
 
 ## Strict Host Security & Output Rules
 - Output ONLY the raw \`<svg ...>...</svg>\` markup (no markdown fences, no commentary).
@@ -111,7 +111,7 @@ ${styleGuidance}
 - 画布规格：\`48×48\` 纯静态矢量 SVG，必须声明 \`xmlns="http://www.w3.org/2000/svg"\` 与 \`viewBox="0 0 48 48"\`。
 - 语义原创辨识度：根据「${cleanName}」的语义与用途，自主构思高辨识度的品牌主色配色与简洁几何象征图形；**严禁套用千篇一律的泛用拼图或默认星星**。
 ${styleGuidance}
-- 多尺寸清晰锐利：控制在 2~5 个干净几何元素，避免过细碎线条，确保在扩展市场 \`48px\` 列表行展示饱满精致，缩放到侧栏 \`18px\` 时依然清晰可辨。
+- 多尺寸清晰锐利（桌面 + 移动端）：控制在 2~5 个干净几何元素，避免过细碎线条，确保在扩展市场 \`48px\` 列表行展示饱满精致，在手机底部导航栏 \`20px\` 与桌面侧栏 \`18px\` 下依然清晰可辨。
 
 ## 严格安全与输出规范
 - **仅输出纯 \`<svg ...>...</svg>\` 源码**，不要附带任何解释文字或 Markdown 代码块围栏。
@@ -166,7 +166,8 @@ ${cleanTrigger}
 3. **自检校验**：确认专有名词、时间节点、数字指标与原文完全一致，禁止臆造事实。
 
 ## 输出格式
-- 使用清晰的 Markdown 分级标题与无序列表，重点结论加粗。
+- 使用清晰的 Markdown 分级标题与无序列表，核心结论前置并加粗，方便桌面端与手机窄屏快速扫读。
+- 兼顾移动端阅读体验：控制段落简洁，优先使用要点清单或键值摘要；涉及表格时尽量控制在 **≤ 3 列**（避免 6~8 列超宽表格在手机屏上严重折行或横向溢出）。
 - 涉及待办事项时统一标注：\`- [ ] 任务内容（负责人 / 截止时间）\`。
 
 ## 约束与边界
@@ -274,7 +275,7 @@ ctx.ui.overlay?.{ supported, open({ id, viewId, width, height, x?, y?, alwaysOnT
 ctx.ai.registerTool({ name, description, parameters, riskLevel: "read" | "write" | "destructive", describeAction?, execute(args, signal) })
 ctx.ai.registerContextProvider({ id, getSummary })
 ctx.ai.inlineGenerate?.({ kind: "text" | "table" | "image", instruction, content?, image?, tableSelection?, docTitle?, signal?, onDelta?: (delta, fullText) => void })
-ctx.events.emit(event, payload) / on(event, listener)
+ctx.events.emit(event, payload) / on(event, listener) // 移动端事件：监听 "host:mobile-back" 消费返回键，发 "host:mobile-immersive" 控制宿主底栏显隐
 ctx.net.fetch(url, { method, headers, body })         // 需在 permissions 声明 net:http:<domain>
 ctx.crossPlugin.call(targetPluginId, method, payload) / expose(method, handler)
 \`\`\`
@@ -287,7 +288,13 @@ ctx.crossPlugin.call(targetPluginId, method, payload) / expose(method, handler)
 5. **全面使用真实存在的 \`--uo-*\` 语义主题变量与可选中正文**：严禁硬编码 \`#fff\` / \`#000\`，仅使用宿主实际定义的变量：\`--uo-bg-app\`、\`--uo-bg-surface\`、\`--uo-bg-subtle\`、\`--uo-bg-muted\`、\`--uo-bg-elevated\`、\`--uo-border\`、\`--uo-text-primary\`、\`--uo-text-secondary\`、\`--uo-text-muted\`、\`--uo-accent\`、\`--uo-accent-soft\`、\`--uo-success\`、\`--uo-warning\`、\`--uo-error\`、\`--uo-font-ui\`、\`--uo-font-mono\`（**不要编造不存在的 \`--uo-border-subtle\` / \`--uo-bg-hover\`**）；宿主默认全局 \`user-select: none\`，正文/结果/代码区域请显式加 \`user-select: text\`。
 6. **AI 写操作必须提供 \`describeAction\`**：所有 \`riskLevel: "write" | "destructive"\` 工具必须返回 \`{ title, summary, items }\`，经用户确认后才落盘。
 7. **彻底清理副作用**：\`activate(ctx)\` 返回的所有 \`Disposable\` 必须在 \`deactivate()\` 中全部 \`.dispose()\`。
-8. **兼顾桌面与手机**：根据 \`layoutMode === "mobile"\` 做好窄屏单列自适应，核心交互不依赖悬停（hover）。
+8. **移动端全链路适配规范（360px–430px 竖屏必守，禁止敷衍套壳）**：
+   - **分级适配与 \`mobileTab\` 声明**：常规/高频双端工具在 \`manifest.json\` 中设 \`platforms: ["windows", "macos", "android"]\` 与 \`contributes.views[0].mobileTab: true\`；纯桌面重键鼠或纯桌面浮窗工具（L0）应设 \`mobileTab: false\`（或仅声明桌面平台），避免占用手机底部主导航栏。
+   - **视口、安全区与零横向溢出**：在 \`layoutMode === "mobile"\`（及 \`< 640px\` 窄屏）下严格杜绝整页横向溢出；宿主 \`MobileShell\` 已自动为第三方插件提供带顶部安全区的默认顶栏与底部导航栏，插件 \`MainView\` 内**不要重复绘制顶栏或叠加 \`safe-area-inset-top\`**（仅 \`position: fixed\` 全屏浮层/抽屉需加 \`env(safe-area-inset-top, 0px)\`），滚动区底部与底部操作条须预留 \`env(safe-area-inset-bottom, 0px)\`；宽表格与代码块请局部包裹 \`overflow-x: auto\`。
+   - **弹窗与菜单必须 Bottom Sheet 化**：移动端**严禁**沿用桌面固定宽左右分栏弹窗（如左侧 \`240px+\` 列表 + 右侧预览，会把预览区挤成竖条）或侧飞二级右键菜单（会直接裁切出屏）；一律通过 \`createPortal(..., document.body)\` 渲染为顶部圆角底部抽屉（Bottom Sheet，\`max-height: 85dvh\`），二级选择（如移动目录、模板预览）在抽屉内通过「‹ 返回」切换视图。
+   - **触控热区、分层导航与无 Hover 依赖**：按钮、表单输入与列表操作行最小触控高度建议 **\`≥ 40–44px\`**；严禁把编辑/删除/更多等核心操作藏在 \`:hover\` 中；固定系统筛选（如全部/收藏/回收站）与动态用户目录/标签请分层展示，防止目录过多把核心筛选挤出屏幕。
+   - **移动端返回键与沉浸态联动**：若插件在手机端存在「列表 → 详情」或全屏编辑/浮层，必须监听 \`ctx.events.on("host:mobile-back", (payload) => { ... })\` 按「浮层/抽屉 → 编辑态 → 详情页」逐层消费（消费后置 \`(payload as { handled?: boolean }).handled = true\`）；进入沉浸阅读/编辑时可发 \`ctx.events.emit("host:mobile-immersive", { immersive: true })\` 隐藏宿主底栏，**退出及组件卸载（cleanup）时务必发 \`{ immersive: false }\` 恢复**。
+   - **桌面专属能力优雅降级**：Android / 移动端不支持透明置顶浮窗（须判断 \`ctx.ui.overlay?.supported\`）、系统资源管理器外链与键鼠拖拽提示；文件导入统一以 \`ctx.files.pickFile()\` 为主入口。
 9. **快捷键与快捷圆盘统一交由宿主托管**：
    - 为高频操作在 \`manifest.json\` 的 \`contributes.commands\` 声明 \`{ id, title, shortcut?, icon?, category? }\`（可选在 \`contributes.radialCommands\` 列出 4~6 个默认圆盘槽位 ID），并在 \`activate(ctx)\` 中通过 \`ctx.ui.registerCommand(id, handler)\` 注册执行逻辑。
    - 宿主会自动把声明的命令接入 **「系统设置 → 快捷键与快捷圆盘」**（支持用户自定义改键与冲突检测）、\`Ctrl+K\` 命令面板以及上下文快捷圆盘。
@@ -301,7 +308,7 @@ ctx.crossPlugin.call(targetPluginId, method, payload) / expose(method, handler)
 1. 实现上述全部源码文件并保持 TypeScript 严格模式 0 报错；
 2. 运行 \`npm install && npm run typecheck && npm run build\` 产出 \`ui/index.js\` 与 \`ui/style.css\`；
 3. 运行 \`npm run pack\` 校验并生成 \`<pluginId>-<version>.uop\` 安装包和 SHA-256；
-4. **开发期热重载**：运行 \`npm run dev\`（监听编译到 \`ui/\`），在 Universal Office「扩展市场 → 开发者中心 → 本地调试与成包测试 → 源码目录热重载」中选择插件目录挂载，保存代码即自动热刷新；
+4. **开发期双端热重载自检**：运行 \`npm run dev\`（监听编译到 \`ui/\`），在 Universal Office「扩展市场 → 开发者中心 → 本地调试与成包测试 → 源码目录热重载」中选择插件目录挂载，保存代码即自动热刷新；同时请拉窄窗口至 \`390px\`（或 Android 真机）实测移动端列表、弹窗/抽屉、返回路径与深浅色主题，确认无横向溢出、无截断、无安全区遮挡；
 5. **发版前 \`.uop\` 验收**：运行 \`npm run pack\` 生成 \`<pluginId>-<version>.uop\` 与 SHA-256 后，切到「扩展市场 → 开发者中心 → 本地调试与成包测试 → 测试 \`.uop\` 安装包」，拖入或选择该 \`.uop\` 走真实体检与安装链路实测，确认无误后直接点「验收通过 · 直接发布」。
 `;
 }
@@ -957,6 +964,7 @@ export default definePlugin({
 import type { PluginViewProps } from "@uoffice/plugin-sdk";
 
 export function MainView({ ctx, layoutMode }: PluginViewProps) {
+  const isMobile = layoutMode === "mobile";
   const [text, setText] = useState("");
   const [items, setItems] = useState<string[]>([]);
 
@@ -965,6 +973,15 @@ export function MainView({ ctx, layoutMode }: PluginViewProps) {
       if (Array.isArray(saved)) setItems(saved);
     });
   }, [ctx]);
+
+  // 移动端如有二级详情页或全屏浮层，监听 host:mobile-back 逐层消费硬件返回键
+  useEffect(() => {
+    if (!isMobile) return;
+    const sub = ctx.events.on("host:mobile-back", (_payload) => {
+      // 示例：若当前打开了抽屉/详情页，关闭它并设置 (payload as { handled?: boolean }).handled = true
+    });
+    return () => sub.dispose();
+  }, [ctx, isMobile]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -977,7 +994,7 @@ export function MainView({ ctx, layoutMode }: PluginViewProps) {
   };
 
   return (
-    <div className={\`uo-plug-root \${layoutMode === "mobile" ? "is-mobile" : ""}\`}>
+    <div className={\`uo-plug-root \${isMobile ? "is-mobile" : ""}\`}>
       <div className="uo-plug-container">
         <header className="uo-plug-header">
           <h1>${name}</h1>
@@ -1009,28 +1026,63 @@ export function MainView({ ctx, layoutMode }: PluginViewProps) {
   min-width: 0;
   min-height: 0;
   box-sizing: border-box;
+  overflow-x: hidden;
   overflow-y: auto;
   background: var(--uo-bg-app, #ffffff);
   color: var(--uo-text-primary, #111315);
   padding: 24px;
 }
-.uo-plug-root.is-mobile { padding: 16px; }
-.uo-plug-container { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.uo-plug-root.is-mobile {
+  padding: 16px 16px max(24px, env(safe-area-inset-bottom, 0px));
+}
+.uo-plug-container {
+  width: 100%;
+  max-width: 720px;
+  min-width: 0;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 .uo-plug-header h1 { margin: 0; font-size: 20px; font-weight: 600; }
 .uo-plug-header p { margin: 4px 0 0; font-size: 13px; color: var(--uo-text-secondary, #525866); }
-.uo-plug-form { display: flex; gap: 8px; }
+.uo-plug-form { display: flex; gap: 8px; min-width: 0; }
 .uo-plug-form input {
-  flex: 1; height: 36px; padding: 0 12px; border-radius: 8px;
-  border: 1px solid var(--uo-border, #e2e2e2); background: var(--uo-bg-surface, #ffffff); color: inherit;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--uo-border, #e2e2e2);
+  background: var(--uo-bg-surface, #ffffff);
+  color: inherit;
 }
 .uo-plug-form button {
-  height: 36px; padding: 0 16px; border-radius: 8px; border: none;
-  background: var(--uo-accent, #1a56db); color: #ffffff; cursor: pointer; font-weight: 500;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: none;
+  background: var(--uo-accent, #1a56db);
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.uo-plug-root.is-mobile .uo-plug-form input,
+.uo-plug-root.is-mobile .uo-plug-form button {
+  height: 42px;
+  border-radius: 10px;
+  font-size: 14px;
 }
 .uo-plug-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .uo-plug-list li {
-  padding: 10px 12px; border-radius: 8px;
-  border: 1px solid var(--uo-border, #e2e2e2); background: var(--uo-bg-surface, #ffffff);
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--uo-border, #e2e2e2);
+  background: var(--uo-bg-surface, #ffffff);
+  user-select: text;
+  word-break: break-word;
 }
 `;
 
@@ -1041,7 +1093,7 @@ description: ${description}
 
 # ${name} 使用技能
 
-当用户希望操作「${name}」时，请优先使用本插件注册的工具完成查询或写入；任何写操作前须向用户清晰展示变更摘要。
+当用户希望操作「${name}」时，请优先使用本插件注册的工具完成查询或写入；任何写操作前须向用户清晰展示变更摘要。回复兼顾桌面与手机窄屏阅读，结论前置、控制表格列数不超过 3 列。
 `;
 
   const readmeMd = `# ${name} (${pluginId})
@@ -1607,12 +1659,13 @@ export function buildThemeAiPrompt(input?: ThemeStarterPromptInput): string {
     - \`widthPx?\`：逻辑宽度 \`16\`–\`420\` px（\`brand-badge\` 建议 \`18\`–\`28\` px）；
     - \`opacity?\`：\`0.05\`–\`1\`（默认 \`1\`）；
     - \`offsetX?\` / \`offsetY?\`：微调偏移 \`-64\`–\`64\` px（默认 \`0\`）。
-- **Artwork 安全红线**：
+- **Artwork 安全与移动端竖屏适配红线**：
   - **仅允许本地 \`assets/*\` 路径**，严禁 \`http(s)://\` 外链、\`data:\` 内联 URI 或 \`../\` 路径穿越；
   - 单个图片资源体积 **≤ 4 MB**；
-  - 所有 \`.svg\` 挂饰或底图均须通过严格安全校验（严禁 \`<script>\`、\`<foreignObject>\`、\`<animate>\`/\`<set>\`、\`on*\` 事件属性、\`xlink:href\`、\`javascript:\`、\`<!DOCTYPE>\`、\`<!ENTITY>\`、\`@import\` 或外部 \`url(...)\`）。
+  - 所有 \`.svg\` 挂饰或底图均须通过严格安全校验（严禁 \`<script>\`、\`<foreignObject>\`、\`<animate>\`/\`<set>\`、\`on*\` 事件属性、\`xlink:href\`、\`javascript:\`、\`<!DOCTYPE>\`、\`<!ENTITY>\`、\`@import\` 或外部 \`url(...)\`）；
+  - **移动端竖屏防遮挡与可读性**：手机竖屏仅 \`360–430px\` 宽，边角挂饰 \`widthPx\` 建议控制在 **\`≤ 180px\`**（避免大挂饰横跨屏幕干扰顶栏、底栏与正文）；启用底图时 \`surfaceGlassOpacity\` 建议 **\`≥ 0.82\`**（浅色模式推荐 \`0.85–0.94\`），确保户外高亮度手机屏下正文、时间戳与列表分割线依然清晰锐利。
 
-## 4. 安全色值字面量约束与 WCAG 对比度标准
+## 4. 安全色值字面量约束、WCAG 对比度与移动端层次标准
 1. **安全色值白名单**：仅允许标准纯色字面量：\`#RGB\`、\`#RGBA\`、\`#RRGGBB\`、\`#RRGGBBAA\`、\`rgb(...)\`、\`rgba(...)\`、\`hsl(...)\`、\`hsla(...)\`、\`oklch(...)\`（**推荐统一使用 6 位 Hex \`#RRGGBB\`**，确保自动明度混色、防闪烁启动缓存与色板芯片展示最稳定）。
    - **严禁**使用 \`var(...)\`、\`calc(...)\`、\`color-mix(...)\`、\`linear-gradient(...)\`、\`url(...)\` 或任何包含分号/注释的表达式。
 2. **WCAG AA / AAA 可读性硬指标**：
@@ -1622,10 +1675,13 @@ export function buildThemeAiPrompt(input?: ThemeStarterPromptInput): string {
    - \`onAccentContainer\` 对比 \`accentContainer\`：**≥ 4.5:1**；
    - 主按钮前景色（通常为 \`#FFFFFF\`）对比 \`accent\`：**≥ 4.5:1**（大字号/粗体控件最低 ≥ 3.0:1）；
    - 表面层级遵循清晰单调的明度阶梯（浅色模式从 \`bgSurface\` → \`bgApp\`/\`bgSubtle\` → \`bgMuted\` → \`bgHigh\` → \`bgHighest\` 细腻递进；深色模式从 \`bgApp\` → \`bgSurface\` → \`bgSubtle\` → \`bgMuted\` → \`bgHigh\` → \`bgHighest\` 逐层抬升），避免死黑 \`#000000\` 刺眼高反差（高对比度无障碍主题除外）。
+3. **移动端双端界面层级校验**：
+   - 手机端高频使用底部 Tab 导航、分组卡片与底部抽屉（Bottom Sheet），\`bgApp\`（画布底）、\`bgSurface\`（卡片/抽屉面）与 \`border\`（1px 分割线）之间须有清晰柔和的层次感，避免深色模式下卡片与底色融成一团或浅色模式下分割线消失；
+   - \`accent\` 与 \`accentContainer\` / \`onAccentContainer\` 须保证移动端激活 Tab、筛选胶囊与主按钮一眼可辨。
 
 ## 5. 主题图标安全与视觉规范（\`assets/icon.svg\`）
-- 画布必须使用 \`viewBox="0 0 48 48"\` 且保持**透明底**（严禁绘制铺满画布的不透明浅色/深色方底，宿主图标槽位已自带圆角容器）。
-- 用简洁现代的 2~4 个几何色块或线条呼应主题核心色板，确保在 18×18 和 14×14 尺寸下依然清晰利落，文件体积 ≤ 10 KB。
+- 画布必须声明 \`xmlns="http://www.w3.org/2000/svg"\` 与 \`viewBox="0 0 48 48"\`，推荐采用现代圆角 Squircle 底板（\`<rect width="48" height="48" rx="12" .../>\`）或平衡叠层几何色块徽章，四周预留 \`8px\` 安全边距（核心图形位于 \`[8, 40]\` 内），文件体积 ≤ 10 KB。
+- 用简洁现代的 2~5 个几何色块或线条呼应主题核心色板，确保在扩展市场 \`48px\`、移动端底部导航 \`20px\` 与桌面侧栏 \`18px\` 尺寸下依然清晰利落。
 - **SVG 安全红线**：严禁包含 \`<script>\`、任何 \`on*\` 内联事件属性、\`<foreignObject>\`、外部 \`href\`/\`xlink:href\`、\`http(s)://\` 外链资源或外部字体引用。
 
 ## 6. 本地热重载调试与一键打包交付

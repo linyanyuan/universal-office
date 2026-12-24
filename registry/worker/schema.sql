@@ -92,3 +92,32 @@ CREATE TABLE IF NOT EXISTS plugin_submissions (
 
 CREATE INDEX IF NOT EXISTS idx_plugin_submissions_status
   ON plugin_submissions (status, updated_at);
+
+CREATE TABLE IF NOT EXISTS feedback_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL
+    CHECK (category IN ('bug', 'feature', 'plugin', 'ai_sync', 'developer')),
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  plugin_id TEXT,
+  sdk_ref TEXT,
+  contact TEXT,
+  device_hash TEXT NOT NULL,
+  env_json TEXT NOT NULL DEFAULT '{}',
+  logs_excerpt TEXT,
+  screenshot_count INTEGER NOT NULL DEFAULT 0,
+  screenshots_json TEXT,
+  issue_number INTEGER,
+  issue_url TEXT,
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'triaged', 'resolved', 'closed')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_reports_device_created
+  ON feedback_reports (device_hash, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_reports_status_created
+  ON feedback_reports (status, created_at);

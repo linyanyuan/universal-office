@@ -126,14 +126,22 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
       aria-label={t("history.title")}
       className={
         isMobile
-          ? "fixed inset-0 sm:static z-30 w-full sm:w-80 shrink-0 h-full flex flex-col overflow-hidden bg-light-surface-container-low dark:bg-dark-surface-container-low shadow-xl"
+          ? "fixed inset-0 z-40 w-full h-full flex flex-col overflow-hidden bg-light-surface-container-low dark:bg-dark-surface-container-low pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] shadow-xl"
           : "w-80 max-w-full shrink-0 h-full flex flex-col overflow-hidden border-l border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low shadow-[-4px_0_16px_rgba(15,23,42,0.05)] dark:shadow-[-4px_0_20px_rgba(0,0,0,0.28)]"
       }
     >
       {/* Header */}
-      <div className="h-10 shrink-0 px-3 flex items-center justify-between gap-2 border-b border-light-outline-variant dark:border-dark-outline-variant">
-        <span className="flex items-center gap-1.5 text-label-sm font-medium text-light-on-surface dark:text-dark-on-surface min-w-0">
-          <History className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary" />
+      <div
+        className={`${
+          isMobile ? "h-12 px-4 bg-light-surface dark:bg-dark-surface" : "h-10 px-3"
+        } shrink-0 flex items-center justify-between gap-2 border-b border-light-outline-variant dark:border-dark-outline-variant`}
+      >
+        <span
+          className={`flex items-center gap-1.5 ${
+            isMobile ? "text-[15.5px] font-semibold" : "text-label-sm font-medium"
+          } text-light-on-surface dark:text-dark-on-surface min-w-0`}
+        >
+          <History className={`${isMobile ? "w-4 h-4" : "w-3.5 h-3.5"} shrink-0 text-office-blue dark:text-dark-primary`} />
           <span className="truncate">{t("history.title")}</span>
           {!note.isPrivate && sortedSnapshots.length > 0 && (
             <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline">
@@ -142,16 +150,18 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
           )}
         </span>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {!note.isPrivate && !note.trashed && (
             <button
               type="button"
               onClick={() => setShowSaveForm((prev) => !prev)}
               aria-expanded={showSaveForm}
               title={t("history.saveTooltip")}
-              className="h-6 px-2 rounded-sm bg-office-blue hover:bg-light-primary text-white text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors duration-150"
+              className={`${
+                isMobile ? "h-8 px-3 rounded-lg text-[12.5px]" : "h-6 px-2 rounded-sm text-[11px]"
+              } bg-office-blue hover:bg-light-primary text-white font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors duration-150`}
             >
-              <Camera className="w-3 h-3 shrink-0" />
+              <Camera className={isMobile ? "w-3.5 h-3.5 shrink-0" : "w-3 h-3 shrink-0"} />
               <span>{t("history.saveBtn")}</span>
             </button>
           )}
@@ -161,10 +171,10 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
             title={t("history.closeAria")}
             aria-label={t("history.closeAria")}
             className={`${
-              isMobile ? "w-8 h-8" : "w-6 h-6"
-            } rounded-sm flex items-center justify-center text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors`}
+              isMobile ? "w-9 h-9 rounded-full" : "w-6 h-6 rounded-sm"
+            } flex items-center justify-center text-light-outline dark:text-dark-outline hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors`}
           >
-            <X className={isMobile ? "w-4 h-4" : "w-3.5 h-3.5"} />
+            <X className={isMobile ? "w-4.5 h-4.5" : "w-3.5 h-3.5"} />
           </button>
         </div>
       </div>

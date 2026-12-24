@@ -16,6 +16,7 @@ import {
   FolderOpen,
   Keyboard,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   PlugZap,
   Plus,
@@ -34,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { AppearanceSettingsSection } from "@/components/settings/AppearanceSettingsSection";
+import { FeedbackSettingsSection } from "@/components/settings/FeedbackSettingsSection";
 import { GeneralSettingsSection } from "@/components/settings/GeneralSettingsSection";
 import { MobileMyView } from "@/components/settings/MobileMyView";
 import { ModelPickerModal } from "@/components/settings/ModelPickerModal";
@@ -76,7 +78,8 @@ type SettingsSection =
   | "ai"
   | "sync"
   | "privacy"
-  | "storage";
+  | "storage"
+  | "feedback";
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
 
@@ -88,6 +91,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   "sync",
   "privacy",
   "storage",
+  "feedback",
 ]);
 
 function normalizeSettingsSection(value: unknown): SettingsSection | null {
@@ -1451,6 +1455,13 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
             Icon: Database,
             keywords:
               "存储 目录 路径 迁移 数据 文件夹 本地 重启 storage data dir directory path folder migrate local",
+          },
+          {
+            id: "feedback" as SettingsSection,
+            label: t("settings.nav.feedback"),
+            Icon: MessageSquarePlus,
+            keywords:
+              "反馈 支持 建议 报错 日志 诊断 问题 bug issue feedback support report log diagnostics",
           },
         ],
       },
@@ -2968,6 +2979,8 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
             {section === "shortcuts" && <ShortcutsSettingsSection isActive={isActive} />}
 
             {section === "sync" && <SyncSettingsSection />}
+
+            {section === "feedback" && <FeedbackSettingsSection />}
 
             {section === "privacy" && (
               <div>

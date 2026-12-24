@@ -502,6 +502,7 @@ export interface OverlayBoundsInput {
 export interface SystemInfo {
   appVersion: string;
   platform: Platform;
+  arch?: string;
   vaultPath: string;
   dataDir: string;
   pluginsDir: string;
@@ -757,6 +758,58 @@ export interface UpdateApplyResult {
   mode: string;
   shouldExit: boolean;
   message: string;
+}
+
+export type FeedbackCategory = "bug" | "feature" | "plugin" | "ai_sync" | "developer";
+
+export interface FeedbackScreenshotInput {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  sizeBytes: number;
+}
+
+export interface FeedbackEnvironmentInput {
+  appVersion: string;
+  os: string;
+  arch: string;
+  installKind: string;
+  layoutMode: "desktop" | "mobile";
+  locale: string;
+  theme: string;
+  enabledPlugins: string[];
+}
+
+export interface DiagnosticLogsBundle {
+  lines: string[];
+  text: string;
+  lineCount: number;
+  byteSize: number;
+  redactionCount: number;
+  logDir: string;
+}
+
+export interface SubmitFeedbackRequest {
+  gatewayUrl?: string;
+  category: FeedbackCategory;
+  title: string;
+  description: string;
+  pluginId?: string;
+  sdkRef?: string;
+  contact?: string;
+  deviceHash: string;
+  environment?: FeedbackEnvironmentInput;
+  diagnosticLogs?: string;
+  screenshots?: FeedbackScreenshotInput[];
+}
+
+export interface SubmitFeedbackResult {
+  ok: boolean;
+  ticketId: string;
+  issueNumber?: number | null;
+  issueUrl?: string | null;
+  githubSynced: boolean;
+  createdAt: number;
 }
 
 // ============================================================================
@@ -3141,6 +3194,7 @@ export const tauriBridge = {
     return {
       appVersion: raw.appVersion ?? "0.3.1",
       platform: (raw.platform as Platform) ?? fallbackPlatform,
+      arch: typeof raw.arch === "string" && raw.arch.trim() ? raw.arch.trim() : undefined,
       dataDir: baseDir,
       vaultPath: raw.vaultPath ?? `${baseDir}${sep}data`,
       pluginsDir: raw.pluginsDir ?? `${baseDir}${sep}plugins`,
@@ -3891,5 +3945,68 @@ export const tauriBridge = {
       filePath,
       installKind,
     });
+  },
+
+  // --------------------------------------------------------------------------
+  // 8. Diagnostics & Feedback Submission Domain
+  // --------------------------------------------------------------------------
+
+  async systemCollectDiagnosticLogs(maxLines = 200): Promise<DiagnosticLogsBundle> {
+    if (isTauriRuntime()) {
+      return invoke<DiagnosticLogsBundle>("system_collect_diagnostic_logs", { maxLines });
+    }
+    return {
+      lines: [],
+      text: "",
+      lineCount: 0,
+      byteSize: 0,
+      redactionCount: 0,
+      logDir: "browser-preview",
+    };
+  },
+
+  async systemSubmitFeedback(
+    request: SubmitFeedbackRequest
+  ): Promise<SubmitFeedbackResult> {
+    if (isTauriRuntime()) {
+      return invoke<SubmitFeedbackResult>("system_submit_feedback", { request });
+    }
+    const baseUrl = (
+      request.gatewayUrl || "https://market.universaloffice.cc"
+    ).replace(/\/+$/, "");
+    const res = await fetch(`${baseUrl}/v1/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    const text = await res.text();
+    let data: Record<string, unknown> | null = null;
+    if (text) {
+      try {
+        data = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        data = null;
+      }
+    }
+    if (!res.ok) {
+      const errMsg =
+        (typeof data?.error === "string" && data.error) ||
+        (typeof data?.message === "string" && data.message) ||
+        `HTTP ${res.status}`;
+      throw new Error(errMsg);
+    }
+    if (!data || typeof data.ticketId !== "string") {
+      throw new Error("Invalid feedback gateway response");
+    }
+    return {
+      ok: Boolean(data.ok ?? true),
+      ticketId: data.ticketId,
+      issueNumber:
+        typeof data.issueNumber === "number" ? data.issueNumber : null,
+      issueUrl: typeof data.issueUrl === "string" ? data.issueUrl : null,
+      githubSynced: Boolean(data.githubSynced),
+      createdAt:
+        typeof data.createdAt === "number" ? data.createdAt : Date.now(),
+    };
   },
 };

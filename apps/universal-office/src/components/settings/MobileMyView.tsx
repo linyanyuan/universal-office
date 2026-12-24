@@ -9,6 +9,7 @@ import {
   Database,
   Globe,
   Loader2,
+  MessageSquarePlus,
   RefreshCw,
   Search,
   Shield,
@@ -481,6 +482,12 @@ export function MobileMyView() {
                   : t("mobile.myRowStorageDefaultDesc")
               }
               onClick={() => setMobileSettingsSection("storage")}
+            />
+            <HubRow
+              icon={<MessageSquarePlus className="w-4 h-4" />}
+              title={t("mobile.myRowFeedbackTitle")}
+              subtitle={t("mobile.myRowFeedbackDesc")}
+              onClick={() => setMobileSettingsSection("feedback")}
             />
           </div>
         </section>

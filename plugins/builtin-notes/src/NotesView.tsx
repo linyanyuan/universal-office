@@ -374,6 +374,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
   lockModalRef.current = lockModal;
   const templateModalOpenRef = useRef(templateModalOpen);
   templateModalOpenRef.current = templateModalOpen;
+  const mobileChildSheetCloserRef = useRef<(() => boolean) | null>(null);
+  const registerMobileChildSheetCloser = useCallback(
+    (closer: (() => boolean) | null) => {
+      mobileChildSheetCloserRef.current = closer;
+    },
+    []
+  );
 
   // Keep mobile overlay drawers & editing state clean when layout mode changes
   useEffect(() => {
@@ -415,6 +422,10 @@ export const NotesView: React.FC<PluginViewProps> = ({
         }
       };
 
+      if (mobileChildSheetCloserRef.current?.()) {
+        markHandled();
+        return;
+      }
       if (contextMenuRef.current) {
         setContextMenu(null);
         markHandled();
@@ -2371,7 +2382,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const renderTrashedBanner = (note: NoteRecord | null) =>
     note?.trashed ? (
-      <div className="px-4 py-2 shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-error-container/50 dark:bg-dark-error-container/35 flex flex-wrap items-center justify-between gap-2 text-body-sm">
+      <div
+        className={`px-4 py-2.5 shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-error-container/50 dark:bg-dark-error-container/35 flex ${
+          isMobile ? "flex-col items-stretch gap-2" : "flex-wrap items-center justify-between gap-2"
+        } text-body-sm`}
+      >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 text-light-on-error-container dark:text-dark-on-error-container">
           <span>{t("view.trashedBanner")}</span>
           {note.trashedFromPath && (
@@ -2380,11 +2395,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className={`flex items-center gap-2 shrink-0 ${isMobile ? "w-full" : ""}`}>
           <button
             type="button"
             onClick={() => handleRestoreNote(note)}
-            className="h-7 px-2.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm font-medium text-office-blue dark:text-dark-primary hover:border-office-blue dark:hover:border-dark-primary inline-flex items-center gap-1 transition-colors duration-150"
+            className={`${
+              isMobile ? "flex-1 h-9 rounded-lg justify-center" : "h-7 rounded-sm"
+            } px-2.5 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-label-sm font-medium text-office-blue dark:text-dark-primary hover:border-office-blue dark:hover:border-dark-primary inline-flex items-center gap-1 transition-colors duration-150`}
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{t("view.restoreNote")}</span>
@@ -2392,7 +2409,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
           <button
             type="button"
             onClick={() => void handleDeleteNotePermanently(note)}
-            className="h-7 px-2.5 rounded-sm bg-light-error text-white text-label-sm font-medium hover:opacity-90 inline-flex items-center gap-1 transition-opacity duration-150"
+            className={`${
+              isMobile ? "flex-1 h-9 rounded-lg justify-center" : "h-7 rounded-sm"
+            } px-2.5 bg-light-error text-white text-label-sm font-medium hover:opacity-90 inline-flex items-center gap-1 transition-opacity duration-150`}
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("view.deletePermanently")}</span>
@@ -2790,6 +2809,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onBackToList={handleMobileBackToList}
           onOpenFind={() => paneEditorRef.current?.openFindBar()}
           onManageTags={handleMobileManageTags}
+          mobileEditing={isMobile && mobileEditing}
+          onDoneEditing={handleDoneMobileEdit}
+          onRegisterMobileBackCloser={
+            isMobile ? registerMobileChildSheetCloser : undefined
+          }
           docTabs={isMobile ? undefined : docTabs}
           activeTabIndex={activeTabIndex}
           isSplitMode={isSplitMode}
@@ -3121,6 +3145,8 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onCreateNote={handleCreateNote}
           onCreatePrivateNote={handleCreatePrivateNote}
           onOpenTemplates={() => setTemplateModalOpen(true)}
+          onImportMarkdown={() => void handleImportMarkdown()}
+          onRegisterMobileBackCloser={registerMobileChildSheetCloser}
           onOpenNoteContextMenu={(note, position) =>
             setContextMenu({ noteId: note.id, position })
           }
@@ -3407,6 +3433,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
       {/* Template Picker Modal */}
       <TemplatePickerModal
         open={templateModalOpen}
+        layoutMode={layoutMode}
         onClose={() => setTemplateModalOpen(false)}
         onSelectTemplate={handleCreateFromTemplate}
       />
@@ -3415,6 +3442,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
       <PrivateLockModal
         open={Boolean(lockModal)}
         mode={lockModal?.mode ?? "setup"}
+        layoutMode={layoutMode}
         noteTitle={lockModalTargetNote?.title}
         onClose={() => setLockModal(null)}
         onSuccess={() => void handleLockModalSuccess()}

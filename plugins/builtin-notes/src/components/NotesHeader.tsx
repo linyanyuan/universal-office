@@ -89,6 +89,9 @@ export interface NotesHeaderProps {
   onBackToList?: () => void;
   onOpenFind?: () => void;
   onManageTags?: () => void;
+  mobileEditing?: boolean;
+  onDoneEditing?: () => void;
+  onRegisterMobileBackCloser?: (closer: (() => boolean) | null) => void;
   docTabs?: Array<{
     noteId: string;
     title: string;
@@ -205,6 +208,9 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   onBackToList,
   onOpenFind,
   onManageTags,
+  mobileEditing = false,
+  onDoneEditing,
+  onRegisterMobileBackCloser,
   docTabs,
   activeTabIndex = 0,
   isSplitMode = false,
@@ -236,10 +242,6 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileMoveOpen, setMobileMoveOpen] = useState(false);
-  const [mobileMenuPos, setMobileMenuPos] = useState<{ left: number; top: number }>({
-    left: 8,
-    top: 48,
-  });
   const [folderMenuPos, setFolderMenuPos] = useState<{ left: number; top: number }>({
     left: 8,
     top: 48,
@@ -430,48 +432,43 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
     };
   }, [desktopMenuOpen]);
 
-  useLayoutEffect(() => {
-    if (!mobileMenuOpen || !mobileMenuTriggerRef.current) return;
-    const rect = mobileMenuTriggerRef.current.getBoundingClientRect();
-    const menuWidth = 240;
-    const padding = 10;
-    const vw = window.innerWidth;
-    const left = Math.max(padding, Math.min(rect.right - menuWidth, vw - menuWidth - padding));
-    const top = Math.min(rect.bottom + 6, Math.max(10, window.innerHeight - 160));
-    setMobileMenuPos({ left, top });
-  }, [mobileMenuOpen]);
+  useEffect(() => {
+    if (!onRegisterMobileBackCloser) return;
+    if (!mobileMenuOpen) {
+      onRegisterMobileBackCloser(null);
+      return;
+    }
+    onRegisterMobileBackCloser(() => {
+      if (mobileMoveOpen) {
+        setMobileMoveOpen(false);
+        return true;
+      }
+      setMobileMenuOpen(false);
+      return true;
+    });
+    return () => onRegisterMobileBackCloser(null);
+  }, [onRegisterMobileBackCloser, mobileMenuOpen, mobileMoveOpen]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
 
-    const handleOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (mobileMenuTriggerRef.current?.contains(target)) return;
-      if (mobileMenuRef.current?.contains(target)) return;
-      setMobileMenuOpen(false);
-      setMobileMoveOpen(false);
-    };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
         e.stopPropagation();
-        setMobileMenuOpen(false);
-        setMobileMoveOpen(false);
+        if (mobileMoveOpen) {
+          setMobileMoveOpen(false);
+        } else {
+          setMobileMenuOpen(false);
+        }
       }
     };
-    const handleResize = () => {
-      setMobileMenuOpen(false);
-      setMobileMoveOpen(false);
-    };
 
-    document.addEventListener("mousedown", handleOutside, true);
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("resize", handleResize);
     return () => {
-      document.removeEventListener("mousedown", handleOutside, true);
       document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("resize", handleResize);
     };
-  }, [mobileMenuOpen]);
+  }, [mobileMenuOpen, mobileMoveOpen]);
 
   const handleExportHtmlAction = () => {
     if (!activeNote) return;
@@ -501,616 +498,641 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
   };
 
   if (isMobile) {
-    const mobileMenuItemClass =
-      "w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center justify-between gap-2 text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors select-none";
+    const mobileRowClass =
+      "w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-left text-[14.5px] flex items-center justify-between gap-2.5 text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors select-none";
+    const mobileDangerRowClass =
+      "w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-left text-[14.5px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none";
 
     return (
-      <header className="h-12 shrink-0 px-3 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-background/90 dark:bg-dark-background/90 backdrop-blur-md flex items-center justify-between gap-2 min-w-0">
-        {/* Left: ← 笔记 returning to Library List */}
-        <button
-          type="button"
-          onClick={onBackToList ?? onToggleSidebar}
-          aria-label={t("mobile.backToList")}
-          className="h-9 -ml-1.5 px-1.5 pr-2.5 rounded-lg inline-flex items-center gap-0.5 text-[15px] font-medium text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors shrink-0 select-none"
-        >
-          <ChevronLeft className="w-5 h-5" strokeWidth={1.75} />
-          <span>{t("mobile.notesTitle")}</span>
-        </button>
+      <header className="shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-background/95 dark:bg-dark-background/95 backdrop-blur-md pt-[env(safe-area-inset-top,0px)] min-w-0">
+        <div className="h-12 px-3 flex items-center justify-between gap-2 min-w-0">
+          {/* Left: ← 笔记 returning to Library List + subtle save state */}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={onBackToList ?? onToggleSidebar}
+              aria-label={t("mobile.backToList")}
+              className="h-9 -ml-1.5 px-1.5 pr-2.5 rounded-lg inline-flex items-center gap-0.5 text-[15px] font-medium text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors shrink-0 select-none"
+            >
+              <ChevronLeft className="w-5 h-5" strokeWidth={1.85} />
+              <span>{t("mobile.notesTitle")}</span>
+            </button>
 
-        {/* Right: 3 Clean 1.5-Stroke Icons ONLY (AI Assistant, In-note Find, More) */}
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => ctx.ui.openAiSidebar()}
-            title={t("mobile.aiAssistantAria")}
-            aria-label={t("mobile.aiAssistantAria")}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors"
-          >
-            <MessageSquare className="w-[19px] h-[19px]" strokeWidth={1.5} />
-          </button>
+            {saveStatus === "saving" && (
+              <span className="text-[11.5px] text-light-outline dark:text-dark-outline whitespace-nowrap select-none">
+                {t("header.saving")}
+              </span>
+            )}
+          </div>
 
-          <button
-            type="button"
-            disabled={!activeNote || isLocked}
-            onClick={() => onOpenFind?.()}
-            title={t("mobile.findInNoteAria")}
-            aria-label={t("mobile.findInNoteAria")}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high disabled:opacity-35 transition-colors"
-          >
-            <Search className="w-[19px] h-[19px]" strokeWidth={1.5} />
-          </button>
+          {/* Right: Clean Editing Done CTA or Reading Action Icons */}
+          <div className="flex items-center gap-1 shrink-0">
+            {mobileEditing && onDoneEditing ? (
+              <button
+                type="button"
+                onClick={onDoneEditing}
+                className="h-8 px-3.5 rounded-full bg-office-blue text-white text-[13.5px] font-semibold active:opacity-90 transition-opacity shrink-0 select-none"
+              >
+                {t("mobile.done")}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => ctx.ui.openAiSidebar()}
+                  title={t("mobile.aiAssistantAria")}
+                  aria-label={t("mobile.aiAssistantAria")}
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors"
+                >
+                  <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.65} />
+                </button>
 
-          <button
-            ref={mobileMenuTriggerRef}
-            type="button"
-            disabled={!activeNote}
-            onClick={() => {
-              setMobileMenuOpen((v) => !v);
-              setMobileMoveOpen(false);
-            }}
-            aria-haspopup="menu"
-            aria-expanded={mobileMenuOpen}
-            title={t("sidebar.moreActions")}
-            aria-label={t("sidebar.moreActions")}
-            className={`w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-35 transition-colors ${
-              mobileMenuOpen
-                ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-office-blue dark:text-dark-primary"
-                : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high"
-            }`}
-          >
-            <MoreHorizontal className="w-[20px] h-[20px]" strokeWidth={1.5} />
-          </button>
+                <button
+                  type="button"
+                  disabled={!activeNote || isLocked}
+                  onClick={() => onOpenFind?.()}
+                  title={t("mobile.findInNoteAria")}
+                  aria-label={t("mobile.findInNoteAria")}
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high disabled:opacity-35 transition-colors"
+                >
+                  <Search className="w-[18px] h-[18px]" strokeWidth={1.65} />
+                </button>
+              </>
+            )}
+
+            <button
+              ref={mobileMenuTriggerRef}
+              type="button"
+              disabled={!activeNote}
+              onClick={() => {
+                setMobileMenuOpen((v) => !v);
+                setMobileMoveOpen(false);
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={mobileMenuOpen}
+              title={t("sidebar.moreActions")}
+              aria-label={t("sidebar.moreActions")}
+              className={`w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-35 transition-colors ${
+                mobileMenuOpen
+                  ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-office-blue dark:text-dark-primary"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high"
+              }`}
+            >
+              <MoreHorizontal className="w-[20px] h-[20px]" strokeWidth={1.65} />
+            </button>
+          </div>
         </div>
 
-        {/* Mobile Overflow Actions Portal Menu */}
+        {/* Mobile Bottom Action Sheet */}
         {mobileMenuOpen &&
           activeNote &&
           typeof document !== "undefined" &&
           createPortal(
             <div
-              ref={mobileMenuRef}
-              role="menu"
+              role="dialog"
+              aria-modal="true"
               aria-label={t("sidebar.moreActions")}
-              style={{ left: mobileMenuPos.left, top: mobileMenuPos.top }}
-              className="fixed z-50 w-[248px] max-h-[78vh] overflow-y-auto p-1.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_12px_32px_rgba(15,23,42,0.16)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.56)] animate-fade-slide flex flex-col gap-0.5"
+              onMouseDown={(e) => {
+                if (e.target === e.currentTarget) {
+                  setMobileMenuOpen(false);
+                  setMobileMoveOpen(false);
+                }
+              }}
+              className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px]"
             >
-              {isLocked ? (
-                <>
-                  <div className="px-3 py-2 text-[12.5px] text-light-outline dark:text-dark-outline flex items-center gap-2 select-none">
-                    <Lock className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
-                    <span>{t("header.privateLocked")}</span>
-                  </div>
-                  {!activeNote.trashed && onTogglePrivate && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onTogglePrivate();
-                        setMobileMenuOpen(false);
-                      }}
-                      className={mobileMenuItemClass}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <LockOpen className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                        <span className="truncate">{t("context.removePrivate")}</span>
-                      </span>
-                    </button>
-                  )}
-                  {hasVaultPassword && onChangeVaultPassword && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onChangeVaultPassword();
-                        setMobileMenuOpen(false);
-                      }}
-                      className={mobileMenuItemClass}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <KeyRound className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                        <span className="truncate">{t("header.changeVaultPassword")}</span>
-                      </span>
-                    </button>
-                  )}
-                  {activeNote.trashed ? (
-                    (onRestoreNote || handleDeletePermanently) && (
-                      <>
-                        <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-                        {onRestoreNote && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              onRestoreNote();
-                              setMobileMenuOpen(false);
-                            }}
-                            className={mobileMenuItemClass}
-                          >
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              <RotateCcw
-                                className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
-                                strokeWidth={1.6}
-                              />
-                              <span className="truncate">{t("context.restore")}</span>
-                            </span>
-                          </button>
-                        )}
-                        {handleDeletePermanently && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              handleDeletePermanently();
-                              setMobileMenuOpen(false);
-                            }}
-                            className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
-                          >
-                            <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-                            <span className="truncate">{t("context.deletePermanently")}</span>
-                          </button>
-                        )}
-                      </>
-                    )
-                  ) : (
-                    handleMoveToTrash && (
-                      <>
-                        <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            handleMoveToTrash();
-                            setMobileMenuOpen(false);
-                          }}
-                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
-                        >
-                          <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-                          <span className="truncate">{t("context.moveToTrash")}</span>
-                        </button>
-                      </>
-                    )
-                  )}
-                </>
-              ) : (
-                <>
-                  {/* Editor Mode Switch (Rich / Source) */}
-                  <div className="grid grid-cols-2 p-0.5 mb-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChangeEditorMode("rich");
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`h-8 px-2 rounded-md text-[13px] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-                        editorMode === "rich"
-                          ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                      }`}
-                    >
-                      <FileText className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-                      <span>{t("header.richMode")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChangeEditorMode("markdown");
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`h-8 px-2 rounded-md text-[13px] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-                        editorMode === "markdown"
-                          ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                      }`}
-                    >
-                      <FileCode className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-                      <span>{t("header.sourceMode")}</span>
-                    </button>
-                  </div>
+              <div
+                ref={mobileMenuRef}
+                className="w-full max-w-[520px] max-h-[84dvh] rounded-t-[22px] bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.56)] flex flex-col overflow-hidden animate-fade-slide"
+              >
+                {/* Handle */}
+                <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+                  />
+                </div>
 
-                  {/* Pin & Star */}
-                  {!activeNote.trashed && (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onTogglePin();
-                          setMobileMenuOpen(false);
-                        }}
-                        className={mobileMenuItemClass}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <Pin
-                            className={`w-4 h-4 shrink-0 ${
-                              activeNote.pinned
-                                ? "text-office-blue dark:text-dark-primary"
-                                : "opacity-75"
-                            }`}
-                            strokeWidth={1.6}
-                            fill={activeNote.pinned ? "currentColor" : "none"}
-                          />
-                          <span className="truncate">
-                            {activeNote.pinned ? t("header.unpin") : t("header.pin")}
-                          </span>
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onToggleStar();
-                          setMobileMenuOpen(false);
-                        }}
-                        className={mobileMenuItemClass}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <Star
-                            className={`w-4 h-4 shrink-0 ${
-                              activeNote.starred
-                                ? "text-light-warning dark:text-dark-warning"
-                                : "opacity-75"
-                            }`}
-                            strokeWidth={1.6}
-                            fill={activeNote.starred ? "currentColor" : "none"}
-                          />
-                          <span className="truncate">
-                            {activeNote.starred ? t("header.unstar") : t("header.star")}
-                          </span>
-                        </span>
-                      </button>
-                    </>
-                  )}
-
-                  {/* Move to Folder */}
-                  {!activeNote.trashed && flattenedFolders.length > 0 && (
-                    <div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => setMobileMoveOpen((v) => !v)}
-                        className={mobileMenuItemClass}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <Folder className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                          <span className="truncate">
-                            {folderName || t("header.moveToFolder")}
-                          </span>
-                        </span>
-                        <ChevronDown
-                          className={`w-4 h-4 shrink-0 opacity-60 transition-transform ${
-                            mobileMoveOpen ? "rotate-180" : ""
-                          }`}
-                        />
-                      </button>
-                      {mobileMoveOpen && (
-                        <div className="my-1 ml-3 pl-2 border-l border-light-outline-variant dark:border-dark-outline-variant max-h-40 overflow-y-auto flex flex-col gap-0.5">
-                          {flattenedFolders.map(({ folder, depth }) => {
-                            const isCurrent = folder.id === activeNote.folderId;
-                            return (
-                              <button
-                                key={folder.id}
-                                type="button"
-                                style={{ paddingLeft: `${8 + Math.min(depth, 3) * 10}px` }}
-                                onClick={() => {
-                                  if (!isCurrent) onMoveToFolder(folder.id);
-                                  setMobileMoveOpen(false);
-                                  setMobileMenuOpen(false);
-                                }}
-                                className={`w-full pr-2.5 py-2 rounded-md text-left text-[13px] flex items-center justify-between gap-1.5 ${
-                                  isCurrent
-                                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
-                                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
-                                }`}
-                              >
-                                <span className="truncate">{folder.name}</span>
-                                {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
+                {/* Sheet Header */}
+                <div className="px-4 pt-1 pb-3 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 shrink-0">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15.5px] leading-[21px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                      {activeNote.title || t("common.untitledNote")}
                     </div>
-                  )}
+                    {!isLocked && (
+                      <div className="mt-0.5 text-[11.5px] tabular-nums text-light-outline dark:text-dark-outline">
+                        {t("mobile.wordCount", { words: wordCount })} ·{" "}
+                        {t("mobile.readingTimeShort", { minutes: readingMinutes })}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setMobileMoveOpen(false);
+                    }}
+                    aria-label={t("common.close")}
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container dark:active:bg-dark-surface-container shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
 
-                  {/* Manage Tags */}
-                  {!activeNote.trashed && onManageTags && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onManageTags();
-                        setMobileMenuOpen(false);
-                      }}
-                      className={mobileMenuItemClass}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Hash className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                        <span className="truncate">{t("mobile.manageTags")}</span>
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Duplicate Note */}
-                  {!activeNote.trashed && onDuplicateNote && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onDuplicateNote();
-                        setMobileMenuOpen(false);
-                      }}
-                      className={mobileMenuItemClass}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Copy className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                        <span className="truncate">{t("context.duplicate")}</span>
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Private Lock / Unlock Controls */}
-                  {!activeNote.trashed && (
-                    <>
-                      {activeNote.isPrivate && onLockNote && (
+                {/* Sheet Body */}
+                <div
+                  style={{ paddingBottom: "max(18px, env(safe-area-inset-bottom, 0px))" }}
+                  className="flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 space-y-2.5"
+                >
+                  {isLocked ? (
+                    <div className="flex flex-col gap-0.5">
+                      <div className="px-3.5 py-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center gap-2 select-none mb-1">
+                        <Lock className="w-4 h-4 text-office-blue dark:text-dark-primary shrink-0" />
+                        <span>{t("header.privateLocked")}</span>
+                      </div>
+                      {!activeNote.trashed && onTogglePrivate && (
                         <button
                           type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            onLockNote();
-                            setMobileMenuOpen(false);
-                          }}
-                          className={mobileMenuItemClass}
-                        >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <Lock
-                              className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
-                              strokeWidth={1.6}
-                            />
-                            <span className="truncate">{t("header.lockNow")}</span>
-                          </span>
-                        </button>
-                      )}
-                      {onTogglePrivate && (
-                        <button
-                          type="button"
-                          role="menuitem"
                           onClick={() => {
                             onTogglePrivate();
                             setMobileMenuOpen(false);
                           }}
-                          className={mobileMenuItemClass}
+                          className={mobileRowClass}
                         >
                           <span className="flex items-center gap-2.5 min-w-0">
-                            {activeNote.isPrivate ? (
-                              <LockOpen className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                            ) : (
-                              <Lock className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                            )}
-                            <span className="truncate">
-                              {activeNote.isPrivate
-                                ? t("context.removePrivate")
-                                : t("context.makePrivate")}
-                            </span>
+                            <LockOpen className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                            <span className="truncate">{t("context.removePrivate")}</span>
                           </span>
                         </button>
                       )}
-                      {activeNote.isPrivate && hasVaultPassword && onChangeVaultPassword && (
+                      {hasVaultPassword && onChangeVaultPassword && (
                         <button
                           type="button"
-                          role="menuitem"
                           onClick={() => {
                             onChangeVaultPassword();
                             setMobileMenuOpen(false);
                           }}
-                          className={mobileMenuItemClass}
+                          className={mobileRowClass}
                         >
                           <span className="flex items-center gap-2.5 min-w-0">
-                            <KeyRound className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
+                            <KeyRound className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
                             <span className="truncate">{t("header.changeVaultPassword")}</span>
                           </span>
                         </button>
                       )}
-                    </>
-                  )}
-
-                  <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-
-                  {/* Outline & Version History */}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onToggleOutline();
-                      setMobileMenuOpen(false);
-                    }}
-                    className={mobileMenuItemClass}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <ListTree className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                      <span className="truncate">
-                        {outlineVisible ? t("header.hideOutline") : t("header.showOutline")}
-                      </span>
-                    </span>
-                    {outlineVisible && (
-                      <Check className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onToggleHistory();
-                      setMobileMenuOpen(false);
-                    }}
-                    className={mobileMenuItemClass}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <History className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                      <span className="truncate">
-                        {historyVisible ? t("header.hideHistory") : t("header.showHistory")}
-                      </span>
-                    </span>
-                    {historyVisible && (
-                      <Check className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary" />
-                    )}
-                  </button>
-
-                  <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-
-                  {/* Export & Copy Section */}
-                  <div className="px-3 pt-1.5 pb-1 text-[11px] font-medium text-light-outline dark:text-dark-outline select-none">
-                    {t("mobile.exportSection")}
-                  </div>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onExportMarkdown();
-                      setMobileMenuOpen(false);
-                    }}
-                    className={mobileMenuItemClass}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Download className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                      <span className="truncate">{t("export.markdown")}</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      handleExportHtmlAction();
-                      setMobileMenuOpen(false);
-                    }}
-                    className={mobileMenuItemClass}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <FileCode2 className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                      <span className="truncate">{t("export.html")}</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      handleCopyRichTextAction();
-                      setMobileMenuOpen(false);
-                    }}
-                    className={mobileMenuItemClass}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Copy className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                      <span className="truncate">{t("export.copyRichText")}</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      handleCopyMarkdownAction();
-                      setMobileMenuOpen(false);
-                    }}
-                    className={mobileMenuItemClass}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Code2 className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                      <span className="truncate">{t("export.copyMarkdown")}</span>
-                    </span>
-                  </button>
-
-                  {onImportMarkdown && (
+                      {activeNote.trashed ? (
+                        (onRestoreNote || handleDeletePermanently) && (
+                          <>
+                            <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                            {onRestoreNote && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onRestoreNote();
+                                  setMobileMenuOpen(false);
+                                }}
+                                className={mobileRowClass}
+                              >
+                                <span className="flex items-center gap-2.5 min-w-0">
+                                  <RotateCcw
+                                    className="w-4.5 h-4.5 shrink-0 text-office-blue dark:text-dark-primary"
+                                    strokeWidth={1.65}
+                                  />
+                                  <span className="truncate">{t("context.restore")}</span>
+                                </span>
+                              </button>
+                            )}
+                            {handleDeletePermanently && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleDeletePermanently();
+                                  setMobileMenuOpen(false);
+                                }}
+                                className={mobileDangerRowClass}
+                              >
+                                <Trash2 className="w-4.5 h-4.5 shrink-0" strokeWidth={1.65} />
+                                <span className="truncate">{t("context.deletePermanently")}</span>
+                              </button>
+                            )}
+                          </>
+                        )
+                      ) : (
+                        handleMoveToTrash && (
+                          <>
+                            <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleMoveToTrash();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileDangerRowClass}
+                            >
+                              <Trash2 className="w-4.5 h-4.5 shrink-0" strokeWidth={1.65} />
+                              <span className="truncate">{t("context.moveToTrash")}</span>
+                            </button>
+                          </>
+                        )
+                      )}
+                    </div>
+                  ) : (
                     <>
-                      <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onImportMarkdown();
-                          setMobileMenuOpen(false);
-                        }}
-                        className={mobileMenuItemClass}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <FileUp className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.6} />
-                          <span className="truncate">{t("sidebar.importAria")}</span>
-                        </span>
-                      </button>
-                    </>
-                  )}
-
-                  {/* Delete / Restore Actions */}
-                  {activeNote.trashed ? (
-                    <>
-                      <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-                      {onRestoreNote && (
+                      {/* Editor Mode Segmented Switch */}
+                      <div className="grid grid-cols-2 p-1 rounded-xl bg-light-surface-container dark:bg-dark-surface-container">
                         <button
                           type="button"
-                          role="menuitem"
                           onClick={() => {
-                            onRestoreNote();
+                            onChangeEditorMode("rich");
                             setMobileMenuOpen(false);
                           }}
-                          className={mobileMenuItemClass}
+                          className={`h-9 px-2 rounded-lg text-[13.5px] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                            editorMode === "rich"
+                              ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
+                              : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                          }`}
                         >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <RotateCcw
-                              className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
-                              strokeWidth={1.6}
+                          <FileText className="w-4 h-4 shrink-0" strokeWidth={1.7} />
+                          <span>{t("header.richMode")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChangeEditorMode("markdown");
+                            setMobileMenuOpen(false);
+                          }}
+                          className={`h-9 px-2 rounded-lg text-[13.5px] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                            editorMode === "markdown"
+                              ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
+                              : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                          }`}
+                        >
+                          <FileCode className="w-4 h-4 shrink-0" strokeWidth={1.7} />
+                          <span>{t("header.sourceMode")}</span>
+                        </button>
+                      </div>
+
+                      {/* 4-Tile Quick Action Grid (Pin, Star, Outline, History) */}
+                      <div className="grid grid-cols-4 gap-2">
+                        {!activeNote.trashed && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onTogglePin();
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`py-2.5 px-1 rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors ${
+                              activeNote.pinned
+                                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                                : "bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                            }`}
+                          >
+                            <Pin
+                              className="w-4.5 h-4.5"
+                              strokeWidth={1.7}
+                              fill={activeNote.pinned ? "currentColor" : "none"}
                             />
-                            <span className="truncate">{t("context.restore")}</span>
+                            <span className="text-[11.5px] font-medium truncate">
+                              {t("mobile.pinShort")}
+                            </span>
+                          </button>
+                        )}
+
+                        {!activeNote.trashed && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onToggleStar();
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`py-2.5 px-1 rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors ${
+                              activeNote.starred
+                                ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                                : "bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                            }`}
+                          >
+                            <Star
+                              className="w-4.5 h-4.5"
+                              strokeWidth={1.7}
+                              fill={activeNote.starred ? "currentColor" : "none"}
+                            />
+                            <span className="text-[11.5px] font-medium truncate">
+                              {t("mobile.starShort")}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleOutline();
+                            setMobileMenuOpen(false);
+                          }}
+                          className={`py-2.5 px-1 rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors ${
+                            outlineVisible
+                              ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                              : "bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                          }`}
+                        >
+                          <ListTree className="w-4.5 h-4.5" strokeWidth={1.7} />
+                          <span className="text-[11.5px] font-medium truncate">
+                            {t("mobile.outlineShort")}
                           </span>
                         </button>
-                      )}
-                      {handleDeletePermanently && (
+
                         <button
                           type="button"
-                          role="menuitem"
                           onClick={() => {
-                            handleDeletePermanently();
+                            onToggleHistory();
                             setMobileMenuOpen(false);
                           }}
-                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
+                          className={`py-2.5 px-1 rounded-xl flex flex-col items-center justify-center gap-1.5 transition-colors ${
+                            historyVisible
+                              ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                              : "bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                          }`}
                         >
-                          <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-                          <span className="truncate">{t("context.deletePermanently")}</span>
+                          <History className="w-4.5 h-4.5" strokeWidth={1.7} />
+                          <span className="text-[11.5px] font-medium truncate">
+                            {t("mobile.historyShort")}
+                          </span>
                         </button>
+                      </div>
+
+                      {/* Organize & Privacy Rows */}
+                      {!activeNote.trashed && (
+                        <div className="rounded-2xl bg-light-surface-container-low/75 dark:bg-dark-surface-container-low/75 p-1 flex flex-col">
+                          {flattenedFolders.length > 0 && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => setMobileMoveOpen((v) => !v)}
+                                className={mobileRowClass}
+                              >
+                                <span className="flex items-center gap-2.5 min-w-0">
+                                  <Folder className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                                  <span className="truncate">
+                                    {folderName || t("header.moveToFolder")}
+                                  </span>
+                                </span>
+                                <ChevronDown
+                                  className={`w-4 h-4 shrink-0 opacity-60 transition-transform ${
+                                    mobileMoveOpen ? "rotate-180" : ""
+                                  }`}
+                                />
+                              </button>
+                              {mobileMoveOpen && (
+                                <div className="my-1 ml-4 pl-2 border-l border-light-outline-variant dark:border-dark-outline-variant max-h-44 overflow-y-auto flex flex-col gap-0.5">
+                                  {flattenedFolders.map(({ folder, depth }) => {
+                                    const isCurrent = folder.id === activeNote.folderId;
+                                    return (
+                                      <button
+                                        key={folder.id}
+                                        type="button"
+                                        style={{ paddingLeft: `${8 + Math.min(depth, 3) * 12}px` }}
+                                        onClick={() => {
+                                          if (!isCurrent) onMoveToFolder(folder.id);
+                                          setMobileMoveOpen(false);
+                                          setMobileMenuOpen(false);
+                                        }}
+                                        className={`w-full pr-2.5 py-2.5 rounded-lg text-left text-[13.5px] flex items-center justify-between gap-1.5 ${
+                                          isCurrent
+                                            ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                                        }`}
+                                      >
+                                        <span className="truncate">{folder.name}</span>
+                                        {isCurrent && <Check className="w-4 h-4 shrink-0" />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {onManageTags && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onManageTags();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileRowClass}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <Hash className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                                <span className="truncate">{t("mobile.manageTags")}</span>
+                              </span>
+                            </button>
+                          )}
+
+                          {onDuplicateNote && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDuplicateNote();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileRowClass}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <Copy className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                                <span className="truncate">{t("context.duplicate")}</span>
+                              </span>
+                            </button>
+                          )}
+
+                          {activeNote.isPrivate && onLockNote && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onLockNote();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileRowClass}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <Lock
+                                  className="w-4.5 h-4.5 shrink-0 text-office-blue dark:text-dark-primary"
+                                  strokeWidth={1.65}
+                                />
+                                <span className="truncate">{t("header.lockNow")}</span>
+                              </span>
+                            </button>
+                          )}
+
+                          {onTogglePrivate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onTogglePrivate();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileRowClass}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                {activeNote.isPrivate ? (
+                                  <LockOpen className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                                ) : (
+                                  <Lock className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                                )}
+                                <span className="truncate">
+                                  {activeNote.isPrivate
+                                    ? t("context.removePrivate")
+                                    : t("context.makePrivate")}
+                                </span>
+                              </span>
+                            </button>
+                          )}
+
+                          {activeNote.isPrivate && hasVaultPassword && onChangeVaultPassword && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onChangeVaultPassword();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileRowClass}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <KeyRound className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                                <span className="truncate">{t("header.changeVaultPassword")}</span>
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Export & Copy Group */}
+                      <div className="rounded-2xl bg-light-surface-container-low/75 dark:bg-dark-surface-container-low/75 p-1 flex flex-col">
+                        <div className="px-3.5 pt-2 pb-1 text-[11px] font-medium text-light-outline dark:text-dark-outline select-none">
+                          {t("mobile.exportSection")}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onExportMarkdown();
+                            setMobileMenuOpen(false);
+                          }}
+                          className={mobileRowClass}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Download className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                            <span className="truncate">{t("export.markdown")}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleExportHtmlAction();
+                            setMobileMenuOpen(false);
+                          }}
+                          className={mobileRowClass}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <FileCode2 className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                            <span className="truncate">{t("export.html")}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleCopyRichTextAction();
+                            setMobileMenuOpen(false);
+                          }}
+                          className={mobileRowClass}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Copy className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                            <span className="truncate">{t("export.copyRichText")}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleCopyMarkdownAction();
+                            setMobileMenuOpen(false);
+                          }}
+                          className={mobileRowClass}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Code2 className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                            <span className="truncate">{t("export.copyMarkdown")}</span>
+                          </span>
+                        </button>
+                        {onImportMarkdown && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onImportMarkdown();
+                              setMobileMenuOpen(false);
+                            }}
+                            className={mobileRowClass}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <FileUp className="w-4.5 h-4.5 shrink-0 opacity-75" strokeWidth={1.65} />
+                              <span className="truncate">{t("sidebar.importAria")}</span>
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Destructive / Trash Group */}
+                      {activeNote.trashed ? (
+                        <div className="rounded-2xl bg-light-surface-container-low/75 dark:bg-dark-surface-container-low/75 p-1 flex flex-col">
+                          {onRestoreNote && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onRestoreNote();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileRowClass}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <RotateCcw
+                                  className="w-4.5 h-4.5 shrink-0 text-office-blue dark:text-dark-primary"
+                                  strokeWidth={1.65}
+                                />
+                                <span className="truncate">{t("context.restore")}</span>
+                              </span>
+                            </button>
+                          )}
+                          {handleDeletePermanently && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleDeletePermanently();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileDangerRowClass}
+                            >
+                              <Trash2 className="w-4.5 h-4.5 shrink-0" strokeWidth={1.65} />
+                              <span className="truncate">{t("context.deletePermanently")}</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        handleMoveToTrash && (
+                          <div className="rounded-2xl bg-light-surface-container-low/75 dark:bg-dark-surface-container-low/75 p-1 flex flex-col">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleMoveToTrash();
+                                setMobileMenuOpen(false);
+                              }}
+                              className={mobileDangerRowClass}
+                            >
+                              <Trash2 className="w-4.5 h-4.5 shrink-0" strokeWidth={1.65} />
+                              <span className="truncate">{t("context.moveToTrash")}</span>
+                            </button>
+                          </div>
+                        )
                       )}
                     </>
-                  ) : (
-                    handleMoveToTrash && (
-                      <>
-                        <div className="h-px my-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            handleMoveToTrash();
-                            setMobileMenuOpen(false);
-                          }}
-                          className="w-full px-3 py-2.5 rounded-lg text-left text-[14px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none"
-                        >
-                          <Trash2 className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-                          <span className="truncate">{t("context.moveToTrash")}</span>
-                        </button>
-                      </>
-                    )
                   )}
-
-                  {/* Document Stats Footer */}
-                  <div className="mt-1 pt-2 px-3 pb-1 border-t border-light-outline-variant dark:border-dark-outline-variant font-mono text-[11.5px] tabular-nums text-light-outline dark:text-dark-outline select-none">
-                    {t("header.wordCountReadTime", {
-                      words: wordCount,
-                      minutes: readingMinutes,
-                    })}
-                  </div>
-                </>
-              )}
+                </div>
+              </div>
             </div>,
             document.body
           )}
