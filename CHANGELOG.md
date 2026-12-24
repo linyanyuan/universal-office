@@ -5,6 +5,22 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-24
+
+### Added
+- **In-App Problem Feedback & Sanitized Diagnostic Logs**:
+  - Added a minimalist **Feedback & Support** section in System Settings (and Mobile "My" hub) aligned with native `SettingsPrimitives`, supporting 5 categories (`Bug`, `Feature`, `Extension`, `AI & Sync`, `Developer SDK`), dynamic plugin/SDK fields, one-click reproduction templates, up to 3 client-compressed screenshots, optional private contact, Markdown report copy, local `.txt` diagnostic export, and persistent ticket receipt history.
+  - Added pure-Rust rolling diagnostic logging (`crates/office-core/src/diagnostics.rs`), panic hook capture, frontend runtime error ring buffer (`src/runtime/errorBuffer.ts`), and unified `<REDACTED>` / `<HOME>` privacy sanitization at write-time & pre-submission with an interactive Log Preview modal and strict HTTPS official-gateway SSRF allowlist.
+  - Extended Cloudflare Worker gateway (`POST /v1/feedback`, `GET/POST /v1/admin/feedback`) with D1 persistence (`feedback_reports`), per-device rate limiting, and best-effort GitHub Issue sync (keeping user contact & raw screenshots strictly private in D1).
+
+### Changed
+- **Built-in Notes Mobile UI/UX Overhaul (`com.uoffice.notes`)**:
+  - Replaced the crushed desktop split-pane Template Picker on mobile with a native two-step Bottom Sheet (2-column template gallery + full-width Markdown structure preview).
+  - Re-architected `MobileNotesList` with safe-area top padding, two-layer navigation (fixed system views + dedicated horizontal folder chips), quick sort toggle, Markdown/text import button, pinned vs. regular grouped cards, and subfolder creation inside the Folder Manager sheet.
+  - Upgraded note context menu, document header overflow menu (4-tile quick grid), outline panel, and private lock modal to native Bottom Sheets with full Android hardware back-button interception (`host:mobile-back`); enhanced mobile editor formatting bar with Italic, Strikethrough, and Insert Image plus responsive in-note Find/Replace bar.
+- **Developer Marketplace Mobile-First Prompt & Starter Templates**:
+  - Strengthened AI prompt generators (`aiPluginPromptBuilder.ts`, `docs/ai-plugin-prompt-template.md`, and `templates/plugin-starter/src/StarterView.tsx`) with explicit mobile adaptation rules (L0/L1/L2 `mobileTab` guidance, Bottom Sheets, `40–44px` touch targets, `MobileShell` safe-area ownership, `host:mobile-back` / `host:mobile-immersive`, mobile-scannable Skill output, and vertical-screen Theme `artwork` constraints).
+
 ## [0.3.1] - 2026-12-24
 
 ### Added
