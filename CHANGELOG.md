@@ -5,6 +5,18 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-25
+
+### Security & Networking
+- **Sandboxed Plugin HTTP Proxy Hardening (`ctx.net.fetch`)**:
+  - Updated Rust `LlmProxy::proxy_fetch` to strictly disable silent HTTP 30x redirects (`build_http_client_no_redirect`), preventing open-redirect bypass of `has_net_permission` host allowlists and cross-origin `Authorization` header leakage, while always bypassing system proxies for loopback (`127.0.0.1` / `localhost` / `::1`) companion endpoints; added unit test coverage in `office-core`.
+  - Hardened browser preview fallback (`tauriBridge.netProxyFetch`) to reject native loopback `/v1/lan` control requests and enforce `redirect: "error"` + `credentials: "omit"` on authenticated or `/v1` calls.
+
+### Changed
+- **Wildcard & Custom Self-Hosted Network Permission Alignment**:
+  - Aligned `packages/plugin-sdk/manifest.schema.json` and `scripts/uoffice-plugin-cli.mjs` with Rust `has_net_permission` to validate `net:http:*` and `net:http:*.domain` patterns for plugins supporting user-configured self-hosted relays/services.
+  - Updated `permissionLabels.ts` to display an explicit high-risk bilingual explanation for `net:http:*` (custom/any domain access) and subdomain scopes during plugin installation and permission audit.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added
