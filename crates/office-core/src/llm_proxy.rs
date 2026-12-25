@@ -985,7 +985,18 @@ impl LlmProxy {
         let http_method = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| AppError::Validation(format!("Invalid HTTP method: {method}")))?;
 
-        let mut req_builder = self.client.request(http_method, parsed);
+        // Sandboxed plugin HTTP requests must never silently follow redirects (which could
+        // bypass `has_net_permission` host allowlists or leak `Authorization` headers across
+        // origins), and loopback control requests must always bypass any system proxy.
+        let is_loopback = parsed
+            .host_str()
+            .map(|h| {
+                let lower = h.to_ascii_lowercase();
+                matches!(lower.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]")
+            })
+            .unwrap_or(false);
+        let client = build_http_client_no_redirect(30, is_loopback)?;
+        let mut req_builder = client.request(http_method, parsed);
 
         if let Some(hdrs) = headers {
             let mut hmap = HeaderMap::new();
@@ -2375,5 +2386,55 @@ fn drain_valid_utf8(buf: &mut Vec<u8>) -> String {
                 String::new()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod proxy_fetch_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn proxy_fetch_does_not_follow_redirects_and_uses_loopback_direct() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 302 Found\r\nLocation: https://evil.example.invalid/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "uoffice-proxy-fetch-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let storage = Arc::new(Storage::new(&dir).expect("storage"));
+        let proxy = LlmProxy::new(storage).expect("llm proxy");
+
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".to_string(), "Bearer test-secret-token".to_string());
+
+        let res = proxy
+            .proxy_fetch(
+                &format!("http://127.0.0.1:{port}/v1"),
+                "POST",
+                Some(headers),
+                Some("{\"op\":\"status\"}".to_string()),
+            )
+            .await
+            .expect("proxy_fetch should return 302 without following");
+
+        assert_eq!(res.status, 302);
+        assert_eq!(
+            res.headers.get("location").map(String::as_str),
+            Some("https://evil.example.invalid/steal")
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

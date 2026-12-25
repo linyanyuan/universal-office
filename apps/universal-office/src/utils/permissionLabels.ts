@@ -183,6 +183,32 @@ export function describePermission(
 
   if (raw.startsWith("net:http:") || raw.startsWith("net:https:")) {
     const domain = raw.replace(/^net:https?:/, "").trim() || raw;
+    if (domain === "*") {
+      return {
+        raw,
+        title: isEn
+          ? "Network Access: Custom / Any Domain (*)"
+          : "访问自定义网络地址（支持自托管域名）",
+        detail: isEn
+          ? "Allows connecting to plugin-configured or user-supplied HTTPS/HTTP domains (e.g. self-hosted relays). Host blocks automatic redirects to protect credentials."
+          : "允许连接插件内置或用户自行配置的网络域名（例如自托管中转服务）；宿主仍禁止自动重定向以保护凭据。",
+        risk: "high",
+        riskLabel: isEn ? "High Risk · Any Network" : "高风险 · 自定义联网",
+        category: "network",
+      };
+    }
+    if (domain.startsWith("*.")) {
+      return {
+        raw,
+        title: isEn ? `Network Access: ${domain}` : `访问子域名范围 ${domain}`,
+        detail: isEn
+          ? "Only allowed to connect to this domain and its subdomains; other hosts are blocked"
+          : "仅允许连接该域名及其子域名，无法访问其他任意网站",
+        risk: "high",
+        riskLabel: isEn ? "Network" : "联网权限",
+        category: "network",
+      };
+    }
     return {
       raw,
       title: isEn ? `Network Access: ${domain}` : `访问网络地址 ${domain}`,

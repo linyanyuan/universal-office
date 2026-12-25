@@ -3146,7 +3146,22 @@ export const tauriBridge = {
         body: init?.body,
       },
       async () => {
+        const target = new URL(url);
+        const isLoopback =
+          target.hostname === "127.0.0.1" ||
+          target.hostname === "localhost" ||
+          target.hostname === "[::1]";
+        if (target.pathname === "/v1/lan" && isLoopback) {
+          throw new Error("Native loopback control required");
+        }
+        const hasAuthHeader = Object.keys(init?.headers ?? {}).some((k) => {
+          const lower = k.toLowerCase();
+          return lower === "authorization" || lower === "proxy-authorization";
+        });
         const resp = await fetch(url, {
+          ...(hasAuthHeader || target.pathname === "/v1"
+            ? { redirect: "error" as const, credentials: "omit" as const }
+            : {}),
           method: init?.method ?? "GET",
           headers: init?.headers,
           body: init?.body,

@@ -243,7 +243,7 @@ const STATIC_PERMISSIONS = new Set([
 
 const PERMISSION_PATTERNS = [
   /^files:\.[a-zA-Z0-9]+(,\.[a-zA-Z0-9]+)*$/,
-  /^net:http:[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/,
+  /^net:http:(\*|(\*\.)?[a-zA-Z0-9.-]+(:[0-9]{1,5})?)$/,
   /^cross-plugin:[a-z0-9][a-z0-9.-]{1,62}:(read|write|\*)$/,
 ];
 

@@ -357,8 +357,8 @@
             "description": "File extension scope permission, e.g. 'files:.md,.markdown'."
           },
           {
-            "pattern": "^net:http:[a-zA-Z0-9.-]+(:[0-9]{1,5})?$",
-            "description": "Rust-proxied HTTP allowlist domain, e.g. 'net:http:api.example.com'."
+            "pattern": "^net:http:(\\*|(\\*\\.)?[a-zA-Z0-9.-]+(:[0-9]{1,5})?)$",
+            "description": "Rust-proxied HTTP allowlist domain (e.g. 'net:http:api.example.com', 'net:http:*.example.com', or 'net:http:*' for user-configured self-hosted endpoints)."
           },
           {
             "pattern": "^cross-plugin:[a-z0-9][a-z0-9.-]{1,62}:(read|write|\\*)$",
