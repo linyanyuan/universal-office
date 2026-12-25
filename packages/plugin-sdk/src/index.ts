@@ -324,6 +324,15 @@ export interface OverlayAPI {
   updateParams?(id: string, params: Record<string, unknown>): Promise<void>;
 }
 
+export interface OpenAiSidebarOptions {
+  /**
+   * When `false`, pre-fills `initialPrompt` into the AI Assistant composer and
+   * focuses the input without sending immediately, letting the user add or edit
+   * instructions first. Defaults to `true` for backward compatibility.
+   */
+  autoSend?: boolean;
+}
+
 export interface UIAPI {
   toast(message: string, variant?: "info" | "success" | "warning" | "error"): void;
   confirm(options: {
@@ -332,7 +341,7 @@ export interface UIAPI {
     destructive?: boolean;
   }): Promise<boolean>;
   registerCommand(id: string, handler: () => void | Promise<void>): Disposable;
-  openAiSidebar(initialPrompt?: string): void;
+  openAiSidebar(initialPrompt?: string, options?: OpenAiSidebarOptions): void;
   openView(pluginId: string, viewId?: string, params?: Record<string, unknown>): void;
   getTheme(): ThemeMode;
   onThemeChange(cb: (theme: ThemeMode) => void): Disposable;

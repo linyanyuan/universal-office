@@ -749,6 +749,7 @@ export function AiSidebar() {
   const isStreaming = useAiStore((s) => s.isStreaming);
   const activeContext = useAiStore((s) => s.activeContext);
   const draftPrompt = useAiStore((s) => s.draftPrompt);
+  const composerFocusRequestId = useAiStore((s) => s.composerFocusRequestId);
   const attachedContexts = useAiStore((s) => s.attachedContexts);
   const chatSettings = useAiStore((s) => s.chatSettings);
 
@@ -756,6 +757,9 @@ export function AiSidebar() {
   const setForceVaultSearch = useAiStore((s) => s.setForceVaultSearch);
   const setSelectedModelValue = useAiStore((s) => s.setSelectedModelValue);
   const setDraftPrompt = useAiStore((s) => s.setDraftPrompt);
+  const consumeComposerFocusRequest = useAiStore(
+    (s) => s.consumeComposerFocusRequest
+  );
   const createNewSession = useAiStore((s) => s.createNewSession);
   const switchSession = useAiStore((s) => s.switchSession);
   const deleteSession = useAiStore((s) => s.deleteSession);
@@ -946,6 +950,21 @@ export function AiSidebar() {
     const nextHeight = Math.min(Math.max(el.scrollHeight, 54), 160);
     el.style.height = `${nextHeight}px`;
   }, [draftPrompt, copilotOpen]);
+
+  // Focus composer and move cursor to the end when a plugin pre-fills a draft
+  useEffect(() => {
+    if (!copilotOpen || composerFocusRequestId === 0) return;
+    const rafId = requestAnimationFrame(() => {
+      consumeComposerFocusRequest();
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [copilotOpen, composerFocusRequestId, consumeComposerFocusRequest]);
 
   // Close composer popovers on outside click
   useEffect(() => {

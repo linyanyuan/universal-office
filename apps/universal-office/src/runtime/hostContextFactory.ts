@@ -8,6 +8,7 @@ import type {
   InlineAiRequest,
   InlineAiResult,
   LocaleCode,
+  OpenAiSidebarOptions,
   OpenedFileHandle,
   OverlayWindowBounds,
   OverlayWindowOptions,
@@ -28,7 +29,7 @@ export interface HostContextCallbacks {
     description: string;
     destructive?: boolean;
   }): Promise<boolean>;
-  openAiSidebar(initialPrompt?: string): void;
+  openAiSidebar(initialPrompt?: string, options?: OpenAiSidebarOptions): void;
   openView(pluginId: string, viewId?: string, params?: Record<string, unknown>): void;
   registerCommand(
     pluginId: string,
@@ -311,8 +312,8 @@ export function createHostContext(
       registerCommand(id, handler) {
         return trackDisposable(callbacks.registerCommand(pluginId, id, handler));
       },
-      openAiSidebar(initialPrompt) {
-        callbacks.openAiSidebar(initialPrompt);
+      openAiSidebar(initialPrompt, options) {
+        callbacks.openAiSidebar(initialPrompt, options);
       },
       openView(targetPluginId, viewId, params) {
         callbacks.openView(targetPluginId, viewId, params);

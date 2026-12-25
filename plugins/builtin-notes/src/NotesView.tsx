@@ -1880,47 +1880,46 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const handleAskAi = useCallback(
     (
-      targetNote: NoteRecord | null,
+      _targetNote: NoteRecord | null,
       targetLocked: boolean,
       selectedText: string,
-      instruction?: string
+      instruction?: string,
+      generatedText?: string
     ) => {
       if (targetLocked) {
         ctx.ui.toast(nt("toast.unlockBeforeAi"), "warning");
         return;
       }
       const trimmed = selectedText.trim();
-      const trimmedInstruction = instruction?.trim();
-      if (!trimmed) {
-        ctx.ui.openAiSidebar(trimmedInstruction || undefined);
-        return;
+      const trimmedInstruction = instruction?.trim() || "";
+      const trimmedGenerated = generatedText?.trim() || "";
+
+      const sections: string[] = [];
+      if (trimmed) {
+        const quoted = trimmed.replace(/\r?\n/g, "\n> ");
+        sections.push(`> ${quoted}`);
       }
-      const quoted = trimmed.replace(/\r?\n/g, "\n> ");
-      if (!targetNote) {
-        ctx.ui.openAiSidebar(
-          trimmedInstruction
-            ? nt("view.aiPromptSelectionInstruction", {
-                instruction: trimmedInstruction,
-                quoted,
-              })
-            : nt("view.aiPromptSelectionDefault", { quoted })
+      if (trimmedGenerated) {
+        sections.push(
+          `${nt("editor.inlineAiGeneratedRef")}:\n${trimmedGenerated}`
         );
-        return;
       }
-      const title = targetNote.title || nt("common.untitledNote");
       if (trimmedInstruction) {
-        ctx.ui.openAiSidebar(
-          nt("view.aiPromptNoteSelectionInstruction", {
-            title,
-            instruction: trimmedInstruction,
-            quoted,
-          })
-        );
+        sections.push(trimmedInstruction);
+      }
+
+      if (sections.length === 0) {
+        ctx.ui.openAiSidebar(undefined, { autoSend: false });
         return;
       }
-      ctx.ui.openAiSidebar(
-        nt("view.aiPromptNoteSelectionDefault", { title, quoted })
-      );
+
+      // When the user hasn't typed an instruction yet, end with a blank line so
+      // the cursor lands ready for them to describe what they want before sending.
+      const draft = trimmedInstruction
+        ? sections.join("\n\n")
+        : `${sections.join("\n\n")}\n\n`;
+
+      ctx.ui.openAiSidebar(draft, { autoSend: false });
     },
     [ctx]
   );
@@ -3004,8 +3003,14 @@ export const NotesView: React.FC<PluginViewProps> = ({
               onChange={(md) =>
                 notesStore.updateNote(paneNote.id, { content: md })
               }
-              onAskAi={(selectedText, instruction) =>
-                handleAskAi(paneNote, paneLocked, selectedText, instruction)
+              onAskAi={(selectedText, instruction, generatedText) =>
+                handleAskAi(
+                  paneNote,
+                  paneLocked,
+                  selectedText,
+                  instruction,
+                  generatedText
+                )
               }
               onRunAiInstruction={(instruction) =>
                 handleRunAiInstruction(paneNote, paneLocked, instruction)

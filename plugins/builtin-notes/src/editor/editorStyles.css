@@ -12,20 +12,51 @@
 }
 
 /* =========================================================================
-   Permanently Docked Top Formatting Ribbon
+   Floating Centered Pill Formatting Ribbon (Container-Query Adaptive)
    ========================================================================= */
+
+.uo-editor-ribbon-host {
+  container-type: inline-size;
+  container-name: uo-editor-ribbon;
+  width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: 5px 6px 3px;
+  background: transparent;
+  z-index: 20;
+}
 
 .uo-editor-ribbon {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
-  min-height: 38px;
-  padding: 5px 12px;
+  max-width: 100%;
+  min-height: 35px;
+  padding: 4px 6px;
   flex-shrink: 0;
   user-select: none;
   z-index: 20;
+}
+
+.uo-editor-ribbon-floating {
+  border-radius: 10px;
+  background: var(--uo-bg-surface);
+  border: 1px solid color-mix(in srgb, var(--uo-border) 84%, transparent);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.055), 0 1px 2px rgba(15, 23, 42, 0.035);
+  transition: padding 180ms ease, border-radius 180ms ease, box-shadow 180ms ease;
+}
+
+html.dark .uo-editor-ribbon-floating {
+  background: var(--uo-bg-elevated);
+  border-color: color-mix(in srgb, var(--uo-border) 92%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24);
+}
+
+.uo-editor-ribbon-floating.is-compact-bar {
+  width: min(100%, 820px);
 }
 
 .uo-editor-ribbon-scroll {
@@ -34,7 +65,7 @@
   flex-wrap: wrap;
   flex: 1 1 auto;
   min-width: 0;
-  column-gap: 2px;
+  column-gap: 1px;
   row-gap: 3px;
   padding: 1px 0;
 }
@@ -59,39 +90,44 @@
 .uo-editor-ribbon-right {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
-  padding-left: 8px;
+  padding-left: 4px;
   border-left: 1px solid var(--uo-border);
 }
 
 .uo-editor-toolbar-sep {
   width: 1px;
-  height: 16px;
-  margin: 0 4px;
+  height: 15px;
+  margin: 0 2px;
   background: var(--uo-border);
   flex-shrink: 0;
+  transition: margin 180ms ease, height 180ms ease;
 }
 
 .uo-editor-tb-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 1.5px;
   height: 27px;
-  min-width: 27px;
-  padding: 0 5px;
+  min-width: 24px;
+  padding: 0 3.5px;
   border: none;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--uo-text-secondary);
   font-family: var(--uo-font-sans);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, min-width 180ms ease, height 180ms ease, padding 180ms ease;
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.uo-editor-tb-btn > svg:not(.uo-tb-caret) {
+  transition: width 180ms ease, height 180ms ease;
 }
 
 .uo-editor-tb-btn:hover:not(:disabled) {
@@ -109,6 +145,216 @@
   color: var(--uo-accent);
 }
 
+.uo-editor-tb-btn.is-locked {
+  background: color-mix(in srgb, var(--uo-accent) 18%, transparent);
+  color: var(--uo-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--uo-accent) 55%, transparent);
+}
+
+.uo-editor-tb-split {
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, box-shadow 120ms ease, height 180ms ease;
+}
+
+.uo-editor-tb-split:hover {
+  background: var(--uo-bg-subtle);
+}
+
+.uo-editor-tb-split.is-active,
+.uo-editor-tb-split.is-open {
+  background: color-mix(in srgb, var(--uo-accent) 12%, transparent);
+}
+
+.uo-editor-tb-split-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--uo-text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, padding 180ms ease;
+}
+
+.uo-editor-tb-split-main:hover:not(:disabled) {
+  background: var(--uo-bg-muted);
+  color: var(--uo-text-primary);
+}
+
+.uo-editor-tb-split-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  width: 13px;
+  padding: 0;
+  border: none;
+  border-left: 1px solid transparent;
+  background: transparent;
+  color: var(--uo-text-muted);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease, width 180ms ease;
+}
+
+.uo-editor-tb-split:hover .uo-editor-tb-split-caret,
+.uo-editor-tb-split.is-open .uo-editor-tb-split-caret {
+  border-left-color: var(--uo-border);
+  color: var(--uo-text-secondary);
+}
+
+.uo-editor-tb-split-caret:hover:not(:disabled) {
+  background: var(--uo-bg-muted);
+  color: var(--uo-text-primary);
+}
+
+/* Medium editor pane (960px–1139px): Comfortable centered floating pill */
+@container uo-editor-ribbon (min-width: 960px) {
+  .uo-editor-ribbon-floating:not(.is-compact-bar) {
+    width: auto;
+    margin: 2px 0 1px;
+    padding: 5px 11px;
+    border-radius: 12px;
+    gap: 6px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-ribbon-scroll {
+    flex: 0 1 auto;
+    column-gap: 3px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-toolbar-sep {
+    margin: 0 6px;
+    height: 16px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-btn,
+  .uo-editor-ribbon-floating .uo-editor-tb-heading-btn {
+    height: 30px;
+    min-width: 30px;
+    padding: 0 6px;
+    border-radius: 7px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-btn > svg:not(.uo-tb-caret) {
+    width: 15px;
+    height: 15px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-split {
+    height: 30px;
+    border-radius: 7px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-split-main {
+    padding: 0 6px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-split-caret {
+    width: 15px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-ribbon-right {
+    padding-left: 8px;
+  }
+}
+
+/* Wide / Fullscreen editor pane (>= 1140px): Generous studio breathing room */
+@container uo-editor-ribbon (min-width: 1140px) {
+  .uo-editor-ribbon-floating:not(.is-compact-bar) {
+    width: auto;
+    margin: 5px 0 2px;
+    padding: 6px 14px;
+    border-radius: 14px;
+    gap: 8px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-ribbon-scroll {
+    column-gap: 5px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-toolbar-sep {
+    margin: 0 8px;
+    height: 17px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-btn,
+  .uo-editor-ribbon-floating .uo-editor-tb-heading-btn {
+    height: 32px;
+    min-width: 32px;
+    padding: 0 7px;
+    border-radius: 8px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-btn > svg:not(.uo-tb-caret) {
+    width: 15.5px;
+    height: 15.5px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-split {
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-split-main {
+    padding: 0 7px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-split-caret {
+    width: 16px;
+  }
+
+  .uo-editor-ribbon-floating .uo-color-letter {
+    font-size: 13px;
+  }
+
+  .uo-editor-ribbon-floating .uo-color-bar {
+    width: 15px;
+    height: 2.8px;
+  }
+
+  .uo-editor-ribbon-floating .uo-editor-tb-hn-glyph,
+  .uo-editor-ribbon-floating .uo-editor-tb-tmore-glyph {
+    font-size: 12.8px;
+  }
+}
+
+.uo-editor-tb-hn-glyph {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.uo-editor-tb-hn-glyph > span {
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.uo-editor-tb-tmore-glyph {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: flex-start;
+}
+
+.uo-editor-tb-tmore-glyph > sup {
+  font-size: 8.5px;
+  line-height: 1;
+  margin-left: 0.5px;
+  top: -0.15em;
+  position: relative;
+}
+
 .uo-editor-tb-dropdown {
   padding: 0 7px;
   gap: 4px;
@@ -122,8 +368,8 @@
 }
 
 .uo-editor-tb-heading-btn {
-  min-width: 28px;
-  padding: 0 5px;
+  min-width: 24px;
+  padding: 0 3.5px;
   font-weight: 600;
 }
 
@@ -891,6 +1137,34 @@ html.dark .uo-editor-popover {
   color: var(--uo-accent);
 }
 
+.uo-popover-shortcut {
+  margin-left: auto;
+  font-family: var(--uo-font-mono);
+  font-size: 10.5px;
+  color: var(--uo-text-muted);
+  flex-shrink: 0;
+}
+
+.uo-popover-heading-preview[data-level="1"] {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.uo-popover-heading-preview[data-level="2"] {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.uo-popover-heading-preview[data-level="3"] {
+  font-size: 12.8px;
+  font-weight: 600;
+}
+
+.uo-popover-heading-preview[data-level="4"] {
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .uo-popover-ai-item {
   width: 100%;
   display: flex;
@@ -1081,6 +1355,10 @@ html.dark .uo-editor-popover {
   caret-color: var(--uo-accent);
   word-break: break-word;
   user-select: text;
+}
+
+.uo-tiptap-editor.is-format-painting .ProseMirror {
+  cursor: crosshair;
 }
 
 .uo-tiptap-editor .ProseMirror > *:first-child {

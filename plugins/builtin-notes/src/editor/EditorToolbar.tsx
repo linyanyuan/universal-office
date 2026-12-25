@@ -10,12 +10,11 @@ import {
   Check,
   ChevronDown,
   Code,
+  Eraser,
   FileCode,
   FileCode2,
-  Heading1,
   Heading2,
   Heading3,
-  Heading4,
   Highlighter,
   ImagePlus,
   Italic,
@@ -25,10 +24,10 @@ import {
   ListOrdered,
   ListTodo,
   Minus,
+  Paintbrush,
   Pilcrow,
   Quote,
   Redo2,
-  RemoveFormatting,
   Search,
   Strikethrough,
   Subscript as SubscriptIcon,
@@ -44,11 +43,18 @@ import {
   getCalloutVariantMeta,
   normalizeCalloutVariant,
 } from "./CalloutExtension";
+import {
+  applyFormatSnapshot,
+  captureFormatSnapshot,
+  type CapturedFormatSnapshot,
+  type FormatPainterMode,
+} from "./formatPainter";
 import { useNotesI18n, type NotesMessageKey } from "../i18n";
 
 export interface EditorToolbarProps {
   ctx?: HostContext;
   editor: Editor | null;
+  noteId?: string;
   mode: "rich" | "markdown";
   readOnly?: boolean;
   layoutMode?: LayoutMode;
@@ -56,9 +62,20 @@ export interface EditorToolbarProps {
   onToggleFind: () => void;
   onRequestInsertImage: () => void;
   onInsertImageUrl: (url: string, alt?: string) => void;
+  onFormatPainterChange?: (active: boolean) => void;
 }
 
-type PopoverKind = "callout" | "textColor" | "highlight" | "link" | "image" | "table";
+type PopoverKind =
+  | "headings"
+  | "moreText"
+  | "textColor"
+  | "highlight"
+  | "lists"
+  | "blocks"
+  | "align"
+  | "link"
+  | "image"
+  | "table";
 
 interface ActivePopover {
   kind: PopoverKind;
@@ -98,6 +115,7 @@ function normalizeUrl(raw: string): string {
 export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   ctx,
   editor,
+  noteId,
   mode,
   readOnly = false,
   layoutMode = "desktop",
@@ -105,6 +123,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onToggleFind,
   onRequestInsertImage,
   onInsertImageUrl,
+  onFormatPainterChange,
 }) => {
   const isMobile = layoutMode === "mobile";
   const mobileClass = isMobile ? " uo-editor-mobile" : "";
@@ -113,6 +132,9 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   // so active mark/node states update smoothly on selection and edits.
   const [, setTick] = useState(0);
   const [popover, setPopover] = useState<ActivePopover | null>(null);
+  const [painterMode, setPainterMode] = useState<FormatPainterMode>("off");
+  const [lastTextColor, setLastTextColor] = useState<string>("#DC2626");
+  const [lastHighlightColor, setLastHighlightColor] = useState<string>("#FEF08A");
   const [linkUrl, setLinkUrl] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [tableHover, setTableHover] = useState<{ rows: number; cols: number } | null>(
@@ -125,6 +147,23 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const popoverOpenRef = useRef<boolean>(false);
+  const painterModeRef = useRef<FormatPainterMode>("off");
+  const painterSnapshotRef = useRef<CapturedFormatSnapshot | null>(null);
+  const painterActivatedAtRef = useRef<number>(0);
+
+  popoverOpenRef.current = popover !== null;
+
+  const setPainterModeSynced = useCallback((next: FormatPainterMode) => {
+    painterModeRef.current = next;
+    setPainterMode(next);
+  }, []);
+
+  const exitFormatPainter = useCallback(() => {
+    painterSnapshotRef.current = null;
+    painterActivatedAtRef.current = 0;
+    setPainterModeSynced("off");
+  }, [setPainterModeSynced]);
 
   useEffect(() => {
     if (!editor) return;
@@ -140,16 +179,177 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     setPopover(null);
   }, [mode, readOnly]);
 
+  // Exit format painter automatically if mode !== "rich", readOnly, noteId, or editor changes/destroys
+  useEffect(() => {
+    exitFormatPainter();
+    if (!editor || editor.isDestroyed) return;
+    const handleDestroy = () => exitFormatPainter();
+    editor.on("destroy", handleDestroy);
+    return () => {
+      editor.off("destroy", handleDestroy);
+    };
+  }, [editor, noteId, mode, readOnly, exitFormatPainter]);
+
+  // Toggle .is-format-painting cursor/host state on .uo-tiptap-editor and notify parent
+  const isFormatPainting = painterMode !== "off";
+  useEffect(() => {
+    onFormatPainterChange?.(isFormatPainting);
+    return () => {
+      if (isFormatPainting) {
+        onFormatPainterChange?.(false);
+      }
+    };
+  }, [isFormatPainting, onFormatPainterChange]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !isFormatPainting) return;
+    let hostEl: Element | null = null;
+    try {
+      hostEl = editor.view.dom.closest(".uo-tiptap-editor");
+    } catch {
+      return;
+    }
+    if (!hostEl) return;
+    hostEl.classList.add("is-format-painting");
+    return () => {
+      hostEl?.classList.remove("is-format-painting");
+    };
+  }, [editor, isFormatPainting]);
+
+  // Apply format snapshot on mouseup (supporting drags starting/ending in paper margins) and cancel on Escape
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || painterMode === "off") return;
+    let dom: HTMLElement;
+    try {
+      dom = editor.view.dom;
+    } catch {
+      return;
+    }
+    const paperScope = (dom.closest(".uo-paper-scroll") as HTMLElement | null) ?? dom;
+    let rafId: number | null = null;
+    let startedInPaper = false;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target.closest(
+          'input, textarea, button, select, a, [contenteditable="false"]'
+        )
+      ) {
+        startedInPaper = false;
+        return;
+      }
+      startedInPaper = true;
+    };
+
+    const handleMouseUp = (e: MouseEvent) => {
+      if (!startedInPaper || e.button !== 0) return;
+      startedInPaper = false;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const snapshot = painterSnapshotRef.current;
+        if (
+          !snapshot ||
+          editor.isDestroyed ||
+          !editor.isEditable ||
+          !editor.isFocused
+        ) {
+          return;
+        }
+        applyFormatSnapshot(editor, snapshot);
+        if (painterModeRef.current === "once") {
+          exitFormatPainter();
+        }
+      });
+    };
+
+    const handleWindowBlur = () => {
+      startedInPaper = false;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        document.querySelector(
+          '[data-shortcut-recording="true"], [aria-modal="true"]'
+        )
+      ) {
+        return;
+      }
+      const preventedOutsideEditor =
+        e.defaultPrevented && !(e.target instanceof Node && dom.contains(e.target));
+      if (e.key === "Escape" && !preventedOutsideEditor && !popoverOpenRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        exitFormatPainter();
+      }
+    };
+
+    paperScope.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      startedInPaper = false;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      paperScope.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [editor, painterMode, exitFormatPainter]);
+
+  const handleFormatPainterClick = useCallback(() => {
+    if (!editor || editor.isDestroyed) return;
+    setPopover(null);
+    const current = painterModeRef.current;
+    if (current === "off") {
+      painterSnapshotRef.current = captureFormatSnapshot(editor);
+      painterActivatedAtRef.current = Date.now();
+      setPainterModeSynced("once");
+      ctx?.ui.toast(t("toolbar.formatPainterActive"), "info");
+    } else if (current === "once") {
+      if (Date.now() - painterActivatedAtRef.current <= 350) {
+        setPainterModeSynced("locked");
+        ctx?.ui.toast(t("toolbar.formatPainterLocked"), "info");
+      } else {
+        exitFormatPainter();
+      }
+    } else {
+      exitFormatPainter();
+    }
+  }, [ctx, editor, exitFormatPainter, setPainterModeSynced, t]);
+
+  const handleFormatPainterDoubleClick = useCallback(() => {
+    if (!editor || editor.isDestroyed) return;
+    setPopover(null);
+    if (painterModeRef.current === "locked") return;
+    if (!painterSnapshotRef.current) {
+      painterSnapshotRef.current = captureFormatSnapshot(editor);
+    }
+    painterActivatedAtRef.current = Date.now();
+    setPainterModeSynced("locked");
+    ctx?.ui.toast(t("toolbar.formatPainterLocked"), "info");
+  }, [ctx, editor, setPainterModeSynced, t]);
+
   // Close popovers on outside click, Escape, or viewport resize
   useEffect(() => {
     if (!popover) return;
 
     const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
+      const target = e.target as Node | null;
+      if (!target) return;
       if (popoverRef.current?.contains(target)) return;
+      const el = target instanceof Element ? target : target.parentElement;
       if (
         toolbarRef.current?.contains(target) &&
-        (target as HTMLElement).closest?.("[data-popover-trigger]")
+        el?.closest("[data-popover-trigger]")
       ) {
         return;
       }
@@ -157,7 +357,20 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (
+        document.querySelector(
+          '[data-shortcut-recording="true"], [aria-modal="true"]'
+        )
+      ) {
+        return;
+      }
+      const insideEditor =
+        e.target instanceof Node &&
+        Boolean(editor && !editor.isDestroyed && editor.view.dom.contains(e.target));
+      const preventedOutsideEditor = e.defaultPrevented && !insideEditor;
+      if (e.key === "Escape" && !preventedOutsideEditor) {
+        e.preventDefault();
+        e.stopPropagation();
         setPopover(null);
       }
     };
@@ -172,7 +385,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleResize);
     };
-  }, [popover]);
+  }, [popover, editor]);
 
   useEffect(() => {
     if (popover?.kind === "link") {
@@ -297,11 +510,203 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
 
     let content: React.ReactNode = null;
 
-    if (popover.kind === "callout" && editor) {
+    if (popover.kind === "headings" && editor) {
+      const isParagraph =
+        editor.isActive("paragraph") && !editor.isActive("heading");
+      const headingItems: Array<{
+        level: 1 | 2 | 3 | 4;
+        labelKey: NotesMessageKey;
+        shortcut: string;
+      }> = [
+        { level: 1, labelKey: "toolbar.h1", shortcut: "#" },
+        { level: 2, labelKey: "toolbar.h2", shortcut: "##" },
+        { level: 3, labelKey: "toolbar.h3", shortcut: "###" },
+        { level: 4, labelKey: "toolbar.h4", shortcut: "####" },
+      ];
+      content = (
+        <div className="uo-popover-menu" style={{ width: 204 }}>
+          <button
+            type="button"
+            className={`uo-popover-item ${isParagraph ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().setParagraph().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <Pilcrow className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px] leading-tight">
+              {t("toolbar.body")}
+            </span>
+            <span className="uo-popover-shortcut">Ctrl+Alt+0</span>
+            {isParagraph && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+          <div className="uo-popover-divider my-1" />
+          {headingItems.map((item) => {
+            const isActive = editor.isActive("heading", { level: item.level });
+            return (
+              <button
+                key={item.level}
+                type="button"
+                className={`uo-popover-item ${isActive ? "is-active" : ""}`}
+                onMouseDown={preventFocusLoss}
+                onClick={() => {
+                  editor
+                    .chain()
+                    .focus()
+                    .toggleHeading({ level: item.level })
+                    .run();
+                  setPopover(null);
+                }}
+              >
+                <span
+                  className="uo-popover-heading-preview flex-1 text-left"
+                  data-level={item.level}
+                >
+                  {t(item.labelKey)}
+                </span>
+                <span className="uo-popover-shortcut">{item.shortcut}</span>
+                {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      );
+    } else if (popover.kind === "moreText" && editor) {
+      const isCode = editor.isActive("code");
+      const isSuperscript = editor.isActive("superscript");
+      const isSubscript = editor.isActive("subscript");
+      content = (
+        <div className="uo-popover-menu" style={{ width: 192 }}>
+          <button
+            type="button"
+            className={`uo-popover-item ${isCode ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().toggleCode().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <Code className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.inlineCode")}
+            </span>
+            {isCode && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+          <button
+            type="button"
+            className={`uo-popover-item ${isSuperscript ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().toggleSuperscript().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <SuperscriptIcon className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.superscript")}
+            </span>
+            {isSuperscript && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+          <button
+            type="button"
+            className={`uo-popover-item ${isSubscript ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().toggleSubscript().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <SubscriptIcon className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.subscript")}
+            </span>
+            {isSubscript && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+        </div>
+      );
+    } else if (popover.kind === "lists" && editor) {
+      const isBullet = editor.isActive("bulletList");
+      const isOrdered = editor.isActive("orderedList");
+      content = (
+        <div className="uo-popover-menu" style={{ width: 184 }}>
+          <button
+            type="button"
+            className={`uo-popover-item ${isBullet ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().toggleBulletList().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <List className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.bulletList")}
+            </span>
+            <span className="uo-popover-shortcut">-</span>
+            {isBullet && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+          <button
+            type="button"
+            className={`uo-popover-item ${isOrdered ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().toggleOrderedList().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <ListOrdered className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.orderedList")}
+            </span>
+            <span className="uo-popover-shortcut">1.</span>
+            {isOrdered && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+        </div>
+      );
+    } else if (popover.kind === "blocks" && editor) {
+      const isBlockquote = editor.isActive("blockquote");
       const inCallout = editor.isActive("callout");
       content = (
-        <div className="uo-popover-menu" style={{ width: 224 }}>
-          <div className="uo-popover-title px-2 pt-1 pb-0.5">{t("toolbar.insertCallout")}</div>
+        <div className="uo-popover-menu" style={{ width: 228 }}>
+          <div className="uo-popover-title px-2 pt-1 pb-0.5">
+            {t("toolbar.blocksMenu")}
+          </div>
+          <button
+            type="button"
+            className={`uo-popover-item ${isBlockquote ? "is-active" : ""}`}
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().toggleBlockquote().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <Quote className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.blockquote")}
+            </span>
+            <span className="uo-popover-shortcut">&gt;</span>
+            {isBlockquote && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+
+          <div className="uo-popover-divider my-1" />
+          <div className="uo-popover-title px-2 pt-0.5 pb-0.5">
+            {t("toolbar.calloutGroupTitle")}
+          </div>
           {CALLOUT_VARIANT_ORDER.map((variant) => {
             const item = getCalloutVariantMeta(variant, locale);
             const Icon = item.icon;
@@ -338,21 +743,91 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             );
           })}
           {inCallout && (
-            <>
-              <div className="uo-popover-divider my-1" />
-              <button
-                type="button"
-                className="uo-popover-footer-btn"
-                onMouseDown={preventFocusLoss}
-                onClick={() => {
-                  editor.chain().focus().lift("callout").run();
-                  setPopover(null);
-                }}
-              >
-                {t("toolbar.convertToParagraph")}
-              </button>
-            </>
+            <button
+              type="button"
+              className="uo-popover-footer-btn mt-1"
+              onMouseDown={preventFocusLoss}
+              onClick={() => {
+                editor.chain().focus().lift("callout").run();
+                setPopover(null);
+              }}
+            >
+              {t("toolbar.convertToParagraph")}
+            </button>
           )}
+
+          <div className="uo-popover-divider my-1" />
+          <button
+            type="button"
+            className="uo-popover-item"
+            onMouseDown={preventFocusLoss}
+            onClick={() => {
+              editor.chain().focus().setHorizontalRule().run();
+              setPopover(null);
+            }}
+          >
+            <span className="uo-popover-item-icon">
+              <Minus className="w-3.5 h-3.5" />
+            </span>
+            <span className="flex-1 text-left text-[12.5px]">
+              {t("toolbar.hr")}
+            </span>
+            <span className="uo-popover-shortcut">---</span>
+          </button>
+        </div>
+      );
+    } else if (popover.kind === "align" && editor) {
+      const isCenter = editor.isActive({ textAlign: "center" });
+      const isRight = editor.isActive({ textAlign: "right" });
+      const isLeft =
+        editor.isActive({ textAlign: "left" }) || (!isCenter && !isRight);
+      const alignItems: Array<{
+        value: "left" | "center" | "right";
+        labelKey: NotesMessageKey;
+        Icon: typeof AlignLeft;
+        isActive: boolean;
+      }> = [
+        {
+          value: "left",
+          labelKey: "toolbar.alignLeft",
+          Icon: AlignLeft,
+          isActive: isLeft,
+        },
+        {
+          value: "center",
+          labelKey: "toolbar.alignCenter",
+          Icon: AlignCenter,
+          isActive: isCenter,
+        },
+        {
+          value: "right",
+          labelKey: "toolbar.alignRight",
+          Icon: AlignRight,
+          isActive: isRight,
+        },
+      ];
+      content = (
+        <div className="uo-popover-menu" style={{ width: 172 }}>
+          {alignItems.map(({ value, labelKey, Icon, isActive }) => (
+            <button
+              key={value}
+              type="button"
+              className={`uo-popover-item ${isActive ? "is-active" : ""}`}
+              onMouseDown={preventFocusLoss}
+              onClick={() => {
+                editor.chain().focus().setTextAlign(value).run();
+                setPopover(null);
+              }}
+            >
+              <span className="uo-popover-item-icon">
+                <Icon className="w-3.5 h-3.5" />
+              </span>
+              <span className="flex-1 text-left text-[12.5px]">
+                {t(labelKey)}
+              </span>
+              {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+            </button>
+          ))}
         </div>
       );
     } else if (popover.kind === "textColor" && editor) {
@@ -377,6 +852,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                     if (item.value === null) {
                       editor.chain().focus().unsetColor().run();
                     } else {
+                      setLastTextColor(item.value);
                       editor.chain().focus().setColor(item.value).run();
                     }
                     setPopover(null);
@@ -421,6 +897,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                   className={`uo-color-swatch ${isSelected ? "is-selected" : ""}`}
                   onMouseDown={preventFocusLoss}
                   onClick={() => {
+                    setLastHighlightColor(item.value);
                     if (isSelected) {
                       editor.chain().focus().unsetHighlight().run();
                     } else {
@@ -613,11 +1090,21 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
 
     if (!content) return null;
 
+    const maxPopoverHeight =
+      typeof window !== "undefined"
+        ? Math.max(160, window.innerHeight - popover.top - 8)
+        : undefined;
+
     return createPortal(
       <div
         ref={popoverRef}
         className="uo-editor-popover"
-        style={{ top: popover.top, left: popover.left }}
+        style={{
+          top: popover.top,
+          left: popover.left,
+          maxHeight: maxPopoverHeight,
+          overflowY: "auto",
+        }}
       >
         {content}
       </div>,
@@ -625,13 +1112,13 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     );
   };
 
-  // Compact docked bar for Markdown source mode
+  // Compact floating pill bar for Markdown source mode
   if (mode === "markdown") {
     return (
-      <>
+      <div className={`uo-editor-ribbon-host${mobileClass}`}>
         <div
           ref={toolbarRef}
-          className={`uo-editor-ribbon${mobileClass} bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant`}
+          className={`uo-editor-ribbon uo-editor-ribbon-floating is-compact-bar${mobileClass}`}
           role="toolbar"
           aria-label={t("toolbar.mdSourceAria")}
         >
@@ -655,32 +1142,34 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             </button>
           </div>
         </div>
-      </>
+      </div>
     );
   }
 
   // Read-only rich preview bar
   if (!editor || readOnly) {
     return (
-      <div
-        ref={toolbarRef}
-        className={`uo-editor-ribbon${mobileClass} bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant`}
-        role="toolbar"
-        aria-label={t("toolbar.readOnlyAria")}
-      >
-        <div className="uo-editor-ribbon-hint">
-          <span>{t("toolbar.readOnlyMode")}</span>
-        </div>
-        <div className="uo-editor-ribbon-right">
-          <button
-            type="button"
-            className={`uo-editor-tb-btn uo-editor-tb-label-btn ${findOpen ? "is-active" : ""}`}
-            title={t("toolbar.findInNoteTooltip")}
-            onClick={onToggleFind}
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>{t("toolbar.find")}</span>
-          </button>
+      <div className={`uo-editor-ribbon-host${mobileClass}`}>
+        <div
+          ref={toolbarRef}
+          className={`uo-editor-ribbon uo-editor-ribbon-floating is-compact-bar${mobileClass}`}
+          role="toolbar"
+          aria-label={t("toolbar.readOnlyAria")}
+        >
+          <div className="uo-editor-ribbon-hint">
+            <span>{t("toolbar.readOnlyMode")}</span>
+          </div>
+          <div className="uo-editor-ribbon-right">
+            <button
+              type="button"
+              className={`uo-editor-tb-btn uo-editor-tb-label-btn ${findOpen ? "is-active" : ""}`}
+              title={t("toolbar.findInNoteTooltip")}
+              onClick={onToggleFind}
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>{t("toolbar.find")}</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -688,21 +1177,33 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
 
   return (
     <>
-      <div
-        ref={toolbarRef}
-        className={`uo-editor-ribbon${mobileClass} bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant`}
-        role="toolbar"
-        aria-label={t("toolbar.formatAria")}
-      >
+      <div className={`uo-editor-ribbon-host${mobileClass}`}>
+        <div
+          ref={toolbarRef}
+          className={`uo-editor-ribbon uo-editor-ribbon-floating${mobileClass}`}
+          role="toolbar"
+          aria-label={t("toolbar.formatAria")}
+        >
         <div
           className="uo-editor-ribbon-scroll"
+          onClickCapture={(e) => {
+            if (painterModeRef.current === "off") return;
+            const target = e.target;
+            if (
+              target instanceof Element &&
+              target.closest("button") &&
+              !target.closest("[data-format-painter-trigger]")
+            ) {
+              exitFormatPainter();
+            }
+          }}
           onScroll={() => {
             if (popover) {
               setPopover(null);
             }
           }}
         >
-          {/* Undo / Redo */}
+          {/* Group 1: History & Format Tools */}
           <button
             type="button"
             className="uo-editor-tb-btn"
@@ -723,22 +1224,41 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
+          <button
+            type="button"
+            data-format-painter-trigger="true"
+            className={`uo-editor-tb-btn ${
+              painterMode === "once"
+                ? "is-active"
+                : painterMode === "locked"
+                  ? "is-locked"
+                  : ""
+            }`}
+            title={t("toolbar.formatPainterTooltip")}
+            aria-label={t("toolbar.formatPainter")}
+            aria-pressed={painterMode !== "off"}
+            onMouseDown={preventFocusLoss}
+            onClick={handleFormatPainterClick}
+            onDoubleClick={handleFormatPainterDoubleClick}
+          >
+            <Paintbrush className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            className="uo-editor-tb-btn"
+            title={t("toolbar.clearFormatting")}
+            aria-label={t("toolbar.clearFormatting")}
+            onMouseDown={preventFocusLoss}
+            onClick={() =>
+              editor.chain().focus().unsetAllMarks().clearNodes().run()
+            }
+          >
+            <Eraser className="w-3.5 h-3.5" />
+          </button>
 
           <span className="uo-editor-toolbar-sep" aria-hidden="true" />
 
-          {/* Direct First-Class Heading & Body Controls */}
-          <button
-            type="button"
-            className={`uo-editor-tb-btn uo-editor-tb-heading-btn ${
-              editor.isActive("heading", { level: 1 }) ? "is-active" : ""
-            }`}
-            title={t("toolbar.h1Tooltip")}
-            aria-label={t("toolbar.h1")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-          >
-            <Heading1 className="w-3.5 h-3.5" />
-          </button>
+          {/* Group 2: Headings */}
           <button
             type="button"
             className={`uo-editor-tb-btn uo-editor-tb-heading-btn ${
@@ -765,35 +1285,29 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           </button>
           <button
             type="button"
-            className={`uo-editor-tb-btn uo-editor-tb-heading-btn ${
-              editor.isActive("heading", { level: 4 }) ? "is-active" : ""
-            }`}
-            title={t("toolbar.h4Tooltip")}
-            aria-label={t("toolbar.h4")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 4 }).run()}
-          >
-            <Heading4 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            className={`uo-editor-tb-btn uo-editor-tb-body-btn ${
-              editor.isActive("paragraph") && !editor.isActive("heading")
+            data-popover-trigger="headings"
+            className={`uo-editor-tb-btn uo-editor-tb-color-btn ${
+              popover?.kind === "headings" ||
+              editor.isActive("heading", { level: 1 }) ||
+              editor.isActive("heading", { level: 4 })
                 ? "is-active"
                 : ""
             }`}
-            title={t("toolbar.bodyTooltip")}
-            aria-label={t("toolbar.body")}
+            title={t("toolbar.moreHeadingsTooltip")}
+            aria-label={t("toolbar.moreHeadings")}
+            aria-expanded={popover?.kind === "headings"}
             onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().setParagraph().run()}
+            onClick={(e) => togglePopover("headings", e.currentTarget, 204)}
           >
-            <Pilcrow className="w-3 h-3 opacity-80" />
-            <span>{t("toolbar.body")}</span>
+            <span className="uo-editor-tb-hn-glyph">
+              H<span>n</span>
+            </span>
+            <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
           </button>
 
           <span className="uo-editor-toolbar-sep" aria-hidden="true" />
 
-          {/* Inline Marks */}
+          {/* Group 3: Inline Marks */}
           <button
             type="button"
             className={`uo-editor-tb-btn ${editor.isActive("bold") ? "is-active" : ""}`}
@@ -832,151 +1346,165 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           </button>
           <button
             type="button"
-            className={`uo-editor-tb-btn ${editor.isActive("code") ? "is-active" : ""}`}
-            title={t("toolbar.inlineCode")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleCode().run()}
-          >
-            <Code className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${editor.isActive("superscript") ? "is-active" : ""}`}
-            title={t("toolbar.superscript")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleSuperscript().run()}
-          >
-            <SuperscriptIcon className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${editor.isActive("subscript") ? "is-active" : ""}`}
-            title={t("toolbar.subscript")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleSubscript().run()}
-          >
-            <SubscriptIcon className="w-3.5 h-3.5" />
-          </button>
-
-          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
-
-          {/* Text Color Picker */}
-          <button
-            type="button"
-            data-popover-trigger="textColor"
+            data-popover-trigger="moreText"
             className={`uo-editor-tb-btn uo-editor-tb-color-btn ${
-              popover?.kind === "textColor" || activeTextColor ? "is-active" : ""
+              popover?.kind === "moreText" ||
+              editor.isActive("code") ||
+              editor.isActive("superscript") ||
+              editor.isActive("subscript")
+                ? "is-active"
+                : ""
             }`}
-            title={t("toolbar.textColor")}
+            title={t("toolbar.moreTextStylesTooltip")}
+            aria-label={t("toolbar.moreTextStyles")}
+            aria-expanded={popover?.kind === "moreText"}
             onMouseDown={preventFocusLoss}
-            onClick={(e) => togglePopover("textColor", e.currentTarget, 204)}
+            onClick={(e) => togglePopover("moreText", e.currentTarget, 192)}
           >
-            <span className="uo-color-glyph">
-              <span className="uo-color-letter">A</span>
-              <span
-                className="uo-color-bar"
-                style={{ backgroundColor: activeTextColor ?? "currentColor" }}
-              />
+            <span className="uo-editor-tb-tmore-glyph">
+              T<sup>2</sup>
             </span>
-            <ChevronDown className="w-2.5 h-2.5 opacity-65" />
+            <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
           </button>
 
-          {/* Highlight Color Picker */}
+          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
+
+          {/* Group 4: Split Text Color & Split Highlight */}
+          <div
+            className={`uo-editor-tb-split ${
+              popover?.kind === "textColor" ? "is-open" : ""
+            } ${activeTextColor ? "is-active" : ""}`}
+          >
+            <button
+              type="button"
+              className="uo-editor-tb-split-main"
+              title={t("toolbar.applyLastTextColor")}
+              aria-label={t("toolbar.applyLastTextColor")}
+              onMouseDown={preventFocusLoss}
+              onClick={() => {
+                if (
+                  activeTextColor?.toLowerCase() === lastTextColor.toLowerCase()
+                ) {
+                  editor.chain().focus().unsetColor().run();
+                } else {
+                  editor.chain().focus().setColor(lastTextColor).run();
+                }
+                setPopover(null);
+              }}
+            >
+              <span className="uo-color-glyph">
+                <span className="uo-color-letter">A</span>
+                <span
+                  className="uo-color-bar"
+                  style={{ backgroundColor: lastTextColor }}
+                />
+              </span>
+            </button>
+            <button
+              type="button"
+              data-popover-trigger="textColor"
+              className="uo-editor-tb-split-caret"
+              title={t("toolbar.chooseTextColor")}
+              aria-label={t("toolbar.chooseTextColor")}
+              aria-expanded={popover?.kind === "textColor"}
+              onMouseDown={preventFocusLoss}
+              onClick={(e) =>
+                togglePopover(
+                  "textColor",
+                  e.currentTarget.parentElement ?? e.currentTarget,
+                  204
+                )
+              }
+            >
+              <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
+            </button>
+          </div>
+
+          <div
+            className={`uo-editor-tb-split ${
+              popover?.kind === "highlight" ? "is-open" : ""
+            } ${isHighlightActive ? "is-active" : ""}`}
+          >
+            <button
+              type="button"
+              className="uo-editor-tb-split-main"
+              title={t("toolbar.applyLastHighlight")}
+              aria-label={t("toolbar.applyLastHighlight")}
+              onMouseDown={preventFocusLoss}
+              onClick={() => {
+                if (
+                  isHighlightActive &&
+                  activeHighlightColor?.toLowerCase() ===
+                    lastHighlightColor.toLowerCase()
+                ) {
+                  editor.chain().focus().unsetHighlight().run();
+                } else {
+                  editor
+                    .chain()
+                    .focus()
+                    .setHighlight({ color: lastHighlightColor })
+                    .run();
+                }
+                setPopover(null);
+              }}
+            >
+              <span className="uo-color-glyph">
+                <Highlighter className="w-3.5 h-3.5" />
+                <span
+                  className="uo-color-bar"
+                  style={{
+                    backgroundColor: lastHighlightColor,
+                  }}
+                />
+              </span>
+            </button>
+            <button
+              type="button"
+              data-popover-trigger="highlight"
+              className="uo-editor-tb-split-caret"
+              title={t("toolbar.chooseHighlight")}
+              aria-label={t("toolbar.chooseHighlight")}
+              aria-expanded={popover?.kind === "highlight"}
+              onMouseDown={preventFocusLoss}
+              onClick={(e) =>
+                togglePopover(
+                  "highlight",
+                  e.currentTarget.parentElement ?? e.currentTarget,
+                  196
+                )
+              }
+            >
+              <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
+            </button>
+          </div>
+
+          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
+
+          {/* Group 5: Lists, Task, Quote & Blocks, Alignment */}
           <button
             type="button"
-            data-popover-trigger="highlight"
+            data-popover-trigger="lists"
             className={`uo-editor-tb-btn uo-editor-tb-color-btn ${
-              popover?.kind === "highlight" || isHighlightActive ? "is-active" : ""
+              popover?.kind === "lists" ||
+              editor.isActive("bulletList") ||
+              editor.isActive("orderedList")
+                ? "is-active"
+                : ""
             }`}
-            title={t("toolbar.highlight")}
+            title={t("toolbar.listsMenuTooltip")}
+            aria-label={t("toolbar.listsMenu")}
+            aria-expanded={popover?.kind === "lists"}
             onMouseDown={preventFocusLoss}
-            onClick={(e) => togglePopover("highlight", e.currentTarget, 196)}
+            onClick={(e) => togglePopover("lists", e.currentTarget, 184)}
           >
-            <span className="uo-color-glyph">
-              <Highlighter className="w-3.5 h-3.5" />
-              <span
-                className="uo-color-bar"
-                style={{
-                  backgroundColor: isHighlightActive
-                    ? activeHighlightColor ?? "#FEF08A"
-                    : "transparent",
-                }}
-              />
-            </span>
-            <ChevronDown className="w-2.5 h-2.5 opacity-65" />
+            {editor.isActive("orderedList") ? (
+              <ListOrdered className="w-3.5 h-3.5" />
+            ) : (
+              <List className="w-3.5 h-3.5" />
+            )}
+            <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
           </button>
 
-          {/* Clear Formatting */}
-          <button
-            type="button"
-            className="uo-editor-tb-btn"
-            title={t("toolbar.clearFormatting")}
-            onMouseDown={preventFocusLoss}
-            onClick={() =>
-              editor.chain().focus().unsetAllMarks().clearNodes().run()
-            }
-          >
-            <RemoveFormatting className="w-3.5 h-3.5" />
-          </button>
-
-          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
-
-          {/* Alignment */}
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${
-              editor.isActive({ textAlign: "left" }) ? "is-active" : ""
-            }`}
-            title={t("toolbar.alignLeft")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().setTextAlign("left").run()}
-          >
-            <AlignLeft className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${
-              editor.isActive({ textAlign: "center" }) ? "is-active" : ""
-            }`}
-            title={t("toolbar.alignCenter")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().setTextAlign("center").run()}
-          >
-            <AlignCenter className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${
-              editor.isActive({ textAlign: "right" }) ? "is-active" : ""
-            }`}
-            title={t("toolbar.alignRight")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().setTextAlign("right").run()}
-          >
-            <AlignRight className="w-3.5 h-3.5" />
-          </button>
-
-          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
-
-          {/* Lists & Blocks */}
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${editor.isActive("bulletList") ? "is-active" : ""}`}
-            title={t("toolbar.bulletList")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
-          >
-            <List className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            className={`uo-editor-tb-btn ${editor.isActive("orderedList") ? "is-active" : ""}`}
-            title={t("toolbar.orderedList")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleOrderedList().run()}
-          >
-            <ListOrdered className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             className={`uo-editor-tb-btn ${editor.isActive("taskList") ? "is-active" : ""}`}
@@ -986,31 +1514,60 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <ListTodo className="w-3.5 h-3.5" />
           </button>
+
           <button
             type="button"
-            className={`uo-editor-tb-btn ${editor.isActive("blockquote") ? "is-active" : ""}`}
-            title={t("toolbar.blockquote")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().toggleBlockquote().run()}
-          >
-            <Quote className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            data-popover-trigger="callout"
+            data-popover-trigger="blocks"
             className={`uo-editor-tb-btn uo-editor-tb-color-btn ${
-              popover?.kind === "callout" || editor.isActive("callout")
+              popover?.kind === "blocks" ||
+              editor.isActive("blockquote") ||
+              editor.isActive("callout")
                 ? "is-active"
                 : ""
             }`}
-            title={t("toolbar.insertCalloutTooltip")}
-            aria-label={t("toolbar.insertCallout")}
+            title={t("toolbar.blocksMenuTooltip")}
+            aria-label={t("toolbar.blocksMenu")}
+            aria-expanded={popover?.kind === "blocks"}
             onMouseDown={preventFocusLoss}
-            onClick={(e) => togglePopover("callout", e.currentTarget, 224)}
+            onClick={(e) => togglePopover("blocks", e.currentTarget, 228)}
           >
-            <Lightbulb className="w-3.5 h-3.5" />
-            <ChevronDown className="w-2.5 h-2.5 opacity-65" />
+            {editor.isActive("callout") ? (
+              <Lightbulb className="w-3.5 h-3.5" />
+            ) : (
+              <Quote className="w-3.5 h-3.5" />
+            )}
+            <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
           </button>
+
+          <button
+            type="button"
+            data-popover-trigger="align"
+            className={`uo-editor-tb-btn uo-editor-tb-color-btn ${
+              popover?.kind === "align" ||
+              editor.isActive({ textAlign: "center" }) ||
+              editor.isActive({ textAlign: "right" })
+                ? "is-active"
+                : ""
+            }`}
+            title={t("toolbar.alignMenuTooltip")}
+            aria-label={t("toolbar.alignMenu")}
+            aria-expanded={popover?.kind === "align"}
+            onMouseDown={preventFocusLoss}
+            onClick={(e) => togglePopover("align", e.currentTarget, 172)}
+          >
+            {editor.isActive({ textAlign: "center" }) ? (
+              <AlignCenter className="w-3.5 h-3.5" />
+            ) : editor.isActive({ textAlign: "right" }) ? (
+              <AlignRight className="w-3.5 h-3.5" />
+            ) : (
+              <AlignLeft className="w-3.5 h-3.5" />
+            )}
+            <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
+          </button>
+
+          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
+
+          {/* Group 6: Direct Insert Controls */}
           <button
             type="button"
             className={`uo-editor-tb-btn ${editor.isActive("codeBlock") ? "is-active" : ""}`}
@@ -1022,24 +1579,12 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           </button>
           <button
             type="button"
-            className="uo-editor-tb-btn"
-            title={t("toolbar.hr")}
-            onMouseDown={preventFocusLoss}
-            onClick={() => editor.chain().focus().setHorizontalRule().run()}
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-
-          <span className="uo-editor-toolbar-sep" aria-hidden="true" />
-
-          {/* Insert: Link / Table / Image */}
-          <button
-            type="button"
             data-popover-trigger="link"
             className={`uo-editor-tb-btn ${
               popover?.kind === "link" || editor.isActive("link") ? "is-active" : ""
             }`}
             title={t("toolbar.linkTitle")}
+            aria-expanded={popover?.kind === "link"}
             onMouseDown={preventFocusLoss}
             onClick={(e) => handleOpenLinkPopover(e.currentTarget)}
           >
@@ -1053,6 +1598,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             }`}
             title={t("toolbar.insertTableTooltip")}
             aria-label={t("toolbar.insertTable")}
+            aria-expanded={popover?.kind === "table"}
             onMouseDown={preventFocusLoss}
             onClick={(e) => {
               setTableHover(null);
@@ -1060,13 +1606,14 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             }}
           >
             <Table2 className="w-3.5 h-3.5" />
-            <ChevronDown className="w-2.5 h-2.5 opacity-65" />
+            <ChevronDown className="uo-tb-caret w-2.5 h-2.5 opacity-65" />
           </button>
           <button
             type="button"
             data-popover-trigger="image"
             className={`uo-editor-tb-btn ${popover?.kind === "image" ? "is-active" : ""}`}
             title={t("toolbar.insertImage")}
+            aria-expanded={popover?.kind === "image"}
             onMouseDown={preventFocusLoss}
             onClick={(e) => {
               setImageUrl("");
@@ -1089,6 +1636,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <Search className="w-3.5 h-3.5" />
           </button>
+        </div>
         </div>
       </div>
 

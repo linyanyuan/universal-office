@@ -266,7 +266,7 @@ export interface UIAPI {
   toast(message: string, variant?: "info" | "success" | "warning" | "error"): void;
   confirm(options: { title: string; description: string; destructive?: boolean }): Promise<boolean>;
   registerCommand(id: string, handler: () => void | Promise<void>): Disposable;
-  openAiSidebar(initialPrompt?: string): void;
+  openAiSidebar(initialPrompt?: string, options?: { autoSend?: boolean }): void;
   getTheme(): "light" | "dark";
   onThemeChange(cb: (theme: "light" | "dark") => void): Disposable;
 }

@@ -89,7 +89,19 @@ pub fn run() {
         .with(DiagnosticLogLayer)
         .try_init();
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if argv.iter().any(|arg| arg == "--minimized") {
+                return;
+            }
+            tray::show_and_focus_main_window(app);
+        }));
+    }
+
+    builder
         .register_uri_scheme_protocol("uplugin", protocol::handle_uplugin_request)
         .setup(|app| {
             let default_dir = app

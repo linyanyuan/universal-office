@@ -213,11 +213,23 @@ export function App() {
         useWorkspaceStore.getState().addToast(message, variant),
       confirm: (options) =>
         useWorkspaceStore.getState().requestConfirm(options),
-      openAiSidebar: (initialPrompt) => {
+      openAiSidebar: (initialPrompt, options) => {
         useWorkspaceStore.getState().setCopilotOpen(true);
-        if (initialPrompt && initialPrompt.trim()) {
-          void agentRuntime.sendMessage(initialPrompt.trim());
+        const trimmed = initialPrompt?.trim();
+        if (!trimmed) {
+          if (options?.autoSend === false) {
+            useAiStore.getState().requestComposerFocus();
+          }
+          return;
         }
+        if (options?.autoSend === false) {
+          const aiState = useAiStore.getState();
+          aiState.setAttachActiveContext(true);
+          aiState.prefillDraftPrompt(initialPrompt!);
+          void agentRuntime.refreshActiveContext();
+          return;
+        }
+        void agentRuntime.sendMessage(trimmed);
       },
       openView: (pluginId, viewId, params) => {
         useWorkspaceStore.getState().openPluginView(pluginId, viewId, params);

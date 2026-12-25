@@ -531,7 +531,7 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
       toast(message: string, variant?: "info" | "success" | "warning" | "error"): void;
       confirm(options: { title: string; description: string; destructive?: boolean }): Promise<boolean>;
       registerCommand(id: string, handler: () => void | Promise<void>): Disposable;
-      openAiSidebar(initialPrompt?: string): void;
+      openAiSidebar(initialPrompt?: string, options?: { autoSend?: boolean }): void;
       openView(pluginId: string, viewId?: string, params?: Record<string, unknown>): void;
       getTheme(): ThemeMode;
       onThemeChange(cb: (theme: ThemeMode) => void): Disposable;

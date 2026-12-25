@@ -469,22 +469,6 @@ const MESSAGES = {
     "zh-CN": "支持 .md、.markdown、.txt（可同时拖入多个文件）",
     "en-US": "Supports .md, .markdown, .txt (multiple files supported)",
   },
-  "view.aiPromptSelectionInstruction": {
-    "zh-CN": "请基于以下选段，{instruction}\n\n> {quoted}",
-    "en-US": "Based on the following selection, {instruction}\n\n> {quoted}",
-  },
-  "view.aiPromptSelectionDefault": {
-    "zh-CN": "请基于以下选段提供协助：\n\n> {quoted}",
-    "en-US": "Please help with the following selection:\n\n> {quoted}",
-  },
-  "view.aiPromptNoteSelectionInstruction": {
-    "zh-CN": "请基于笔记《{title}》中的以下选段，{instruction}\n\n> {quoted}",
-    "en-US": "Based on this selection from note \"{title}\", {instruction}\n\n> {quoted}",
-  },
-  "view.aiPromptNoteSelectionDefault": {
-    "zh-CN": "请基于笔记《{title}》中的以下选段提供协助：\n\n> {quoted}",
-    "en-US": "Please help with this selection from note \"{title}\":\n\n> {quoted}",
-  },
   "view.aiPromptNoteInstruction": {
     "zh-CN": "针对当前笔记《{title}》：{instruction}",
     "en-US": "For the current note \"{title}\": {instruction}",
@@ -909,6 +893,55 @@ const MESSAGES = {
   "toolbar.hr": { "zh-CN": "水平分割线", "en-US": "Horizontal Rule" },
   "toolbar.insertTableTooltip": { "zh-CN": "插入表格（自定义行列数）", "en-US": "Insert Table" },
   "toolbar.insertTable": { "zh-CN": "插入表格", "en-US": "Insert Table" },
+  "toolbar.formatPainter": { "zh-CN": "格式刷", "en-US": "Format Painter" },
+  "toolbar.formatPainterTooltip": {
+    "zh-CN": "格式刷（单击刷一次 · 双击锁定连续刷 · Esc 退出）",
+    "en-US": "Format Painter (Click once · Double-click to lock · Esc to exit)",
+  },
+  "toolbar.formatPainterActive": {
+    "zh-CN": "格式刷已开启：选中或点击文字即可应用（Esc 退出）",
+    "en-US": "Format Painter active: select or click text to apply (Esc to exit)",
+  },
+  "toolbar.formatPainterLocked": {
+    "zh-CN": "格式刷已锁定：可连续应用多处（再点一次或按 Esc 退出）",
+    "en-US": "Format Painter locked: apply repeatedly (click again or Esc to exit)",
+  },
+  "toolbar.moreHeadings": { "zh-CN": "标题与正文", "en-US": "Headings & Text" },
+  "toolbar.moreHeadingsTooltip": {
+    "zh-CN": "更多标题与正文 (H1–H4 / 正文)",
+    "en-US": "More headings & normal text (H1–H4 / Text)",
+  },
+  "toolbar.moreTextStyles": { "zh-CN": "更多文字样式", "en-US": "More Text Styles" },
+  "toolbar.moreTextStylesTooltip": {
+    "zh-CN": "更多文字样式（行内代码 / 上标 / 下标）",
+    "en-US": "More text styles (Inline Code / Superscript / Subscript)",
+  },
+  "toolbar.applyLastTextColor": {
+    "zh-CN": "一键套用文字颜色（点右侧箭头选色）",
+    "en-US": "Apply text color (click arrow for palette)",
+  },
+  "toolbar.chooseTextColor": { "zh-CN": "选择文字颜色", "en-US": "Choose text color" },
+  "toolbar.applyLastHighlight": {
+    "zh-CN": "一键套用高亮背景（点右侧箭头选色）",
+    "en-US": "Apply highlight color (click arrow for palette)",
+  },
+  "toolbar.chooseHighlight": { "zh-CN": "选择高亮颜色", "en-US": "Choose highlight color" },
+  "toolbar.listsMenu": { "zh-CN": "列表", "en-US": "Lists" },
+  "toolbar.listsMenuTooltip": {
+    "zh-CN": "列表（无序列表 / 有序列表）",
+    "en-US": "Lists (Bullet / Numbered)",
+  },
+  "toolbar.blocksMenu": { "zh-CN": "引用与区块", "en-US": "Quote & Blocks" },
+  "toolbar.blocksMenuTooltip": {
+    "zh-CN": "引用 / 提示块 / 分割线",
+    "en-US": "Quote / Callout / Divider",
+  },
+  "toolbar.calloutGroupTitle": { "zh-CN": "提示块 (Callout)", "en-US": "Callout Blocks" },
+  "toolbar.alignMenu": { "zh-CN": "对齐方式", "en-US": "Text Alignment" },
+  "toolbar.alignMenuTooltip": {
+    "zh-CN": "对齐方式（左对齐 / 居中 / 右对齐）",
+    "en-US": "Text Alignment (Left / Center / Right)",
+  },
   "tableBar.aria": { "zh-CN": "表格编辑操作栏", "en-US": "Table editing toolbar" },
   "tableBar.label": { "zh-CN": "表格", "en-US": "Table" },
   "tableBar.askAiTooltip": {
@@ -1206,13 +1239,9 @@ const MESSAGES = {
     "zh-CN": "松开鼠标即可插入图片到当前笔记",
     "en-US": "Release to insert image into this note",
   },
-  "editor.imageAiContinuePrompt": {
-    "zh-CN": "请基于以下图片识别结果继续协助",
-    "en-US": "Please continue assisting based on this image analysis",
-  },
-  "editor.imageAiDefaultPrompt": {
-    "zh-CN": "请协助处理当前笔记中的图片内容",
-    "en-US": "Please help with the image in the current note",
+  "editor.inlineAiGeneratedRef": {
+    "zh-CN": "参考生成结果",
+    "en-US": "Generated draft",
   },
 
   // Mobile V3

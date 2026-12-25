@@ -93,7 +93,11 @@ export interface TiptapMarkdownEditorProps {
   value: string;
   mode: "rich" | "markdown";
   onChange: (markdown: string) => void;
-  onAskAi: (selectedText: string, instruction?: string) => void;
+  onAskAi: (
+    selectedText: string,
+    instruction?: string,
+    generatedText?: string
+  ) => void;
   onRunAiInstruction?: (instruction: string) => void;
   onActiveHeadingChange?: (index: number | null) => void;
   readOnly?: boolean;
@@ -325,6 +329,7 @@ export const TiptapMarkdownEditor = forwardRef<
     null
   );
   const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [isFormatPainting, setIsFormatPainting] = useState(false);
   const [, setMobileBarTick] = useState(0);
   const onActiveHeadingChangeRef = useRef(onActiveHeadingChange);
   onActiveHeadingChangeRef.current = onActiveHeadingChange;
@@ -797,27 +802,19 @@ export const TiptapMarkdownEditor = forwardRef<
     (instructionText: string, generatedText?: string) => {
       if (!inlineAiSession) return;
       const cleanInstruction = instructionText.trim();
+      const cleanGenerated = generatedText?.trim() || undefined;
       if (inlineAiSession.kind === "image") {
-        const prompt = generatedText
-          ? `${cleanInstruction || nt("editor.imageAiContinuePrompt")}\n\n${generatedText}`
-          : cleanInstruction || nt("editor.imageAiDefaultPrompt");
-        if (onRunAiInstruction) {
-          onRunAiInstruction(prompt);
-        } else {
-          ctx?.ui.openAiSidebar(prompt);
-        }
+        onAskAi("", cleanInstruction || undefined, cleanGenerated);
         return;
       }
       const source = inlineAiSession.content || "";
-      if (source) {
-        onAskAi(source, cleanInstruction || undefined);
-      } else if (onRunAiInstruction) {
-        onRunAiInstruction(cleanInstruction);
+      if (source || cleanInstruction || cleanGenerated) {
+        onAskAi(source, cleanInstruction || undefined, cleanGenerated);
       } else {
-        ctx?.ui.openAiSidebar(cleanInstruction || undefined);
+        ctx?.ui.openAiSidebar(undefined, { autoSend: false });
       }
     },
-    [ctx, inlineAiSession, onAskAi, onRunAiInstruction]
+    [ctx, inlineAiSession, onAskAi]
   );
 
   const hasDraggedImageFiles = (dt: DataTransfer | null): boolean => {
@@ -1349,6 +1346,7 @@ export const TiptapMarkdownEditor = forwardRef<
         <EditorToolbar
           ctx={ctx}
           editor={editor}
+          noteId={noteId}
           mode={mode}
           readOnly={readOnly}
           layoutMode={layoutMode}
@@ -1356,6 +1354,7 @@ export const TiptapMarkdownEditor = forwardRef<
           onToggleFind={handleToggleFind}
           onRequestInsertImage={handleRequestInsertImage}
           onInsertImageUrl={handleInsertImageUrl}
+          onFormatPainterChange={setIsFormatPainting}
         />
       )}
 
@@ -1416,14 +1415,18 @@ export const TiptapMarkdownEditor = forwardRef<
               <SelectionBubbleBar
                 editor={editor}
                 readOnly={effectiveReadOnly}
-                disabled={mode !== "rich" || Boolean(inlineAiSession)}
+                disabled={
+                  mode !== "rich" || Boolean(inlineAiSession) || isFormatPainting
+                }
                 onOpenInlineAi={handleOpenSelectionAi}
               />
 
               <LinkBubbleBar
                 editor={editor}
                 readOnly={effectiveReadOnly}
-                disabled={mode !== "rich" || Boolean(inlineAiSession)}
+                disabled={
+                  mode !== "rich" || Boolean(inlineAiSession) || isFormatPainting
+                }
                 onNotify={(msg, v) => ctx?.ui.toast(msg, v)}
               />
 

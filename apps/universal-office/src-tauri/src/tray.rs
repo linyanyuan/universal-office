@@ -336,11 +336,13 @@ impl TrayController {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn show_and_focus_main_window(app: &AppHandle) {
+pub(crate) fn show_and_focus_main_window(app: &AppHandle) {
     crate::window_state::mark_main_window_shown();
     if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
         let _ = window.show();
-        let _ = window.unminimize();
         let _ = window.set_focus();
     }
 }

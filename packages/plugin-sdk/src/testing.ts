@@ -5,6 +5,7 @@ import type {
   Disposable,
   HostContext,
   LocaleCode,
+  OpenAiSidebarOptions,
   OpenedFileHandle,
   Platform,
   ThemeMode,
@@ -276,7 +277,7 @@ export function createMockHostContext(
           }
         });
       },
-      openAiSidebar(_initialPrompt?: string) {
+      openAiSidebar(_initialPrompt?: string, _options?: OpenAiSidebarOptions) {
         // Recorded via events if needed; no-op in mock UI
       },
       openView(_targetPluginId: string, _viewId?: string, _params?: Record<string, unknown>) {

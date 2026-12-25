@@ -268,6 +268,7 @@ interface AiStoreState {
   attachedContexts: AttachedContextRef[];
   chatSettings: AiChatSettings;
   draftPrompt: string;
+  composerFocusRequestId: number;
 
   getActiveSession: () => AiSession;
   setContextMode: (mode: AiContextMode) => void;
@@ -290,6 +291,9 @@ interface AiStoreState {
   setActiveContext: (ctx: ActiveContextSummary | null) => void;
   setIsStreaming: (streaming: boolean) => void;
   setDraftPrompt: (prompt: string) => void;
+  prefillDraftPrompt: (prompt: string) => void;
+  requestComposerFocus: () => void;
+  consumeComposerFocusRequest: () => void;
 
   hydrateSessions: () => Promise<void>;
   createNewSession: () => string;
@@ -340,6 +344,7 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
   attachedContexts: [],
   chatSettings: loadInitialChatSettings(),
   draftPrompt: "",
+  composerFocusRequestId: 0,
 
   getActiveSession() {
     const { sessions, activeSessionId } = get();
@@ -453,6 +458,25 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
 
   setDraftPrompt(prompt) {
     set({ draftPrompt: prompt });
+  },
+
+  prefillDraftPrompt(prompt) {
+    set((s) => ({
+      draftPrompt: prompt,
+      composerFocusRequestId: s.composerFocusRequestId + 1,
+    }));
+  },
+
+  requestComposerFocus() {
+    set((s) => ({
+      composerFocusRequestId: s.composerFocusRequestId + 1,
+    }));
+  },
+
+  consumeComposerFocusRequest() {
+    if (get().composerFocusRequestId !== 0) {
+      set({ composerFocusRequestId: 0 });
+    }
   },
 
   async hydrateSessions() {

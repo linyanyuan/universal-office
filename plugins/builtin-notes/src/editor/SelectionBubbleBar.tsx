@@ -97,12 +97,30 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
 
   const linkEditingRef = useRef(false);
   linkEditingRef.current = linkEditing;
+  const isPointerSelectingRef = useRef(false);
+  const releaseRafRef = useRef<number | null>(null);
 
   const updateBubble = useCallback(() => {
     if (!editor || readOnly || disabled || editor.isDestroyed) {
       setPos(null);
       setLinkEditing(false);
       setAiMenuOpen(false);
+      return;
+    }
+
+    // Never resurrect floating bar over an unfocused editor (e.g. clicking Title, AI sidebar, or split pane)
+    if (!editor.isFocused && !linkEditingRef.current) {
+      setPos(null);
+      setAiMenuOpen(false);
+      return;
+    }
+
+    // Wait until the user finishes dragging with the mouse before showing the floating bar
+    if (isPointerSelectingRef.current) {
+      if (!linkEditingRef.current) {
+        setPos(null);
+        setAiMenuOpen(false);
+      }
       return;
     }
 
@@ -185,16 +203,57 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
       }
     };
 
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || event.button !== 0) return;
+      if (barRef.current?.contains(event.target as Node)) return;
+      isPointerSelectingRef.current = true;
+      if (releaseRafRef.current !== null) {
+        cancelAnimationFrame(releaseRafRef.current);
+        releaseRafRef.current = null;
+      }
+      if (!linkEditingRef.current) {
+        setPos(null);
+        setAiMenuOpen(false);
+      }
+    };
+
+    const finishPointerSelection = () => {
+      if (!isPointerSelectingRef.current) return;
+      isPointerSelectingRef.current = false;
+      if (releaseRafRef.current !== null) {
+        cancelAnimationFrame(releaseRafRef.current);
+      }
+      releaseRafRef.current = requestAnimationFrame(() => {
+        releaseRafRef.current = null;
+        updateBubble();
+      });
+    };
+
     editor.on("selectionUpdate", updateBubble);
     editor.on("transaction", updateBubble);
     editor.on("blur", handleBlur);
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("pointerup", finishPointerSelection);
+    window.addEventListener("pointercancel", finishPointerSelection);
+    window.addEventListener("mouseup", finishPointerSelection);
+    window.addEventListener("blur", finishPointerSelection);
     window.addEventListener("scroll", handleScroll, true);
     window.addEventListener("resize", handleScroll);
 
     return () => {
+      isPointerSelectingRef.current = false;
+      if (releaseRafRef.current !== null) {
+        cancelAnimationFrame(releaseRafRef.current);
+        releaseRafRef.current = null;
+      }
       editor.off("selectionUpdate", updateBubble);
       editor.off("transaction", updateBubble);
       editor.off("blur", handleBlur);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("pointerup", finishPointerSelection);
+      window.removeEventListener("pointercancel", finishPointerSelection);
+      window.removeEventListener("mouseup", finishPointerSelection);
+      window.removeEventListener("blur", finishPointerSelection);
       window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", handleScroll);
     };
