@@ -1369,6 +1369,31 @@ const MESSAGES = {
   "mobile.aiShort": { "zh-CN": "AI", "en-US": "AI" },
   "mobile.newNoteComposeAria": { "zh-CN": "新建笔记", "en-US": "New note" },
   "mobile.newPrivateComposeAria": { "zh-CN": "新建私密笔记", "en-US": "New private note" },
+  "mobile.quickCaptureTextareaPlaceholder": {
+    "zh-CN": "记下此刻想法…（首行自动作为标题）",
+    "en-US": "Jot down a thought… (first line becomes title)",
+  },
+  "mobile.quickCaptureSave": { "zh-CN": "保存", "en-US": "Save" },
+  "mobile.quickCaptureExpand": { "zh-CN": "全屏编辑", "en-US": "Full Editor" },
+  "mobile.quickCaptureSavedToast": {
+    "zh-CN": "已快速记下「{title}」",
+    "en-US": "Saved \"{title}\"",
+  },
+  "mobile.swipePin": { "zh-CN": "置顶", "en-US": "Pin" },
+  "mobile.swipeUnpin": { "zh-CN": "取消置顶", "en-US": "Unpin" },
+  "mobile.swipeMove": { "zh-CN": "移动", "en-US": "Move" },
+  "mobile.swipeDelete": { "zh-CN": "删除", "en-US": "Delete" },
+  "mobile.swipeRestore": { "zh-CN": "恢复", "en-US": "Restore" },
+  "mobile.swipeDeleteForever": { "zh-CN": "彻底删除", "en-US": "Delete" },
+  "mobile.moveFolderSheetTitle": { "zh-CN": "移动到文件夹", "en-US": "Move to Folder" },
+  "mobile.moveFolderEmpty": {
+    "zh-CN": "还没有文件夹，在下方新建即可归类",
+    "en-US": "No folders yet — create one below to organize",
+  },
+  "mobile.moveFolderNewPlaceholder": {
+    "zh-CN": "新建文件夹并移入…",
+    "en-US": "New folder & move…",
+  },
 
   // Context menu (tabs / split / external open)
   "context.openInNewTab": { "zh-CN": "在新标签页中打开", "en-US": "Open in New Tab" },

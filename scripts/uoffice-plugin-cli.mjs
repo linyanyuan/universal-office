@@ -239,6 +239,7 @@ const STATIC_PERMISSIONS = new Set([
   "ai:read-active-context",
   "ai:invoke",
   "ui:overlay-window",
+  "notifications:schedule",
 ]);
 
 const PERMISSION_PATTERNS = [

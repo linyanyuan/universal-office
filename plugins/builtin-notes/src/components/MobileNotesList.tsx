@@ -8,6 +8,7 @@ import {
   FileText,
   FileUp,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   LayoutGrid,
@@ -15,10 +16,12 @@ import {
   List,
   Lock,
   LockOpen,
+  Maximize2,
   MoreHorizontal,
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -44,6 +47,13 @@ export interface MobileNotesListProps {
   onOpenNote: (noteId: string) => void;
   onCreateNote: (folderId?: string) => void;
   onCreatePrivateNote: () => void;
+  onQuickSaveNote?: (rawText: string, folderId?: string) => void;
+  onExpandQuickCapture?: (rawText: string, folderId?: string) => void;
+  onTogglePinNote?: (note: NoteRecord) => void;
+  onMoveNoteToFolder?: (note: NoteRecord, folderId: string) => void;
+  onTrashNote?: (note: NoteRecord) => void;
+  onRestoreNote?: (note: NoteRecord) => void;
+  onDeleteNotePermanently?: (note: NoteRecord) => void;
   onOpenTemplates?: () => void;
   onImportMarkdown?: () => void;
   onRegisterMobileBackCloser?: (closer: (() => boolean) | null) => void;
@@ -82,6 +92,157 @@ function extractSafeThumbnailUrl(markdown: string, isLocked: boolean): string | 
   return null;
 }
 
+interface SwipeableNoteRowProps {
+  noteId: string;
+  disabled?: boolean;
+  isOpen: boolean;
+  actionWidth: number;
+  actions: React.ReactNode;
+  onOpenChange: (nextOpenId: string | null) => void;
+  onRowClick: () => void;
+  children: React.ReactNode;
+}
+
+const SwipeableNoteRow: React.FC<SwipeableNoteRowProps> = ({
+  noteId,
+  disabled = false,
+  isOpen,
+  actionWidth,
+  actions,
+  onOpenChange,
+  onRowClick,
+  children,
+}) => {
+  const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const gestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startOffset: number;
+    axis: "undecided" | "horizontal" | "vertical";
+  } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+
+  const offset = dragOffset !== null ? dragOffset : isOpen ? -actionWidth : 0;
+  const isRevealed = isOpen || offset < -1;
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, input, textarea, a")) return;
+    gestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startOffset: isOpen ? -actionWidth : 0,
+      axis: "undecided",
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+
+    if (g.axis === "undecided") {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx) * 0.85) {
+        g.axis = "vertical";
+        return;
+      }
+      // Don't start swiping right when already closed
+      if (!isOpen && dx > 0) {
+        g.axis = "vertical";
+        return;
+      }
+      g.axis = "horizontal";
+      onOpenChange(noteId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors on synthetic events
+      }
+    }
+
+    if (g.axis !== "horizontal") return;
+    const raw = g.startOffset + dx;
+    let clamped = raw;
+    if (clamped > 0) clamped = 0;
+    if (clamped < -actionWidth) {
+      const overshoot = -actionWidth - clamped;
+      clamped = -actionWidth - Math.min(20, overshoot * 0.25);
+    }
+    setDragOffset(clamped);
+  };
+
+  const finishGesture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    gestureRef.current = null;
+
+    if (g.axis !== "horizontal") {
+      setDragOffset(null);
+      return;
+    }
+
+    suppressClickUntilRef.current = Date.now() + 260;
+    const dx = e.clientX - g.startX;
+    const finalOffset = dragOffset ?? (isOpen ? -actionWidth : 0);
+    const shouldOpen = isOpen
+      ? finalOffset < -actionWidth * 0.6 && dx <= 36
+      : finalOffset < -actionWidth * 0.35 || dx < -36;
+    setDragOffset(null);
+    onOpenChange(shouldOpen ? noteId : null);
+  };
+
+  const handleRowClick = () => {
+    if (Date.now() < suppressClickUntilRef.current) return;
+    if (isOpen) {
+      onOpenChange(null);
+      return;
+    }
+    onRowClick();
+  };
+
+  return (
+    <div role="listitem" className="relative overflow-hidden">
+      {/* Revealed Right-Side Action Tray */}
+      <div
+        aria-hidden={!isRevealed}
+        style={{ width: `${actionWidth}px` }}
+        className={`absolute inset-y-0 right-0 flex items-stretch ${
+          isRevealed ? "visible pointer-events-auto" : "invisible pointer-events-none"
+        }`}
+      >
+        {actions}
+      </div>
+
+      {/* Sliding Foreground Content */}
+      <div
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishGesture}
+        onPointerCancel={finishGesture}
+        onClick={handleRowClick}
+        style={{
+          transform: `translate3d(${offset}px, 0, 0)`,
+          touchAction: "pan-y",
+          transition:
+            dragOffset !== null
+              ? "none"
+              : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
+        className="relative z-[1] bg-[var(--uo-mobile-surface)] will-change-transform"
+      >
+        {children}
+      </div>
+    </div>
+  );
+};
+
 export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   ctx,
   renamingNoteId = null,
@@ -89,6 +250,13 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   onOpenNote,
   onCreateNote,
   onCreatePrivateNote,
+  onQuickSaveNote,
+  onExpandQuickCapture,
+  onTogglePinNote,
+  onMoveNoteToFolder,
+  onTrashNote,
+  onRestoreNote,
+  onDeleteNotePermanently,
   onOpenTemplates,
   onImportMarkdown,
   onRegisterMobileBackCloser,
@@ -117,16 +285,64 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   const folderRenameInputRef = useRef<HTMLInputElement | null>(null);
   const folderRenameCancelledRef = useRef(false);
 
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCaptureText, setQuickCaptureText] = useState("");
+  const quickCaptureRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
+  const [movingNoteId, setMovingNoteId] = useState<string | null>(null);
+  const [moveNewFolderName, setMoveNewFolderName] = useState("");
+
+  const movingNote = useMemo(
+    () =>
+      movingNoteId
+        ? state.notes.find((n) => n.id === movingNoteId && !n.trashed) ?? null
+        : null,
+    [movingNoteId, state.notes]
+  );
+
   const hasSearchQuery = Boolean(state.searchQuery.trim());
   const isSearchVisible = searchOpen || hasSearchQuery;
 
+  // Reset open swipe row when filter/folder/tag/view mode changes
+  useEffect(() => {
+    setSwipedNoteId(null);
+  }, [state.quickFilter, state.activeFolderId, state.activeTag, viewMode]);
+
+  useEffect(() => {
+    if (!movingNote) {
+      setMoveNewFolderName("");
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMovingNoteId(null);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [movingNote]);
+
   useEffect(() => {
     if (!onRegisterMobileBackCloser) return;
-    if (!folderManagerOpen && !renamingNoteId && !isSearchVisible) {
+    if (
+      !movingNote &&
+      !folderManagerOpen &&
+      !renamingNoteId &&
+      !quickCaptureOpen &&
+      !swipedNoteId &&
+      !isSearchVisible
+    ) {
       onRegisterMobileBackCloser(null);
       return;
     }
     onRegisterMobileBackCloser(() => {
+      if (movingNote) {
+        setMovingNoteId(null);
+        return true;
+      }
       if (folderManagerOpen) {
         if (renamingFolderId) {
           folderRenameCancelledRef.current = true;
@@ -147,6 +363,15 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
         onFinishRenameNote?.();
         return true;
       }
+      if (quickCaptureOpen) {
+        setQuickCaptureOpen(false);
+        setQuickCaptureText("");
+        return true;
+      }
+      if (swipedNoteId) {
+        setSwipedNoteId(null);
+        return true;
+      }
       if (isSearchVisible) {
         if (state.searchQuery) {
           notesStore.setSearchQuery("");
@@ -159,11 +384,14 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     return () => onRegisterMobileBackCloser(null);
   }, [
     onRegisterMobileBackCloser,
+    movingNote,
     folderManagerOpen,
     renamingFolderId,
     creatingSubfolderParentId,
     renamingNoteId,
     onFinishRenameNote,
+    quickCaptureOpen,
+    swipedNoteId,
     isSearchVisible,
     state.searchQuery,
   ]);
@@ -197,7 +425,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [folderManagerOpen, renamingFolderId, creatingSubfolderParentId]);
 
-  // Close folder manager portal when plugin becomes inactive in keep-alive host
+  // Close portals & transient mobile states when plugin becomes inactive in keep-alive host
   useEffect(() => {
     const sub = ctx.events.on("host:active-view-changed", (payload) => {
       const p = payload as
@@ -205,6 +433,9 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
         | undefined;
       if (p?.activeView !== "plugin" || p?.activePluginId !== ctx.pluginId) {
         setFolderManagerOpen(false);
+        setMovingNoteId(null);
+        setQuickCaptureOpen(false);
+        setSwipedNoteId(null);
       }
     });
     return () => sub.dispose();
@@ -536,11 +767,67 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   };
 
   const handleCreateAction = () => {
+    setSwipedNoteId(null);
     if (state.quickFilter === "private") {
       onCreatePrivateNote();
       return;
     }
     onCreateNote(state.activeFolderId ?? undefined);
+  };
+
+  const handleOpenQuickCapture = () => {
+    setSwipedNoteId(null);
+    if (state.quickFilter === "private") {
+      onCreatePrivateNote();
+      return;
+    }
+    setQuickCaptureOpen(true);
+    requestAnimationFrame(() => {
+      quickCaptureRef.current?.focus();
+    });
+  };
+
+  const handleCloseQuickCapture = () => {
+    setQuickCaptureOpen(false);
+    setQuickCaptureText("");
+  };
+
+  const handleSubmitQuickCapture = () => {
+    const trimmed = quickCaptureText.trim();
+    if (!trimmed) return;
+    if (onQuickSaveNote) {
+      onQuickSaveNote(trimmed, state.activeFolderId ?? undefined);
+    } else {
+      onCreateNote(state.activeFolderId ?? undefined);
+    }
+    setQuickCaptureText("");
+    setQuickCaptureOpen(false);
+  };
+
+  const handleExpandQuickCaptureAction = () => {
+    const draftText = quickCaptureText;
+    setQuickCaptureText("");
+    setQuickCaptureOpen(false);
+    if (onExpandQuickCapture) {
+      onExpandQuickCapture(draftText, state.activeFolderId ?? undefined);
+    } else {
+      onCreateNote(state.activeFolderId ?? undefined);
+    }
+  };
+
+  const handleCreateAndMoveFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!movingNote) return;
+    const trimmed = moveNewFolderName.trim();
+    if (!trimmed) return;
+    const created = notesStore.createFolder(trimmed, null);
+    setMoveNewFolderName("");
+    if (onMoveNoteToFolder) {
+      onMoveNoteToFolder(movingNote, created.id);
+    } else {
+      notesStore.moveNoteToFolder(movingNote.id, created.id);
+    }
+    setMovingNoteId(null);
   };
 
   const handleCreateFolderSubmit = (e: React.FormEvent) => {
@@ -801,96 +1088,180 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
         ? rawThumbUrl
         : null;
 
+    const actionWidth = note.trashed ? 144 : 192;
+    const swipeActions = note.trashed ? (
+      <>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSwipedNoteId(null);
+            if (onRestoreNote) onRestoreNote(note);
+            else notesStore.restoreNote(note.id);
+          }}
+          className="w-[72px] shrink-0 bg-office-blue dark:bg-dark-primary text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+        >
+          <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={2} />
+          <span className="leading-none">{t("mobile.swipeRestore")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSwipedNoteId(null);
+            if (onDeleteNotePermanently) onDeleteNotePermanently(note);
+          }}
+          className="w-[72px] shrink-0 bg-light-error dark:bg-dark-error text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+        >
+          <Trash2 className="w-4 h-4 shrink-0" strokeWidth={2} />
+          <span className="leading-none">{t("mobile.swipeDeleteForever")}</span>
+        </button>
+      </>
+    ) : (
+      <>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSwipedNoteId(null);
+            if (onTogglePinNote) onTogglePinNote(note);
+            else notesStore.togglePin(note.id);
+          }}
+          className="w-[64px] shrink-0 bg-office-blue dark:bg-dark-primary text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+        >
+          <Pin
+            className="w-4 h-4 shrink-0"
+            strokeWidth={2}
+            fill={note.pinned ? "currentColor" : "none"}
+          />
+          <span className="leading-none">
+            {note.pinned ? t("mobile.swipeUnpin") : t("mobile.swipePin")}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSwipedNoteId(null);
+            setMovingNoteId(note.id);
+          }}
+          className="w-[64px] shrink-0 bg-light-on-surface-variant dark:bg-dark-surface-container-highest text-white dark:text-dark-on-surface flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+        >
+          <FolderInput className="w-4 h-4 shrink-0" strokeWidth={2} />
+          <span className="leading-none">{t("mobile.swipeMove")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSwipedNoteId(null);
+            if (onTrashNote) onTrashNote(note);
+            else notesStore.trashNote(note.id);
+          }}
+          className="w-[64px] shrink-0 bg-light-error dark:bg-dark-error text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+        >
+          <Trash2 className="w-4 h-4 shrink-0" strokeWidth={2} />
+          <span className="leading-none">{t("mobile.swipeDelete")}</span>
+        </button>
+      </>
+    );
+
     return (
-      <div
+      <SwipeableNoteRow
         key={note.id}
-        role="listitem"
-        onClick={() => {
+        noteId={note.id}
+        disabled={isRenamingThis}
+        isOpen={swipedNoteId === note.id}
+        actionWidth={actionWidth}
+        actions={swipeActions}
+        onOpenChange={(nextId) => setSwipedNoteId(nextId)}
+        onRowClick={() => {
           if (isRenamingThis) return;
           onOpenNote(note.id);
         }}
-        className="px-4 py-3 active:bg-light-surface-container-low dark:active:bg-dark-surface-container-low transition-colors cursor-pointer select-none"
       >
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            {/* Title Line */}
-            <div className="flex items-center gap-1.5 min-w-0">
-              {renderLockBadge(note, isLocked)}
-              {isRenamingThis ? (
-                renderInlineRenameInput(note)
-              ) : (
-                <span className="text-[15px] leading-[21px] font-semibold tracking-[-0.012em] text-light-on-surface dark:text-dark-on-surface truncate flex-1 min-w-0">
-                  {note.title || t("common.untitledNote")}
-                </span>
-              )}
-              {note.starred && !note.trashed && (
-                <Star
-                  className="w-3.5 h-3.5 shrink-0 text-light-warning dark:text-dark-warning"
-                  fill="currentColor"
-                />
-              )}
-            </div>
-
-            {/* 2-Line Excerpt */}
-            <p
-              className={`mt-1 mb-0 text-[13px] leading-[19.5px] line-clamp-2 uo-mobile-reading-font ${
-                isLocked
-                  ? "text-light-outline dark:text-dark-outline italic"
-                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-              }`}
-            >
-              {excerpt}
-            </p>
-
-            {/* Compact Meta Footer */}
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                <span className="text-[11px] leading-[16px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
-                  {formatRelativeTime(getDisplayTimestamp(note), locale)}
-                </span>
-
-                {!isLocked &&
-                  note.tags.slice(0, 2).map((tag, idx) => (
-                    <span
-                      key={tag}
-                      className={`inline-flex items-center h-[19px] px-1.5 rounded-full text-[10.5px] font-medium truncate max-w-[82px] ${
-                        idx === 0
-                          ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
-                          : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                      }`}
-                    >
-                      #{tag}
-                    </span>
-                  ))}
-
-                {folderLabel && (
-                  <span className="inline-flex items-center gap-1 h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[104px]">
-                    <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" strokeWidth={1.7} />
-                    <span className="truncate">{folderLabel}</span>
+        <div className="px-4 py-3 active:bg-light-surface-container-low dark:active:bg-dark-surface-container-low transition-colors cursor-pointer select-none">
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              {/* Title Line */}
+              <div className="flex items-center gap-1.5 min-w-0">
+                {renderLockBadge(note, isLocked)}
+                {isRenamingThis ? (
+                  renderInlineRenameInput(note)
+                ) : (
+                  <span className="text-[15px] leading-[21px] font-semibold tracking-[-0.012em] text-light-on-surface dark:text-dark-on-surface truncate flex-1 min-w-0">
+                    {note.title || t("common.untitledNote")}
                   </span>
+                )}
+                {note.starred && !note.trashed && (
+                  <Star
+                    className="w-3.5 h-3.5 shrink-0 text-light-warning dark:text-dark-warning"
+                    fill="currentColor"
+                  />
                 )}
               </div>
 
-              {renderContextMenuBtn(note)}
-            </div>
-          </div>
+              {/* 2-Line Excerpt */}
+              <p
+                className={`mt-1 mb-0 text-[13px] leading-[19.5px] line-clamp-2 uo-mobile-reading-font ${
+                  isLocked
+                    ? "text-light-outline dark:text-dark-outline italic"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                }`}
+              >
+                {excerpt}
+              </p>
 
-          {thumbUrl && (
-            <img
-              src={thumbUrl}
-              alt=""
-              loading="lazy"
-              onError={() =>
-                setFailedThumbIds((prev) => ({
-                  ...prev,
-                  [`${note.id}:${thumbUrl}`]: true,
-                }))
-              }
-              className="w-[58px] h-[58px] rounded-[11px] object-cover shrink-0 mt-0.5 border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
-            />
-          )}
+              {/* Compact Meta Footer */}
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                  <span className="text-[11px] leading-[16px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                    {formatRelativeTime(getDisplayTimestamp(note), locale)}
+                  </span>
+
+                  {!isLocked &&
+                    note.tags.slice(0, 2).map((tag, idx) => (
+                      <span
+                        key={tag}
+                        className={`inline-flex items-center h-[19px] px-1.5 rounded-full text-[10.5px] font-medium truncate max-w-[82px] ${
+                          idx === 0
+                            ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                            : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        }`}
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+
+                  {folderLabel && (
+                    <span className="inline-flex items-center gap-1 h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[104px]">
+                      <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" strokeWidth={1.7} />
+                      <span className="truncate">{folderLabel}</span>
+                    </span>
+                  )}
+                </div>
+
+                {renderContextMenuBtn(note)}
+              </div>
+            </div>
+
+            {thumbUrl && (
+              <img
+                src={thumbUrl}
+                alt=""
+                loading="lazy"
+                onError={() =>
+                  setFailedThumbIds((prev) => ({
+                    ...prev,
+                    [`${note.id}:${thumbUrl}`]: true,
+                  }))
+                }
+                className="w-[58px] h-[58px] rounded-[11px] object-cover shrink-0 mt-0.5 border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
+              />
+            )}
+          </div>
         </div>
-      </div>
+      </SwipeableNoteRow>
     );
   };
 
@@ -1278,61 +1649,121 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
       )}
 
       {/* Scrollable Tonal Paper List / Gallery (Dock-Cleared) */}
-      <div className="flex-1 min-h-0 overflow-y-auto pt-0.5 uo-mobile-dock-pad">
-        {/* Scheme A Inline Quick-Capture Bar */}
-        {showQuickCapture && (
-          <div className="uo-mobile-inset-card mx-3.5 mb-2.5 px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={handleCreateAction}
-              className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-75 transition-opacity select-none"
-            >
-              {isPrivateFilter ? (
-                <Lock
-                  className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
-                  strokeWidth={1.9}
-                />
-              ) : (
-                <SquarePen
-                  className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
-                  strokeWidth={1.85}
-                />
-              )}
-              <span className="text-[13px] text-light-outline dark:text-dark-outline truncate">
-                {isPrivateFilter
-                  ? t("mobile.quickCapturePrivatePlaceholder")
-                  : t("mobile.quickCapturePlaceholder")}
-              </span>
-            </button>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onOpenTemplates && !isPrivateFilter && (
+      <div
+        onScroll={() => {
+          if (swipedNoteId) setSwipedNoteId(null);
+        }}
+        className="flex-1 min-h-0 overflow-y-auto pt-0.5 uo-mobile-dock-pad"
+      >
+        {/* Scheme A Inline Quick-Capture Bar (In-Place Fast Capture without leaving list) */}
+        {showQuickCapture &&
+          (quickCaptureOpen && !isPrivateFilter ? (
+            <div className="uo-mobile-inset-card mx-3.5 mb-2.5 p-3 border border-office-blue/35 dark:border-dark-primary/40 flex flex-col gap-2.5 animate-fade-slide">
+              <textarea
+                ref={quickCaptureRef}
+                rows={3}
+                value={quickCaptureText}
+                onChange={(e) => setQuickCaptureText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    (e.metaKey || e.ctrlKey) &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    handleSubmitQuickCapture();
+                  } else if (e.key === "Escape") {
+                    e.stopPropagation();
+                    handleCloseQuickCapture();
+                  }
+                }}
+                placeholder={t("mobile.quickCaptureTextareaPlaceholder")}
+                aria-label={t("mobile.quickCapturePlaceholder")}
+                className="w-full min-h-[72px] max-h-[180px] resize-none bg-transparent border-0 p-0 text-[15px] leading-[22px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none uo-mobile-reading-font"
+              />
+              <div className="pt-2 border-t border-light-outline-variant/70 dark:border-dark-outline-variant flex items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={onOpenTemplates}
-                  title={t("mobile.templates")}
-                  aria-label={t("mobile.templates")}
-                  className="h-7 px-2.5 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[11.5px] font-medium shrink-0"
+                  onClick={handleExpandQuickCaptureAction}
+                  className="h-8 px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:opacity-80 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
                 >
-                  <LayoutTemplate className="w-3 h-3 shrink-0" strokeWidth={1.8} />
-                  <span>{t("mobile.templates")}</span>
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />
+                  <span>{t("mobile.quickCaptureExpand")}</span>
                 </button>
-              )}
 
-              {onImportMarkdown && !isPrivateFilter && (
-                <button
-                  type="button"
-                  onClick={onImportMarkdown}
-                  title={t("sidebar.importTitle")}
-                  aria-label={t("sidebar.importAria")}
-                  className="w-7 h-7 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center justify-center shrink-0"
-                >
-                  <FileUp className="w-3.5 h-3.5" strokeWidth={1.75} />
-                </button>
-              )}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCloseQuickCapture}
+                    className="h-8 px-3 rounded-full text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!quickCaptureText.trim()}
+                    onClick={handleSubmitQuickCapture}
+                    className="h-8 px-4 rounded-full bg-office-blue dark:bg-dark-primary text-white text-[12.5px] font-semibold disabled:opacity-40 active:opacity-90 transition-opacity whitespace-nowrap inline-flex items-center gap-1"
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                    <span>{t("mobile.quickCaptureSave")}</span>
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="uo-mobile-inset-card mx-3.5 mb-2.5 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleOpenQuickCapture}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-75 transition-opacity select-none"
+              >
+                {isPrivateFilter ? (
+                  <Lock
+                    className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
+                    strokeWidth={1.9}
+                  />
+                ) : (
+                  <SquarePen
+                    className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
+                    strokeWidth={1.85}
+                  />
+                )}
+                <span className="text-[13px] text-light-outline dark:text-dark-outline truncate">
+                  {isPrivateFilter
+                    ? t("mobile.quickCapturePrivatePlaceholder")
+                    : t("mobile.quickCapturePlaceholder")}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenTemplates && !isPrivateFilter && (
+                  <button
+                    type="button"
+                    onClick={onOpenTemplates}
+                    title={t("mobile.templates")}
+                    aria-label={t("mobile.templates")}
+                    className="h-7 px-2.5 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[11.5px] font-medium shrink-0"
+                  >
+                    <LayoutTemplate className="w-3 h-3 shrink-0" strokeWidth={1.8} />
+                    <span>{t("mobile.templates")}</span>
+                  </button>
+                )}
+
+                {onImportMarkdown && !isPrivateFilter && (
+                  <button
+                    type="button"
+                    onClick={onImportMarkdown}
+                    title={t("sidebar.importTitle")}
+                    aria-label={t("sidebar.importAria")}
+                    className="w-7 h-7 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center justify-center shrink-0"
+                  >
+                    <FileUp className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
 
         {visibleNotes.length === 0 ? (
           <div className="min-h-[260px] flex flex-col items-center justify-center px-6 py-10 text-center gap-3">
@@ -1740,6 +2171,124 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                           </form>
                         )}
                       </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Mobile Swipe-Move Direct Folder Picker Bottom Sheet */}
+      {movingNote &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mobile-move-folder-title"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                setMovingNoteId(null);
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px]"
+          >
+            <div className="w-full max-w-[520px] max-h-[78dvh] rounded-t-[24px] bg-[var(--uo-mobile-surface)] border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.52)] flex flex-col overflow-hidden animate-fade-slide">
+              <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+                <span
+                  aria-hidden="true"
+                  className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+                />
+              </div>
+
+              <div className="px-5 py-2.5 flex items-center justify-between gap-2 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+                <div className="min-w-0 flex-1">
+                  <h2
+                    id="mobile-move-folder-title"
+                    className="m-0 text-[16px] leading-[22px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate"
+                  >
+                    {t("mobile.moveFolderSheetTitle")}
+                  </h2>
+                  <p className="m-0 text-[12px] text-light-outline dark:text-dark-outline truncate mt-0.5">
+                    {movingNote.title || t("common.untitledNote")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMovingNoteId(null)}
+                  title={t("common.close")}
+                  aria-label={t("common.close")}
+                  className="w-8 h-8 -mr-1.5 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleCreateAndMoveFolder}
+                className="px-4 py-3 flex items-center gap-2 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0"
+              >
+                <input
+                  type="text"
+                  value={moveNewFolderName}
+                  onChange={(e) => setMoveNewFolderName(e.target.value)}
+                  placeholder={t("mobile.moveFolderNewPlaceholder")}
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container text-[14px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
+                />
+                <button
+                  type="submit"
+                  disabled={!moveNewFolderName.trim()}
+                  className="h-10 px-4 rounded-xl bg-office-blue dark:bg-dark-primary text-white text-[13.5px] font-semibold shrink-0 disabled:opacity-45 active:opacity-90 transition-opacity"
+                >
+                  {t("mobile.createFolder")}
+                </button>
+              </form>
+
+              <div
+                style={{ paddingBottom: "max(24px, env(safe-area-inset-bottom, 0px))" }}
+                className="flex-1 min-h-0 overflow-y-auto px-3 py-2 flex flex-col gap-0.5"
+              >
+                {orderedFolders.length === 0 ? (
+                  <div className="py-10 px-4 text-center flex flex-col items-center gap-2 text-light-outline dark:text-dark-outline">
+                    <Folder className="w-7 h-7 opacity-55" strokeWidth={1.5} />
+                    <p className="m-0 text-[13px]">{t("mobile.moveFolderEmpty")}</p>
+                  </div>
+                ) : (
+                  orderedFolders.map(({ folder, depth }) => {
+                    const isCurrent = folder.id === movingNote.folderId;
+                    const count = folderNoteCounts.get(folder.id) ?? 0;
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        style={{ paddingLeft: `${14 + depth * 16}px` }}
+                        onClick={() => {
+                          if (!isCurrent) {
+                            if (onMoveNoteToFolder) {
+                              onMoveNoteToFolder(movingNote, folder.id);
+                            } else {
+                              notesStore.moveNoteToFolder(movingNote.id, folder.id);
+                            }
+                          }
+                          setMovingNoteId(null);
+                        }}
+                        className={`w-full min-h-[46px] pr-3.5 py-2 rounded-xl text-left text-[14.5px] flex items-center justify-between gap-2 transition-colors ${
+                          isCurrent
+                            ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                            : "text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <Folder className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.7} />
+                          <span className="truncate">{folder.name}</span>
+                          <span className="text-[12px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                            {count}
+                          </span>
+                        </span>
+                        {isCurrent && <Check className="w-4 h-4 shrink-0" />}
+                      </button>
                     );
                   })
                 )}

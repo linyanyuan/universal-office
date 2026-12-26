@@ -1445,8 +1445,41 @@ impl PluginManager {
         Ok(false)
     }
 
-    // -------------------------------------------------------------------------
-    // Local Directory Dev Hot-Reload Mounts
+    pub fn has_plugin_permission(&self, plugin_id: &str, required: &str) -> AppResult<bool> {
+        validate_plugin_id(plugin_id)?;
+        let permissions: Vec<String> = {
+            let mounts = self
+                .dev_mounts
+                .lock()
+                .map_err(|_| AppError::Internal("Dev mount lock poisoned".into()))?;
+            if let Some(mount) = mounts.get(plugin_id) {
+                mount.manifest.permissions.clone()
+            } else {
+                drop(mounts);
+                match self.get_plugin(plugin_id)? {
+                    Some(p) if p.enabled => p.granted_permissions,
+                    _ => return Ok(false),
+                }
+            }
+        };
+        let wildcard = required.split(':').next().map(|p| format!("{p}:*"));
+        Ok(permissions
+            .iter()
+            .any(|perm| perm == required || wildcard.as_deref() == Some(perm.as_str())))
+    }
+
+    pub fn has_plugin_record_or_mount(&self, plugin_id: &str) -> AppResult<bool> {
+        validate_plugin_id(plugin_id)?;
+        let mounts = self
+            .dev_mounts
+            .lock()
+            .map_err(|_| AppError::Internal("Dev mount lock poisoned".into()))?;
+        if mounts.contains_key(plugin_id) {
+            return Ok(true);
+        }
+        drop(mounts);
+        Ok(self.get_plugin(plugin_id)?.is_some())
+    }
     // -------------------------------------------------------------------------
 
     fn get_dev_mount_root(&self, plugin_id: &str) -> AppResult<Option<PathBuf>> {

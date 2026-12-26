@@ -332,6 +332,28 @@ export function App() {
       });
     }
 
+    let bootReady = false;
+    let launchCheckInFlight = false;
+    const consumePendingNotificationLaunch = async () => {
+      if (cancelled || !bootReady || launchCheckInFlight || !isTauriRuntime()) return;
+      launchCheckInFlight = true;
+      try {
+        const target = await tauriBridge
+          .notificationConsumeLaunchTarget()
+          .catch(() => null);
+        if (cancelled) return;
+        if (target?.pluginId && pluginRuntime.getPlugin(target.pluginId)?.enabled) {
+          useWorkspaceStore.getState().openPluginView(
+            target.pluginId,
+            target.viewId ?? undefined,
+            target.params ? { ...target.params } : undefined
+          );
+        }
+      } finally {
+        launchCheckInFlight = false;
+      }
+    };
+
     // 3. Bootstrap settings, AI sessions & plugins
     const boot = async () => {
       try {
@@ -354,6 +376,8 @@ export function App() {
             ),
           }
         );
+        bootReady = true;
+        await consumePendingNotificationLaunch();
         await agentRuntime.refreshActiveContext();
       } catch (err) {
         console.error("[App] Bootstrap error:", err);
@@ -362,10 +386,24 @@ export function App() {
       }
     };
 
+    const handleNotificationResume = () => {
+      if (document.visibilityState !== "visible") return;
+      void consumePendingNotificationLaunch();
+    };
+    const handleNotificationEvent = () => {
+      void consumePendingNotificationLaunch();
+    };
+    document.addEventListener("visibilitychange", handleNotificationResume);
+    window.addEventListener("focus", handleNotificationEvent);
+    window.addEventListener("uoffice:notification-launch", handleNotificationEvent);
+
     void boot();
 
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", handleNotificationResume);
+      window.removeEventListener("focus", handleNotificationEvent);
+      window.removeEventListener("uoffice:notification-launch", handleNotificationEvent);
       unsubscribeRuntime();
       contextChangedSub.dispose();
       focusModeSub.dispose();

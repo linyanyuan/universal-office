@@ -181,6 +181,19 @@ export function describePermission(
     };
   }
 
+  if (raw === "notifications:schedule") {
+    return {
+      raw,
+      title: isEn ? "Schedule Local Reminder Notifications" : "发送本地定时提醒通知",
+      detail: isEn
+        ? "Allows scheduling offline system notifications on your device (e.g. task due reminders). All schedules stay strictly local on your device."
+        : "允许按计划向本机系统发送离线定时提醒通知（如待办到期提醒），所有提醒均在本地调度，不上传任何云端服务器。",
+      risk: "medium",
+      riskLabel: isEn ? "Reminders" : "系统提醒",
+      category: "other",
+    };
+  }
+
   if (raw.startsWith("net:http:") || raw.startsWith("net:https:")) {
     const domain = raw.replace(/^net:https?:/, "").trim() || raw;
     if (domain === "*") {

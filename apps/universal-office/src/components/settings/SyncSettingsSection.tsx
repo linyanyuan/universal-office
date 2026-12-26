@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   Cloud,
   Download,
   Eye,
@@ -32,7 +34,7 @@ import {
 } from "@/components/settings/SettingsPrimitives";
 import { SyncReconcileBanner } from "@/components/settings/SyncReconcileBanner";
 import { PluginIcon } from "@/components/shell/PluginIcon";
-import { useIsAndroid } from "@/hooks/useLayoutMode";
+import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey } from "@/i18n";
 import {
   tauriBridge,
@@ -50,6 +52,7 @@ import {
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isPluginDataSyncEnabled, useSyncStore } from "@/stores/syncStore";
+import { useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
@@ -361,6 +364,25 @@ function formatRunSummary(run: SyncRunResult, t: TranslateFn): string {
   return parts.join(" · ");
 }
 
+function formatCompactRunSummary(run: SyncRunResult): string {
+  const parts = [`↑ ${run.uploaded}`, `↓ ${run.downloaded}`];
+  if (run.deleted > 0) parts.push(`-${run.deleted}`);
+  if (run.conflicts > 0) parts.push(`!${run.conflicts}`);
+  if (run.durationMs > 0) parts.push(formatDuration(run.durationMs));
+  return parts.join(" · ");
+}
+
+const MOBILE_INPUT_BASE =
+  "w-full min-w-0 h-[42px] px-3 rounded-[11px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant focus:outline-none focus:border-office-blue dark:focus:border-dark-primary focus:bg-[var(--uo-mobile-surface)] transition-colors text-[14px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/65 dark:placeholder:text-dark-on-surface-variant/65";
+
+const MOBILE_INPUT_MONO = `${MOBILE_INPUT_BASE} font-mono text-[13px]`;
+
+const MOBILE_ICON_BTN_CLS =
+  "h-[42px] w-[42px] rounded-[11px] border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container inline-flex items-center justify-center shrink-0 transition-colors";
+
+const MOBILE_FIELD_LABEL_CLS =
+  "text-[12.5px] leading-[18px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant";
+
 function SavedBadge({ label }: { label: string }) {
   return (
     <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-success/12 dark:bg-dark-success/15 text-light-success dark:text-dark-success inline-flex items-center gap-1 whitespace-nowrap shrink-0">
@@ -383,9 +405,11 @@ function JianguoyunChecklist({ t }: { t: TranslateFn }) {
   );
 }
 
-export function SyncSettingsSection() {
+export function SyncSettingsSection({ isActive = true }: { isActive?: boolean }) {
   const { t, locale } = useT();
   const isAndroid = useIsAndroid();
+  const isMobile = useLayoutMode() === "mobile";
+  const mobileSettingsSection = useWorkspaceStore((s) => s.mobileSettingsSection);
   const config = useSyncStore((s) => s.config);
   const status = useSyncStore((s) => s.status);
   const pluginStorageStats = useSyncStore((s) => s.pluginStorageStats);
@@ -418,8 +442,13 @@ export function SyncSettingsSection() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [scopeSaving, setScopeSaving] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
   const [installingRemoteId, setInstallingRemoteId] = useState<string | null>(null);
   const scopeSaveSeqRef = useRef(0);
+  const policySaveSeqRef = useRef(0);
+  const verifyAttemptRef = useRef(0);
+  const latestDraftRef = useRef<SyncDraft>(draft);
+  latestDraftRef.current = draft;
   const latestScopeRef = useRef<SyncScopeConfig>(draft.scope);
   latestScopeRef.current = draft.scope;
 
@@ -432,6 +461,15 @@ export function SyncSettingsSection() {
   const [testResult, setTestResult] = useState<SyncTestResult | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(config?.e2eeEnabled));
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [mobileGuideOpen, setMobileGuideOpen] = useState(false);
+  const [connectionSheetOpen, setConnectionSheetOpen] = useState(false);
+  const sheetSnapshotRef = useRef<{
+    mode: SyncMode;
+    advancedKind: AdvancedKind;
+    draft: SyncDraft;
+    dirty: boolean;
+    testResult: SyncTestResult | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!initialized) {
@@ -445,7 +483,7 @@ export function SyncSettingsSection() {
   }, [refreshPluginStorageStats, refreshReconcileSummary, status.lastSyncAt]);
 
   useEffect(() => {
-    if (config && !dirty && !scopeSaving) {
+    if (config && !dirty && !scopeSaving && !policySaving && !connectionSheetOpen) {
       const inferred = inferModeFromConfig(config);
       setMode(inferred.mode);
       setAdvancedKind(inferred.advancedKind);
@@ -454,7 +492,84 @@ export function SyncSettingsSection() {
         setAdvancedOpen(true);
       }
     }
-  }, [config, dirty, scopeSaving, defaultDeviceName]);
+  }, [config, dirty, scopeSaving, policySaving, connectionSheetOpen, defaultDeviceName]);
+
+  const openConnectionSheet = useCallback(() => {
+    verifyAttemptRef.current += 1;
+    sheetSnapshotRef.current = {
+      mode,
+      advancedKind,
+      draft: latestDraftRef.current,
+      dirty,
+      testResult,
+    };
+    setTestResult(null);
+    setConnectionSheetOpen(true);
+  }, [mode, advancedKind, dirty, testResult]);
+
+  const cancelConnectionSheet = useCallback(
+    (force = false) => {
+      if (saving && !force) return;
+      verifyAttemptRef.current += 1;
+      const snap = sheetSnapshotRef.current;
+      if (snap) {
+        setMode(snap.mode);
+        setAdvancedKind(snap.advancedKind);
+        latestDraftRef.current = snap.draft;
+        latestScopeRef.current = snap.draft.scope;
+        setDraft(snap.draft);
+        setDirty(snap.dirty);
+        setTestResult(snap.testResult);
+        sheetSnapshotRef.current = null;
+      }
+      setConnectionSheetOpen(false);
+    },
+    [saving]
+  );
+
+  useEffect(() => {
+    if (
+      connectionSheetOpen &&
+      (!isActive || !isMobile || mobileSettingsSection !== "sync")
+    ) {
+      cancelConnectionSheet(true);
+    }
+  }, [connectionSheetOpen, isActive, isMobile, mobileSettingsSection, cancelConnectionSheet]);
+
+  useEffect(() => {
+    if (!isMobile || !connectionSheetOpen) return;
+    const handleMobileBack = (e: Event) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!saving) {
+        cancelConnectionSheet();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (
+        ws.confirmDialog ||
+        ws.commandPaletteOpen ||
+        useUpdaterStore.getState().modalOpen
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (!saving) {
+        cancelConnectionSheet();
+      }
+    };
+    window.addEventListener("uoffice:mobile-settings-back", handleMobileBack, true);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("uoffice:mobile-settings-back", handleMobileBack, true);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isMobile, connectionSheetOpen, saving, cancelConnectionSheet]);
 
   const effectiveProvider: SyncProviderKind =
     mode === "local_folder"
@@ -529,57 +644,79 @@ export function SyncSettingsSection() {
     setDirty(true);
   };
 
-  const buildConfigInput = (
-    forceEnabled?: boolean,
-    scopeOverride?: SyncScopeConfig
+  const buildConfigInputFrom = (
+    srcDraft: SyncDraft,
+    srcMode: SyncMode,
+    srcAdvancedKind: AdvancedKind,
+    forceEnabled?: boolean
   ): SyncConfigInput => {
+    const srcProvider: SyncProviderKind =
+      srcMode === "local_folder"
+        ? "local_folder"
+        : srcMode === "advanced" && srcAdvancedKind === "s3"
+        ? "s3"
+        : "webdav";
     const webdavUrl =
-      mode === "jianguoyun"
-        ? draft.webdav.url.trim() || JIANGUOYUN_DEFAULT_URL
-        : draft.webdav.url.trim();
-    const remotePath = draft.webdav.remotePath.trim() || DEFAULT_REMOTE_PATH;
-    const concurrency = Math.max(1, Math.min(8, Math.round(draft.webdav.concurrency || 2)));
+      srcMode === "jianguoyun"
+        ? srcDraft.webdav.url.trim() || JIANGUOYUN_DEFAULT_URL
+        : srcDraft.webdav.url.trim();
+    const remotePath = srcDraft.webdav.remotePath.trim() || DEFAULT_REMOTE_PATH;
+    const concurrency = Math.max(1, Math.min(8, Math.round(srcDraft.webdav.concurrency || 2)));
 
     return {
-      enabled: forceEnabled ?? draft.enabled,
-      provider: effectiveProvider,
-      autoSync: draft.autoSync,
-      syncOnChange: draft.syncOnChange,
-      intervalMins: Math.max(1, Math.round(draft.intervalMins || 15)),
-      e2eeEnabled: draft.e2eeEnabled,
-      deviceName: draft.deviceName.trim() || null,
+      enabled: forceEnabled ?? srcDraft.enabled,
+      provider: srcProvider,
+      autoSync: srcDraft.autoSync,
+      syncOnChange: srcDraft.syncOnChange,
+      intervalMins: Math.max(1, Math.round(srcDraft.intervalMins || 15)),
+      e2eeEnabled: srcDraft.e2eeEnabled,
+      deviceName: srcDraft.deviceName.trim() || null,
       webdav: {
         url: webdavUrl,
-        username: draft.webdav.username.trim(),
+        username: srcDraft.webdav.username.trim(),
         remotePath,
         concurrency,
       },
       s3: {
-        endpoint: draft.s3.endpoint.trim(),
-        region: draft.s3.region.trim() || "auto",
-        bucket: draft.s3.bucket.trim(),
-        accessKeyId: draft.s3.accessKeyId.trim(),
-        prefix: draft.s3.prefix.trim() || "universal-office/",
-        forcePathStyle: draft.s3.forcePathStyle,
+        endpoint: srcDraft.s3.endpoint.trim(),
+        region: srcDraft.s3.region.trim() || "auto",
+        bucket: srcDraft.s3.bucket.trim(),
+        accessKeyId: srcDraft.s3.accessKeyId.trim(),
+        prefix: srcDraft.s3.prefix.trim() || "universal-office/",
+        forcePathStyle: srcDraft.s3.forcePathStyle,
       },
       localFolder: {
-        path: draft.localFolder.path.trim(),
-        exportReadableMarkdown: draft.localFolder.exportReadableMarkdown,
+        path: srcDraft.localFolder.path.trim(),
+        exportReadableMarkdown: srcDraft.localFolder.exportReadableMarkdown,
       },
-      scope: scopeOverride ?? draft.scope,
-      webdavPassword: draft.clearWebdavPassword
+      scope: srcDraft.scope,
+      webdavPassword: srcDraft.clearWebdavPassword
         ? undefined
-        : draft.webdavPassword.trim() || undefined,
-      clearWebdavPassword: draft.clearWebdavPassword ? true : undefined,
-      s3SecretKey: draft.clearS3SecretKey
+        : srcDraft.webdavPassword.trim() || undefined,
+      clearWebdavPassword: srcDraft.clearWebdavPassword ? true : undefined,
+      s3SecretKey: srcDraft.clearS3SecretKey
         ? undefined
-        : draft.s3SecretKey.trim() || undefined,
-      clearS3SecretKey: draft.clearS3SecretKey ? true : undefined,
-      e2eePassphrase: draft.clearE2eePassphrase
+        : srcDraft.s3SecretKey.trim() || undefined,
+      clearS3SecretKey: srcDraft.clearS3SecretKey ? true : undefined,
+      e2eePassphrase: srcDraft.clearE2eePassphrase
         ? undefined
-        : draft.e2eePassphrase.trim() || undefined,
-      clearE2eePassphrase: draft.clearE2eePassphrase ? true : undefined,
+        : srcDraft.e2eePassphrase.trim() || undefined,
+      clearE2eePassphrase: srcDraft.clearE2eePassphrase ? true : undefined,
     };
+  };
+
+  const buildConfigInput = (
+    forceEnabled?: boolean,
+    scopeOverride?: SyncScopeConfig,
+    policyOverride?: Partial<Pick<SyncDraft, "autoSync" | "syncOnChange" | "intervalMins">>
+  ): SyncConfigInput => {
+    const base = latestDraftRef.current;
+    const merged: SyncDraft = {
+      ...base,
+      ...(policyOverride ?? {}),
+      scope: scopeOverride ?? base.scope,
+    };
+    return buildConfigInputFrom(merged, mode, advancedKind, forceEnabled);
   };
 
   const hasSavedWebdavPwd = Boolean(config?.hasWebdavPassword) && !draft.clearWebdavPassword;
@@ -652,29 +789,38 @@ export function SyncSettingsSection() {
     }
   };
 
-  const handleVerifyAndSave = async (e?: React.FormEvent) => {
+  const handleVerifyAndSave = async (e?: React.FormEvent): Promise<boolean> => {
     e?.preventDefault();
     const input = buildConfigInput(true);
     const errMsg = validateRequiredFields(input);
     if (errMsg) {
       addToast(errMsg, "error");
-      return;
+      return false;
     }
 
+    const attemptId = ++verifyAttemptRef.current;
     const wasEnabled = Boolean(config?.enabled && config.provider !== "none");
     setTestResult(null);
     const res = await testConnection(input);
+    if (verifyAttemptRef.current !== attemptId) {
+      return false;
+    }
     setTestResult(res);
     if (!res.ok) {
       addToast(t("settings.sync.toastTestFail", { message: res.message }), "error");
-      return;
+      return false;
     }
 
     setSaving(true);
     try {
       const saved = await saveConfig(input);
-      setDraft(buildDraftFromConfig(saved, defaultDeviceName));
+      const nextDraft = buildDraftFromConfig(saved, defaultDeviceName);
+      latestDraftRef.current = nextDraft;
+      latestScopeRef.current = nextDraft.scope;
+      setDraft(nextDraft);
       setDirty(false);
+      sheetSnapshotRef.current = null;
+      setConnectionSheetOpen(false);
       addToast(
         wasEnabled
           ? t("settings.sync.toastVerifyOkSaved")
@@ -689,19 +835,35 @@ export function SyncSettingsSection() {
         "error"
       );
       setSaving(false);
-      return;
+      return false;
     } finally {
       setSaving(false);
     }
 
     await syncNow(false);
+    return true;
   };
 
   const handlePauseSync = async () => {
+    const savedConfig = useSyncStore.getState().config ?? config;
+    const savedInferred = inferModeFromConfig(savedConfig);
+    const savedDraft = buildDraftFromConfig(savedConfig, defaultDeviceName);
+    const pauseInput = buildConfigInputFrom(
+      savedDraft,
+      savedInferred.mode,
+      savedInferred.advancedKind,
+      false
+    );
     setSaving(true);
     try {
-      const saved = await saveConfig(buildConfigInput(false));
-      setDraft(buildDraftFromConfig(saved, defaultDeviceName));
+      const saved = await saveConfig(pauseInput);
+      const nextInferred = inferModeFromConfig(saved);
+      const nextDraft = buildDraftFromConfig(saved, defaultDeviceName);
+      latestDraftRef.current = nextDraft;
+      latestScopeRef.current = nextDraft.scope;
+      setMode(nextInferred.mode);
+      setAdvancedKind(nextInferred.advancedKind);
+      setDraft(nextDraft);
       setDirty(false);
       setTestResult(null);
       addToast(t("settings.sync.toastPaused"), "info");
@@ -762,14 +924,16 @@ export function SyncSettingsSection() {
   }, [reconcileSummary?.remoteOnlyPluginData, installedBusinessApps]);
 
   const updateScope = (updater: (prev: SyncScopeConfig) => SyncScopeConfig) => {
-    const nextScope = updater(latestScopeRef.current);
+    const nextScope = updater(latestDraftRef.current.scope);
+    const nextDraft: SyncDraft = { ...latestDraftRef.current, scope: nextScope };
+    latestDraftRef.current = nextDraft;
     latestScopeRef.current = nextScope;
-    setDraft((prev) => ({ ...prev, scope: nextScope }));
+    setDraft(nextDraft);
 
-    if (isSavedActive && !dirty && config) {
+    if (isSavedActive && !dirty && !connectionSheetOpen && config) {
       const seq = ++scopeSaveSeqRef.current;
       setScopeSaving(true);
-      void saveConfig(buildConfigInput(true, nextScope))
+      void saveConfig(buildConfigInputFrom(nextDraft, mode, advancedKind, true))
         .then(() => {
           if (scopeSaveSeqRef.current === seq) {
             setScopeSaving(false);
@@ -778,6 +942,13 @@ export function SyncSettingsSection() {
         .catch((err) => {
           if (scopeSaveSeqRef.current === seq) {
             setScopeSaving(false);
+            const rollback = buildDraftFromConfig(
+              useSyncStore.getState().config,
+              defaultDeviceName
+            );
+            latestDraftRef.current = rollback;
+            latestScopeRef.current = rollback.scope;
+            setDraft(rollback);
           }
           addToast(
             t("settings.sync.toastSaveFailed", {
@@ -921,6 +1092,1807 @@ export function SyncSettingsSection() {
         ? "border-office-blue bg-light-secondary-container/35 dark:bg-dark-secondary-container/30 dark:border-dark-primary"
         : "border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/50 dark:hover:border-dark-primary/60"
     }`;
+
+  const updateMobilePolicy = (
+    patch: Partial<Pick<SyncDraft, "autoSync" | "syncOnChange" | "intervalMins">>
+  ) => {
+    const nextDraft: SyncDraft = { ...latestDraftRef.current, ...patch };
+    latestDraftRef.current = nextDraft;
+    setDraft(nextDraft);
+
+    if (isSavedActive && !dirty && !connectionSheetOpen && config) {
+      const seq = ++policySaveSeqRef.current;
+      setPolicySaving(true);
+      void saveConfig(buildConfigInputFrom(nextDraft, mode, advancedKind, true))
+        .then(() => {
+          if (policySaveSeqRef.current === seq) {
+            setPolicySaving(false);
+          }
+        })
+        .catch((err) => {
+          if (policySaveSeqRef.current === seq) {
+            setPolicySaving(false);
+            const rollback = buildDraftFromConfig(
+              useSyncStore.getState().config,
+              defaultDeviceName
+            );
+            latestDraftRef.current = rollback;
+            latestScopeRef.current = rollback.scope;
+            setDraft(rollback);
+          }
+          addToast(
+            t("settings.sync.toastSaveFailed", {
+              reason: extractErrorMessage(err, t("common.unknownError")),
+            }),
+            "error"
+          );
+        });
+    } else {
+      setDirty(true);
+      setTestResult(null);
+    }
+  };
+
+  const handleRevertDraft = () => {
+    if (!config) return;
+    const inferred = inferModeFromConfig(config);
+    setMode(inferred.mode);
+    setAdvancedKind(inferred.advancedKind);
+    setDraft(buildDraftFromConfig(config, defaultDeviceName));
+    setDirty(false);
+    setTestResult(null);
+  };
+
+  const heroProviderLabel = providerShortLabel(config?.provider, config?.webdav?.url, t);
+  const heroErrorMsg = lastSyncFailed
+    ? latestRun?.message || lastError
+    : lastError;
+  const heroHasError = Boolean(heroErrorMsg);
+  const heroShow401Checklist =
+    (mode === "jianguoyun" || isJianguoyunUrl(config?.webdav?.url)) &&
+    is401ErrorMessage(heroErrorMsg);
+
+  const heroSubtitle = useMemo(() => {
+    if (!config) return "";
+    if (config.provider === "webdav") {
+      const acct = config.webdav.username.trim() || config.webdav.url.trim();
+      const remote = config.webdav.remotePath.trim() || DEFAULT_REMOTE_PATH;
+      return acct ? `${acct} · ${remote}` : remote;
+    }
+    if (config.provider === "s3") {
+      const host = config.s3.endpoint.trim().replace(/^https?:\/\//, "");
+      return [config.s3.bucket.trim(), host].filter(Boolean).join(" · ");
+    }
+    if (config.provider === "local_folder") {
+      return config.localFolder.path.trim();
+    }
+    return "";
+  }, [config]);
+
+  const activeAppPreset = useMemo<"cross" | "default" | null>(() => {
+    if (installedBusinessApps.length === 0) return null;
+    const matchesCross = installedBusinessApps.every((app) => {
+      const isCross = app.platforms.length === 0 || app.platforms.includes("android");
+      return isPluginDataSyncEnabled(draft.scope, app.id) === isCross;
+    });
+    if (matchesCross) return "cross";
+    const matchesDefault = installedBusinessApps.every(
+      (app) =>
+        isPluginDataSyncEnabled(draft.scope, app.id) ===
+        isPluginDataSyncEnabled(DEFAULT_SYNC_SCOPE, app.id)
+    );
+    if (matchesDefault) return "default";
+    return null;
+  }, [installedBusinessApps, draft.scope]);
+
+  const renderMobileConnectionFields = (inSheet: boolean) => {
+    const showLocalFallback = !isAndroid && mode === "local_folder";
+
+    return (
+      <div className="flex flex-col gap-3">
+        {/* 2-Way Segmented Control */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-[12px] bg-light-surface-container dark:bg-dark-surface-container">
+          <button
+            type="button"
+            aria-pressed={mode === "jianguoyun"}
+            onClick={() => handleChooseMode("jianguoyun")}
+            className={`h-9 px-2 rounded-[9px] text-[13px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all ${
+              mode === "jianguoyun"
+                ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.08)]"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium"
+            }`}
+          >
+            <span>{t("settings.sync.mobileSegJianguoyun")}</span>
+            <span className="text-[10px] leading-[14px] px-1.5 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold">
+              {t("settings.sync.modeRecommended")}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "advanced"}
+            onClick={() => handleChooseMode("advanced")}
+            className={`h-9 px-2 rounded-[9px] text-[13px] inline-flex items-center justify-center whitespace-nowrap transition-all ${
+              mode === "advanced"
+                ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.08)]"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium"
+            }`}
+          >
+            {t("settings.sync.mobileSegCustom")}
+          </button>
+        </div>
+
+        {/* Jianguoyun Mode */}
+        {mode === "jianguoyun" && (
+          <div className="flex flex-col gap-3">
+            {!inSheet && (
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  aria-expanded={mobileGuideOpen}
+                  onClick={() => setMobileGuideOpen((v) => !v)}
+                  className="w-full px-3 py-2.5 rounded-[10px] bg-light-secondary-container/80 dark:bg-dark-secondary-container/75 text-office-blue dark:text-dark-primary text-[12.5px] leading-[18px] font-medium flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Info className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t("settings.sync.jianguoyunGuideTitle")}</span>
+                  </span>
+                  <ChevronRight
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                      mobileGuideOpen ? "rotate-90" : ""
+                    }`}
+                  />
+                </button>
+                {mobileGuideOpen && (
+                  <ol className="px-3 py-2.5 pl-7 rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant list-decimal space-y-1">
+                    <li>{t("settings.sync.jianguoyunGuideStep1")}</li>
+                    <li>{t("settings.sync.jianguoyunGuideStep2")}</li>
+                    <li>{t("settings.sync.jianguoyunGuideStep3")}</li>
+                  </ol>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-1.5">
+              <label className={MOBILE_FIELD_LABEL_CLS}>
+                {t("settings.sync.jianguoyunEmailLabel")}
+              </label>
+              <input
+                type="email"
+                autoComplete="username"
+                value={draft.webdav.username}
+                onChange={(e) => updateWebdav({ username: e.target.value })}
+                placeholder="name@example.com"
+                className={MOBILE_INPUT_BASE}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className={MOBILE_FIELD_LABEL_CLS}>
+                  {t("settings.sync.jianguoyunAppPassLabel")}
+                </label>
+                {hasSavedWebdavPwd && <SavedBadge label={t("settings.sync.keychainSaved")} />}
+                {draft.clearWebdavPassword && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-warning/15 text-light-warning dark:text-dark-warning whitespace-nowrap shrink-0">
+                    {t("settings.sync.willClearOnSave")}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    type={showWebdavPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={draft.webdavPassword}
+                    onChange={(e) =>
+                      updateDraft({
+                        webdavPassword: e.target.value,
+                        clearWebdavPassword: false,
+                      })
+                    }
+                    placeholder={
+                      hasSavedWebdavPwd
+                        ? t("settings.sync.passPlaceholderSaved")
+                        : t("settings.sync.jianguoyunAppPassPlaceholder")
+                    }
+                    className={`${MOBILE_INPUT_MONO} pr-10`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowWebdavPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    aria-label={
+                      showWebdavPassword
+                        ? t("settings.sync.hidePassword")
+                        : t("settings.sync.showPassword")
+                    }
+                  >
+                    {showWebdavPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+                {config?.hasWebdavPassword && (
+                  <button
+                    type="button"
+                    title={
+                      draft.clearWebdavPassword
+                        ? t("settings.sync.undoClearPass")
+                        : t("settings.sync.clearPass")
+                    }
+                    onClick={() =>
+                      updateDraft({
+                        clearWebdavPassword: !draft.clearWebdavPassword,
+                        webdavPassword: "",
+                      })
+                    }
+                    className={MOBILE_ICON_BTN_CLS}
+                  >
+                    {draft.clearWebdavPassword ? (
+                      <Undo2 className="w-4 h-4" />
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {inSheet && (
+              <div className="flex flex-col gap-1.5">
+                <label className={MOBILE_FIELD_LABEL_CLS}>
+                  {t("settings.sync.remotePathLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={draft.webdav.remotePath}
+                  onChange={(e) => updateWebdav({ remotePath: e.target.value })}
+                  placeholder={DEFAULT_REMOTE_PATH}
+                  className={MOBILE_INPUT_MONO}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Custom WebDAV / S3 Mode */}
+        {mode === "advanced" && (
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                aria-pressed={advancedKind === "webdav"}
+                onClick={() => handleChooseAdvancedKind("webdav")}
+                className={`h-8 px-2.5 rounded-[9px] border text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                  advancedKind === "webdav"
+                    ? "border-office-blue/35 dark:border-dark-primary/40 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                    : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                }`}
+              >
+                {t("settings.sync.mobileSubTabWebdav")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={advancedKind === "s3"}
+                onClick={() => handleChooseAdvancedKind("s3")}
+                className={`h-8 px-2.5 rounded-[9px] border text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                  advancedKind === "s3"
+                    ? "border-office-blue/35 dark:border-dark-primary/40 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                    : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                }`}
+              >
+                {t("settings.sync.mobileSubTabS3")}
+              </button>
+            </div>
+
+            {advancedKind === "webdav" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateWebdav({
+                        url: "http://192.168.1.100:5005/",
+                        remotePath: DEFAULT_REMOTE_PATH,
+                        concurrency: 4,
+                      });
+                      setWebdavPresetHint("nas");
+                    }}
+                    className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                      webdavPresetHint === "nas"
+                        ? "border-office-blue/40 dark:border-dark-primary/45 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                        : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    }`}
+                  >
+                    {t("settings.sync.presetNas")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateWebdav({
+                        url: "https://your-host/dav/",
+                        remotePath: DEFAULT_REMOTE_PATH,
+                        concurrency: 4,
+                      });
+                      setWebdavPresetHint("alist");
+                    }}
+                    className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                      webdavPresetHint === "alist"
+                        ? "border-office-blue/40 dark:border-dark-primary/45 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                        : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    }`}
+                  >
+                    {t("settings.sync.presetAlist")}
+                  </button>
+                </div>
+
+                {webdavPresetHint === "nas" && (
+                  <div className="px-3 py-2 rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{t("settings.sync.hintNas")}</span>
+                  </div>
+                )}
+                {webdavPresetHint === "alist" && (
+                  <div className="px-3 py-2 rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{t("settings.sync.hintAlist")}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <label className={MOBILE_FIELD_LABEL_CLS}>
+                    {t("settings.sync.webdavUrlLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.webdav.url}
+                    onChange={(e) => updateWebdav({ url: e.target.value })}
+                    placeholder="https://your-host/dav/"
+                    className={MOBILE_INPUT_MONO}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className={MOBILE_FIELD_LABEL_CLS}>
+                    {t("settings.sync.webdavUserLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.webdav.username}
+                    onChange={(e) => updateWebdav({ username: e.target.value })}
+                    placeholder="name@example.com"
+                    className={MOBILE_INPUT_BASE}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className={MOBILE_FIELD_LABEL_CLS}>
+                      {t("settings.sync.webdavPassLabel")}
+                    </label>
+                    {hasSavedWebdavPwd && <SavedBadge label={t("settings.sync.keychainSaved")} />}
+                    {draft.clearWebdavPassword && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-warning/15 text-light-warning dark:text-dark-warning whitespace-nowrap shrink-0">
+                        {t("settings.sync.willClearOnSave")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type={showWebdavPassword ? "text" : "password"}
+                        value={draft.webdavPassword}
+                        onChange={(e) =>
+                          updateDraft({
+                            webdavPassword: e.target.value,
+                            clearWebdavPassword: false,
+                          })
+                        }
+                        placeholder={
+                          hasSavedWebdavPwd
+                            ? t("settings.sync.passPlaceholderSaved")
+                            : t("settings.sync.passPlaceholderNew")
+                        }
+                        className={`${MOBILE_INPUT_MONO} pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowWebdavPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        aria-label={
+                          showWebdavPassword
+                            ? t("settings.sync.hidePassword")
+                            : t("settings.sync.showPassword")
+                        }
+                      >
+                        {showWebdavPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                    {config?.hasWebdavPassword && (
+                      <button
+                        type="button"
+                        title={
+                          draft.clearWebdavPassword
+                            ? t("settings.sync.undoClearPass")
+                            : t("settings.sync.clearPass")
+                        }
+                        onClick={() =>
+                          updateDraft({
+                            clearWebdavPassword: !draft.clearWebdavPassword,
+                            webdavPassword: "",
+                          })
+                        }
+                        className={MOBILE_ICON_BTN_CLS}
+                      >
+                        {draft.clearWebdavPassword ? (
+                          <Undo2 className="w-4 h-4" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-[minmax(0,1fr)_88px] gap-2.5">
+                  <div className="flex flex-col gap-1.5 min-w-0">
+                    <label className={MOBILE_FIELD_LABEL_CLS}>
+                      {t("settings.sync.remotePathLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.webdav.remotePath}
+                      onChange={(e) => updateWebdav({ remotePath: e.target.value })}
+                      placeholder={DEFAULT_REMOTE_PATH}
+                      className={MOBILE_INPUT_MONO}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <label className={`${MOBILE_FIELD_LABEL_CLS} truncate`}>
+                      {t("settings.sync.concurrencyLabel")}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={draft.webdav.concurrency}
+                      onChange={(e) => {
+                        const num = Number.parseInt(e.target.value, 10);
+                        updateWebdav({
+                          concurrency: Number.isFinite(num)
+                            ? Math.max(1, Math.min(8, num))
+                            : 2,
+                        });
+                      }}
+                      className={MOBILE_INPUT_MONO}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {advancedKind === "s3" && (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      {
+                        id: "r2",
+                        label: t("settings.sync.presetR2"),
+                        patch: {
+                          endpoint: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com",
+                          region: "auto",
+                          forcePathStyle: true,
+                        },
+                      },
+                      {
+                        id: "minio",
+                        label: t("settings.sync.presetMinio"),
+                        patch: {
+                          endpoint: "http://127.0.0.1:9000",
+                          region: "us-east-1",
+                          forcePathStyle: true,
+                        },
+                      },
+                      {
+                        id: "oss",
+                        label: t("settings.sync.presetOss"),
+                        patch: {
+                          endpoint: "https://oss-cn-hangzhou.aliyuncs.com",
+                          region: "cn-hangzhou",
+                          forcePathStyle: false,
+                        },
+                      },
+                      {
+                        id: "aws",
+                        label: t("settings.sync.presetAws"),
+                        patch: {
+                          endpoint: "https://s3.amazonaws.com",
+                          region: "us-east-1",
+                          forcePathStyle: false,
+                        },
+                      },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        updateS3(preset.patch);
+                        setS3PresetHint(preset.id);
+                      }}
+                      className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                        s3PresetHint === preset.id
+                          ? "border-office-blue/40 dark:border-dark-primary/45 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                          : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                {s3HintText && (
+                  <div className="px-3 py-2 rounded-[10px] bg-light-secondary-container/60 dark:bg-dark-secondary-container/50 text-[12px] leading-[18px] text-light-on-surface dark:text-dark-on-surface flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0 mt-0.5" />
+                    <span>{s3HintText}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <label className={MOBILE_FIELD_LABEL_CLS}>
+                    {t("settings.sync.s3EndpointLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.s3.endpoint}
+                    onChange={(e) => updateS3({ endpoint: e.target.value })}
+                    placeholder="https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
+                    className={MOBILE_INPUT_MONO}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1.5 min-w-0">
+                    <label className={MOBILE_FIELD_LABEL_CLS}>
+                      {t("settings.sync.s3BucketLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.s3.bucket}
+                      onChange={(e) => updateS3({ bucket: e.target.value })}
+                      placeholder="my-office-sync"
+                      className={MOBILE_INPUT_MONO}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5 min-w-0">
+                    <label className={MOBILE_FIELD_LABEL_CLS}>
+                      {t("settings.sync.s3RegionLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.s3.region}
+                      onChange={(e) => updateS3({ region: e.target.value })}
+                      placeholder="auto"
+                      className={MOBILE_INPUT_MONO}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className={MOBILE_FIELD_LABEL_CLS}>
+                    {t("settings.sync.s3PrefixLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.s3.prefix}
+                    onChange={(e) => updateS3({ prefix: e.target.value })}
+                    placeholder="universal-office/"
+                    className={MOBILE_INPUT_MONO}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className={MOBILE_FIELD_LABEL_CLS}>
+                    {t("settings.sync.s3AccessKeyLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.s3.accessKeyId}
+                    onChange={(e) => updateS3({ accessKeyId: e.target.value })}
+                    placeholder="AKIA..."
+                    className={MOBILE_INPUT_MONO}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className={MOBILE_FIELD_LABEL_CLS}>
+                      {t("settings.sync.s3SecretLabel")}
+                    </label>
+                    {hasSavedS3Secret && <SavedBadge label={t("settings.sync.keychainSaved")} />}
+                    {draft.clearS3SecretKey && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-warning/15 text-light-warning dark:text-dark-warning whitespace-nowrap shrink-0">
+                        {t("settings.sync.willClearOnSave")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type={showS3Secret ? "text" : "password"}
+                        value={draft.s3SecretKey}
+                        onChange={(e) =>
+                          updateDraft({
+                            s3SecretKey: e.target.value,
+                            clearS3SecretKey: false,
+                          })
+                        }
+                        placeholder={
+                          hasSavedS3Secret
+                            ? t("settings.sync.passPlaceholderSaved")
+                            : t("settings.sync.s3SecretPlaceholderNew")
+                        }
+                        className={`${MOBILE_INPUT_MONO} pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowS3Secret((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        aria-label={
+                          showS3Secret
+                            ? t("settings.sync.hideSecret")
+                            : t("settings.sync.showSecret")
+                        }
+                      >
+                        {showS3Secret ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                    {config?.hasS3Secret && (
+                      <button
+                        type="button"
+                        title={
+                          draft.clearS3SecretKey
+                            ? t("settings.sync.undoClearSecret")
+                            : t("settings.sync.clearSecret")
+                        }
+                        onClick={() =>
+                          updateDraft({
+                            clearS3SecretKey: !draft.clearS3SecretKey,
+                            s3SecretKey: "",
+                          })
+                        }
+                        className={MOBILE_ICON_BTN_CLS}
+                      >
+                        {draft.clearS3SecretKey ? (
+                          <Undo2 className="w-4 h-4" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="text-[12.5px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {t("settings.sync.s3PathStyleLabel")}
+                  </span>
+                  <SettingsToggle
+                    checked={draft.s3.forcePathStyle}
+                    onChange={(next) => updateS3({ forcePathStyle: next })}
+                    ariaLabel={t("settings.sync.s3PathStyleLabel")}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Narrow-desktop fallback when local_folder was already active */}
+        {showLocalFallback && (
+          <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-1.5">
+              <label className={MOBILE_FIELD_LABEL_CLS}>{t("settings.sync.localPathLabel")}</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={draft.localFolder.path}
+                  onChange={(e) => updateLocalFolder({ path: e.target.value })}
+                  placeholder={t("settings.sync.localPathPlaceholder")}
+                  className={`${MOBILE_INPUT_MONO} flex-1 min-w-0`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handlePickLocalFolder()}
+                  className="h-[42px] px-3 rounded-[11px] border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{t("settings.sync.pickFolderBtn")}</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {t("settings.sync.exportMdLabel")}
+              </span>
+              <SettingsToggle
+                checked={draft.localFolder.exportReadableMarkdown}
+                onChange={(next) => updateLocalFolder({ exportReadableMarkdown: next })}
+                ariaLabel={t("settings.sync.exportMdLabel")}
+              />
+            </div>
+          </div>
+        )}
+
+        {isAndroid && mode === "local_folder" && (
+          <div className="px-3 py-2.5 rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-start gap-2">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{t("settings.sync.localFolderAndroidHint")}</span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderMobileInlineTestResult = () => {
+    if (!testResult) return null;
+    return (
+      <div
+        className={`px-3 py-2.5 rounded-[12px] border text-[12.5px] leading-[18px] flex items-start justify-between gap-2 ${
+          testResult.ok
+            ? "bg-light-success/10 dark:bg-dark-success/15 border-light-success/30 text-light-success dark:text-dark-success"
+            : "bg-light-error/10 dark:bg-dark-error/15 border-light-error/30 text-light-error dark:text-dark-error"
+        }`}
+      >
+        <div className="flex items-start gap-2 min-w-0 flex-1">
+          {testResult.ok ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <div className="min-w-0 flex-1 break-words">
+            <span className="font-semibold">
+              {testResult.ok ? t("settings.sync.testOk") : t("settings.sync.testFail")}
+            </span>
+            {testResult.latencyMs > 0 && (
+              <span className="ml-1.5 font-mono text-[11.5px] opacity-85">
+                ({formatDuration(testResult.latencyMs)})
+              </span>
+            )}
+            <span className="ml-1">{testResult.message}</span>
+            {showJianguoyunChecklist && <JianguoyunChecklist t={t} />}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setTestResult(null)}
+          className="opacity-70 hover:opacity-100 shrink-0 mt-0.5"
+          aria-label={t("settings.sync.closeTestResultAria")}
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
+  };
+
+  if (isMobile) {
+    return (
+      <div className="bg-transparent -mx-1.5 -mt-2.5 flex flex-col">
+        {/* ========== TOP CARD: ACTIVE HERO vs FIRST-TIME SETUP ========== */}
+        {isSavedActive ? (
+          <>
+            <div className="uo-mobile-inset-card p-4 flex flex-col gap-3.5">
+              {/* Hero Header */}
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 ${
+                    heroHasError
+                      ? "bg-light-error/10 dark:bg-dark-error/15 text-light-error dark:text-dark-error"
+                      : "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                  }`}
+                >
+                  {config?.provider === "s3" ? (
+                    <Server className="w-5 h-5" />
+                  ) : config?.provider === "local_folder" ? (
+                    <FolderOpen className="w-5 h-5" />
+                  ) : (
+                    <Cloud className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        status.syncing
+                          ? "bg-office-blue dark:bg-dark-primary animate-pulse"
+                          : heroHasError
+                          ? "bg-light-error dark:bg-dark-error"
+                          : "bg-light-success dark:bg-dark-success"
+                      }`}
+                    />
+                    <span className="text-[15.5px] leading-[21px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                      {status.syncing
+                        ? t("settings.sync.mobileHeroSyncing", {
+                            provider: heroProviderLabel,
+                          })
+                        : heroHasError
+                        ? t("settings.sync.mobileHeroError", {
+                            provider: heroProviderLabel,
+                          })
+                        : t("settings.sync.mobileHeroOk", {
+                            provider: heroProviderLabel,
+                          })}
+                    </span>
+                    {config?.e2eeEnabled && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                        <Lock className="w-2.5 h-2.5 shrink-0" />
+                        <span>{t("settings.sync.e2eeBadge")}</span>
+                      </span>
+                    )}
+                  </div>
+                  {heroSubtitle && (
+                    <div className="mt-0.5 text-[12.5px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                      {heroSubtitle}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Inline Error Alert + 401 Checklist */}
+              {heroHasError && (
+                <div className="rounded-[12px] px-3 py-2.5 bg-light-error/10 dark:bg-dark-error/15 border border-light-error/25 dark:border-dark-error/30 text-light-error dark:text-dark-error text-[12.5px] leading-[18px] break-words">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="min-w-0 flex-1 font-medium">{heroErrorMsg}</span>
+                  </div>
+                  {heroShow401Checklist && <JianguoyunChecklist t={t} />}
+                </div>
+              )}
+
+              {/* Compact Stats Strip */}
+              {!heroHasError && (
+                <div className="rounded-[11px] px-3 py-2 bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-2 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  <span
+                    title={formatAbsoluteTime(status.lastSyncAt ?? latestRun?.timestamp)}
+                    className="truncate"
+                  >
+                    {t("settings.sync.lastSyncLabel", {
+                      time: formatRelativeTime(status.lastSyncAt ?? latestRun?.timestamp, t),
+                    })}
+                  </span>
+                  {latestRun && latestRun.ok && (
+                    <span className="font-mono text-[11.5px] text-light-on-surface dark:text-dark-on-surface shrink-0 whitespace-nowrap">
+                      {formatCompactRunSummary(latestRun)}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Primary Action Row */}
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void syncNow(false)}
+                  className="h-10 px-3.5 rounded-[12px] bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 shrink-0 ${status.syncing ? "animate-spin" : ""}`}
+                  />
+                  <span className="truncate">
+                    {status.syncing
+                      ? t("settings.sync.syncing")
+                      : heroHasError
+                      ? t("settings.sync.mobileRetrySyncBtn")
+                      : t("settings.sync.syncNowBtn")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={openConnectionSheet}
+                  className="h-10 px-3.5 rounded-[12px] border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface text-[13px] font-medium inline-flex items-center justify-center whitespace-nowrap shrink-0 active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors disabled:opacity-50"
+                >
+                  {t("settings.sync.mobileEditConnBtn")}
+                </button>
+              </div>
+
+              {/* Quiet Device Name + Pause Sync Footer */}
+              <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-light-outline-variant/80 dark:border-dark-outline-variant/80 text-[12px]">
+                <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {config?.deviceName || defaultDeviceName}
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handlePauseSync()}
+                  className="py-0.5 text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error dark:hover:text-dark-error active:text-light-error whitespace-nowrap shrink-0 transition-colors disabled:opacity-45"
+                >
+                  {t("settings.sync.pauseSyncBtn")}
+                </button>
+              </div>
+            </div>
+
+            {/* Compact Mobile Reconcile Banner */}
+            <SyncReconcileBanner />
+          </>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              void handleVerifyAndSave(e);
+            }}
+            className="uo-mobile-inset-card p-3.5 flex flex-col gap-3"
+          >
+            <div>
+              <div className="text-[15px] leading-[21px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.mobileSetupTitle")}
+              </div>
+              <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {t("settings.sync.mobileSetupDesc")}
+              </div>
+            </div>
+
+            {renderMobileConnectionFields(false)}
+
+            <button
+              type="submit"
+              disabled={busy || (isAndroid && mode === "local_folder")}
+              className="mt-0.5 h-[42px] w-full px-4 rounded-[12px] bg-office-blue text-white text-[14px] font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition disabled:opacity-50"
+            >
+              {testing || saving ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <PlugZap className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {testing || saving
+                  ? t("settings.sync.verifying")
+                  : t("settings.sync.verifyAndEnableBtn")}
+              </span>
+            </button>
+
+            {renderMobileInlineTestResult()}
+
+            {!testResult && lastError && (
+              <div className="px-3 py-2.5 rounded-[12px] border border-light-error/30 bg-light-error/10 dark:bg-dark-error/15 text-[12.5px] leading-[18px] text-light-error dark:text-dark-error flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 break-words">
+                  <div>{lastError}</div>
+                  {showJianguoyunChecklist && <JianguoyunChecklist t={t} />}
+                </div>
+              </div>
+            )}
+
+            <div className="text-[11.5px] leading-[16px] text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 text-center pt-0.5">
+              {t("settings.sync.mobileDesktopOnlyLocalNote")}
+            </div>
+          </form>
+        )}
+
+        {/* ========== SECTION 1: WORKSPACE ENVIRONMENT ========== */}
+        <div className="flex items-center justify-between gap-2 px-1.5 pt-5 pb-2">
+          <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {t("settings.sync.mobileEnvHeading")}
+          </span>
+          <span className="text-[11.5px] text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 inline-flex items-center gap-1">
+            {scopeSaving ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>{t("settings.sync.scopeSaving")}</span>
+              </>
+            ) : (
+              <span>{t("settings.sync.mobileEnvMeta")}</span>
+            )}
+          </span>
+        </div>
+
+        <div className="uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+          <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.scopeExtTitle")}
+              </div>
+              <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {t("settings.sync.scopeExtDesc")}
+              </div>
+            </div>
+            <SettingsToggle
+              checked={draft.scope.workspaceExtensions}
+              onChange={(next) =>
+                updateScope((s) => ({ ...s, workspaceExtensions: next }))
+              }
+              ariaLabel={t("settings.sync.scopeExtTitle")}
+            />
+          </div>
+
+          <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.scopeAppearanceTitle")}
+              </div>
+              <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {t("settings.sync.scopeAppearanceDesc")}
+              </div>
+            </div>
+            <SettingsToggle
+              checked={draft.scope.workspaceAppearance}
+              onChange={(next) =>
+                updateScope((s) => ({ ...s, workspaceAppearance: next }))
+              }
+              ariaLabel={t("settings.sync.scopeAppearanceTitle")}
+            />
+          </div>
+
+          <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.scopeShortcutsTitle")}
+              </div>
+              <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {t("settings.sync.scopeShortcutsDesc")}
+              </div>
+            </div>
+            <SettingsToggle
+              checked={draft.scope.workspaceShortcuts}
+              onChange={(next) =>
+                updateScope((s) => ({ ...s, workspaceShortcuts: next }))
+              }
+              ariaLabel={t("settings.sync.scopeShortcutsTitle")}
+            />
+          </div>
+
+          {/* AI Providers + Indented E2EE-Gated API Key Sub-box */}
+          <div className="flex flex-col">
+            <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.sync.scopeAiProvidersTitle")}
+                </div>
+                <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {t("settings.sync.scopeAiProvidersDesc")}
+                </div>
+              </div>
+              <SettingsToggle
+                checked={draft.scope.aiProviders}
+                onChange={(next) =>
+                  updateScope((s) => ({ ...s, aiProviders: next }))
+                }
+                ariaLabel={t("settings.sync.scopeAiProvidersTitle")}
+              />
+            </div>
+
+            <div className="mx-3.5 mb-3 px-3 py-2.5 rounded-[12px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[13px] leading-[18px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                    {t("settings.sync.scopeAiSecretsTitle")}
+                  </span>
+                  {draft.e2eeEnabled ? (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary inline-flex items-center gap-0.5 whitespace-nowrap shrink-0">
+                      <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                      <span>{t("settings.sync.scopeAiSecretsE2eeReady")}</span>
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-0.5 whitespace-nowrap shrink-0">
+                      <Lock className="w-2.5 h-2.5 shrink-0" />
+                      <span>{t("settings.sync.scopeAiSecretsNeedE2ee")}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[11.5px] leading-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {draft.e2eeEnabled
+                    ? t("settings.sync.scopeAiSecretsActiveDesc")
+                    : draft.scope.aiSecretsE2ee
+                    ? t("settings.sync.scopeAiSecretsLockedPresetDesc")
+                    : t("settings.sync.scopeAiSecretsLockedOffDesc")}
+                </div>
+              </div>
+              <SettingsToggle
+                checked={
+                  draft.e2eeEnabled &&
+                  draft.scope.aiProviders &&
+                  draft.scope.aiSecretsE2ee
+                }
+                disabled={!draft.e2eeEnabled}
+                onChange={(next) =>
+                  updateScope((s) => ({
+                    ...s,
+                    aiSecretsE2ee: next,
+                    aiProviders: next ? true : s.aiProviders,
+                  }))
+                }
+                ariaLabel={t("settings.sync.scopeAiSecretsTitle")}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* ========== SECTION 2: PER-APP DATA SYNC ========== */}
+        <div className="flex items-center justify-between gap-2 px-1.5 pt-5 pb-2">
+          <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant truncate tabular-nums">
+            {t("settings.sync.mobileAppsHeading")} · {formatBytes(totalSelectedAppBytes)}
+          </span>
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSelectPresetApps("cross")}
+              className={`px-2.5 py-1 rounded-full border text-[11px] font-medium whitespace-nowrap transition-colors ${
+                activeAppPreset === "cross"
+                  ? "border-office-blue/35 dark:border-dark-primary/40 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                  : "border-light-outline-variant dark:border-dark-outline-variant bg-[var(--uo-mobile-surface)] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              }`}
+            >
+              {t("settings.sync.mobilePresetCrossShort")}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectPresetApps("default")}
+              className={`px-2.5 py-1 rounded-full border text-[11px] font-medium whitespace-nowrap transition-colors ${
+                activeAppPreset === "default"
+                  ? "border-office-blue/35 dark:border-dark-primary/40 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                  : "border-light-outline-variant dark:border-dark-outline-variant bg-[var(--uo-mobile-surface)] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              }`}
+            >
+              {t("settings.sync.mobilePresetDefaultShort")}
+            </button>
+          </div>
+        </div>
+
+        <div className="uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+          {installedBusinessApps.length === 0 ? (
+            <div className="px-3.5 py-4 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.sync.scopeEmptyApps")}
+            </div>
+          ) : (
+            installedBusinessApps.map((app) => {
+              const stat = statsByPluginId.get(app.id);
+              const enabled = isPluginDataSyncEnabled(draft.scope, app.id);
+              const isDesktopOnly =
+                app.platforms.length > 0 && !app.platforms.includes("android");
+              const isFineGrained = stat
+                ? stat.syncMode === "fine_grained"
+                : app.id === "com.uoffice.notes" ||
+                  app.id === "com.uoffice.ledger" ||
+                  app.id === "com.uoffice.official-doc";
+              const displayName =
+                locale === "en-US" && app.nameEn ? app.nameEn : app.name;
+              const modeLabel = isFineGrained
+                ? t("settings.sync.scopeModeFine")
+                : t("settings.sync.scopeModeGeneric");
+
+              return (
+                <div
+                  key={app.id}
+                  className={`px-3.5 py-3 flex items-center justify-between gap-3 ${
+                    isAndroid && isDesktopOnly ? "opacity-65" : ""
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-[34px] h-[34px] rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center shrink-0">
+                      <PluginIcon
+                        name={app.icon}
+                        pluginId={app.id}
+                        iconUrl={app.iconUrl}
+                        className="w-[17px] h-[17px] text-light-on-surface dark:text-dark-on-surface"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[14px] leading-[19px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                          {displayName}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] leading-[13px] whitespace-nowrap shrink-0 ${
+                            isDesktopOnly
+                              ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium"
+                              : "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                          }`}
+                        >
+                          {isDesktopOnly
+                            ? t("settings.sync.mobilePlatformDesktopShort")
+                            : t("settings.sync.mobilePlatformCrossShort")}
+                        </span>
+                        {stat?.oversizedWarning && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] leading-[13px] font-semibold bg-light-warning/12 dark:bg-dark-warning/18 text-light-warning dark:text-dark-warning inline-flex items-center gap-0.5 whitespace-nowrap shrink-0">
+                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                            <span>{t("settings.sync.scopeOversizedBadge")}</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[12px] leading-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate tabular-nums">
+                        {formatBytes(stat?.totalBytes ?? 0)} · {modeLabel}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    <SettingsToggle
+                      checked={enabled}
+                      onChange={(next) =>
+                        updateScope((s) => togglePluginInScope(s, app.id, next))
+                      }
+                      ariaLabel={displayName}
+                    />
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Remote-only Plugin Data Rows */}
+        {remoteOnlyPluginData.length > 0 && (
+          <div className="mt-2 flex flex-col gap-2">
+            {remoteOnlyPluginData.map((remote) => {
+              const catalog = catalogById.get(remote.pluginId);
+              const displayName =
+                (locale === "en-US" && catalog?.nameEn
+                  ? catalog.nameEn
+                  : catalog?.name) || remote.pluginId;
+              const installingThis = installingRemoteId === remote.pluginId;
+
+              return (
+                <div
+                  key={remote.pluginId}
+                  className="rounded-[14px] border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-[var(--uo-mobile-surface)] px-3 py-2.5 flex items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-[30px] h-[30px] rounded-[9px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center shrink-0">
+                      <PluginIcon
+                        name={catalog?.icon ?? "puzzle"}
+                        pluginId={remote.pluginId}
+                        iconUrl={catalog?.iconUrl}
+                        className="w-4 h-4 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[13px] leading-[18px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                          {displayName}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] leading-[13px] bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono tabular-nums whitespace-nowrap shrink-0">
+                          {t("settings.sync.mobileRemoteCloudSize", {
+                            size: formatBytes(remote.totalBytes),
+                          })}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] leading-[15px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                        {t("settings.sync.mobileRemoteShortDesc")}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={installingThis || reconciling || busy}
+                    onClick={() =>
+                      void handleInstallRemotePlugin(remote.pluginId, displayName)
+                    }
+                    className="h-[30px] px-2.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[12px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45"
+                  >
+                    {installingThis ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Download className="w-3 h-3" />
+                    )}
+                    <span>
+                      {installingThis
+                        ? t("settings.sync.scopeInstallingBtn")
+                        : t("settings.sync.scopeInstallAndSyncBtn")}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ========== SECTION 3: POLICY & E2EE ========== */}
+        <div className="flex items-center justify-between gap-2 px-1.5 pt-5 pb-2">
+          <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {t("settings.sync.mobilePolicyHeading")}
+          </span>
+          {policySaving && (
+            <span className="text-[11.5px] text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 inline-flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>{t("settings.sync.scopeSaving")}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+          <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.autoSyncLabel")}
+              </div>
+              <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {draft.autoSync
+                  ? draft.syncOnChange
+                    ? t("settings.sync.autoSyncSummaryRealtime", {
+                        mins: draft.intervalMins,
+                      })
+                    : t("settings.sync.autoSyncSummaryScheduled", {
+                        mins: draft.intervalMins,
+                      })
+                  : t("settings.sync.autoSyncOff")}
+              </div>
+            </div>
+            <SettingsToggle
+              checked={draft.autoSync}
+              onChange={(next) => updateMobilePolicy({ autoSync: next })}
+              ariaLabel={t("settings.sync.autoSyncLabel")}
+            />
+          </div>
+
+          <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.syncOnChangeLabel")}
+              </div>
+              <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {t("settings.sync.syncOnChangeDesc")}
+              </div>
+            </div>
+            <SettingsToggle
+              checked={draft.syncOnChange}
+              disabled={!draft.autoSync}
+              onChange={(next) => updateMobilePolicy({ syncOnChange: next })}
+              ariaLabel={t("settings.sync.syncOnChangeLabel")}
+            />
+          </div>
+
+          {/* 4 Direct-Tap Frequency Pills */}
+          <div className={`px-3.5 py-3 flex flex-col gap-2.5 ${!draft.autoSync ? "opacity-50" : ""}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {t("settings.sync.intervalLabel")}
+              </span>
+              <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                {t("settings.sync.mobileIntervalEvery", { mins: draft.intervalMins })}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {INTERVAL_OPTIONS.map((mins) => {
+                const active = draft.intervalMins === mins;
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    disabled={!draft.autoSync}
+                    aria-pressed={active}
+                    onClick={() => updateMobilePolicy({ intervalMins: mins })}
+                    className={`h-8 rounded-[9px] border text-[12px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed ${
+                      active
+                        ? "bg-light-secondary-container dark:bg-dark-secondary-container border-office-blue/35 dark:border-dark-primary/40 text-office-blue dark:text-dark-primary font-semibold"
+                        : "bg-light-surface-container-low dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    }`}
+                  >
+                    {t("settings.sync.intervalMinutes", { mins })}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* E2EE Toggle + Inline Passphrase */}
+          <div className="flex flex-col">
+            <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.sync.mobileE2eeTitle")}
+                </div>
+                <div className="mt-0.5 text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {t("settings.sync.mobileE2eeDesc")}
+                </div>
+              </div>
+              <SettingsToggle
+                checked={draft.e2eeEnabled}
+                onChange={(next) => updateDraft({ e2eeEnabled: next })}
+                ariaLabel={t("settings.sync.mobileE2eeTitle")}
+              />
+            </div>
+
+            {draft.e2eeEnabled && (
+              <div className="px-3.5 pb-3.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className={MOBILE_FIELD_LABEL_CLS}>
+                    {t("settings.sync.e2eePassLabel")}
+                  </label>
+                  {hasSavedE2eePass && (
+                    <SavedBadge label={t("settings.sync.e2eeKeychainSaved")} />
+                  )}
+                  {draft.clearE2eePassphrase && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-warning/15 text-light-warning dark:text-dark-warning whitespace-nowrap shrink-0">
+                      {t("settings.sync.willClearOnSave")}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type={showE2eePassphrase ? "text" : "password"}
+                      value={draft.e2eePassphrase}
+                      onChange={(e) =>
+                        updateDraft({
+                          e2eePassphrase: e.target.value,
+                          clearE2eePassphrase: false,
+                        })
+                      }
+                      placeholder={
+                        hasSavedE2eePass
+                          ? t("settings.sync.e2eePassPlaceholderSaved")
+                          : t("settings.sync.e2eePassPlaceholderNew")
+                      }
+                      className={`${MOBILE_INPUT_MONO} pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowE2eePassphrase((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      aria-label={
+                        showE2eePassphrase
+                          ? t("settings.sync.hidePassphrase")
+                          : t("settings.sync.showPassphrase")
+                      }
+                    >
+                      {showE2eePassphrase ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  {config?.hasE2eePassphrase && (
+                    <button
+                      type="button"
+                      title={
+                        draft.clearE2eePassphrase
+                          ? t("settings.sync.undoClearPassphrase")
+                          : t("settings.sync.clearPassphrase")
+                      }
+                      onClick={() =>
+                        updateDraft({
+                          clearE2eePassphrase: !draft.clearE2eePassphrase,
+                          e2eePassphrase: "",
+                        })
+                      }
+                      className={MOBILE_ICON_BTN_CLS}
+                    >
+                      {draft.clearE2eePassphrase ? (
+                        <Undo2 className="w-4 h-4" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {effectiveProvider === "local_folder" && (
+                  <div className="px-3 py-2 rounded-[10px] bg-light-warning/10 dark:bg-dark-warning/15 text-[12px] leading-[17px] text-light-warning dark:text-dark-warning flex items-start gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{t("settings.sync.e2eeLocalWarning")}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Inline Save Trigger if Policy / E2EE is Dirty in Active State */}
+            {isSavedActive && dirty && !connectionSheetOpen && (
+              <div className="px-3.5 py-2.5 bg-light-surface-container-low dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
+                <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1.5 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-light-warning dark:bg-dark-warning shrink-0" />
+                  <span className="truncate">{t("settings.sync.mobileUnsavedPolicyHint")}</span>
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleRevertDraft}
+                    className="h-8 px-2.5 rounded-[9px] border border-light-outline-variant dark:border-dark-outline-variant bg-[var(--uo-mobile-surface)] text-light-on-surface-variant dark:text-dark-on-surface-variant text-[12px] font-medium whitespace-nowrap"
+                  >
+                    {t("settings.sync.mobileRevertBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleVerifyAndSave()}
+                    className="h-8 px-3 rounded-[9px] bg-office-blue text-white text-[12px] font-semibold inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                  >
+                    {(testing || saving) && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>
+                      {testing || saving
+                        ? t("settings.sync.verifying")
+                        : t("settings.sync.mobileSaveChangesBtn")}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ========== SECTION 4: RECENT SYNC HISTORY (COLLAPSIBLE) ========== */}
+        <div className="uo-mobile-inset-card mt-4 overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((v) => !v)}
+            className="w-full px-3.5 py-3.5 flex items-center justify-between gap-2 text-left"
+          >
+            <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
+              {t("settings.sync.historyTitle")}{" "}
+              <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant font-normal tabular-nums">
+                ({recentHistory.length})
+              </span>
+            </span>
+            <ChevronRight
+              className={`w-4 h-4 text-light-on-surface-variant dark:text-dark-on-surface-variant transition-transform duration-150 shrink-0 ${
+                historyOpen ? "rotate-90" : ""
+              }`}
+            />
+          </button>
+
+          {historyOpen && (
+            <div className="border-t border-light-outline-variant dark:border-dark-outline-variant divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+              {recentHistory.length === 0 ? (
+                <div className="px-3.5 py-3.5 text-[12.5px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {t("settings.sync.historyEmpty")}
+                </div>
+              ) : (
+                recentHistory.map((item, idx) => {
+                  const providerName = providerShortLabel(
+                    item.provider,
+                    config?.webdav?.url,
+                    t
+                  );
+                  return (
+                    <div
+                      key={`${item.timestamp}-${idx}`}
+                      className="px-3.5 py-2.5 flex flex-col gap-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              item.ok
+                                ? "bg-light-success dark:bg-dark-success"
+                                : "bg-light-error dark:bg-dark-error"
+                            }`}
+                          />
+                          <span className="text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                            {item.ok
+                              ? t("settings.sync.mobileHistoryOk", {
+                                  provider: providerName,
+                                })
+                              : t("settings.sync.mobileHistoryFail", {
+                                  provider: providerName,
+                                })}
+                          </span>
+                        </div>
+                        <span
+                          title={formatAbsoluteTime(item.timestamp)}
+                          className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0 tabular-nums"
+                        >
+                          {formatRelativeTime(item.timestamp, t)}
+                        </span>
+                      </div>
+
+                      <div className="pl-3.5 font-mono text-[11.5px] leading-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums truncate">
+                        {formatRunSummary(item, t)}
+                        {item.durationMs > 0 ? ` · ${formatDuration(item.durationMs)}` : ""}
+                      </div>
+
+                      {!item.ok && item.message && (
+                        <div className="pl-3.5 text-[11.5px] leading-[16px] text-light-error dark:text-dark-error break-words">
+                          {item.message}
+                        </div>
+                      )}
+
+                      {item.conflictTitles && item.conflictTitles.length > 0 && (
+                        <div className="pl-3.5 pt-0.5 text-[11.5px] text-light-warning dark:text-dark-warning flex flex-wrap items-center gap-1">
+                          <span className="font-medium">
+                            {t("settings.sync.conflictCopies")}
+                          </span>
+                          {item.conflictTitles.map((title, cIdx) => (
+                            <span
+                              key={`${title}-${cIdx}`}
+                              className="px-2 py-0.5 rounded-full bg-light-warning/15 border border-light-warning/30 text-[11px]"
+                            >
+                              {title}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ========== EDIT CONNECTION PORTAL BOTTOM SHEET ========== */}
+        {connectionSheetOpen &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("settings.sync.mobileEditConnTitle")}
+              onClick={(e) => {
+                if (e.target === e.currentTarget && !saving) {
+                  cancelConnectionSheet();
+                }
+              }}
+              className="fixed inset-0 z-[45] bg-black/40 backdrop-blur-[2px] flex items-end justify-center"
+            >
+              <form
+                onSubmit={(e) => {
+                  void handleVerifyAndSave(e);
+                }}
+                className="w-full max-w-[540px] max-h-[86dvh] rounded-t-[22px] bg-[var(--uo-mobile-surface)] border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-12px_36px_rgba(0,0,0,0.22)] flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom,0px)]"
+              >
+                {/* Drag Handle */}
+                <div className="w-9 h-1 rounded-full bg-light-outline/35 dark:bg-dark-outline/45 mx-auto mt-2.5 mb-1 shrink-0" />
+
+                {/* Sheet Header */}
+                <div className="px-4 pt-1 pb-3 flex items-center justify-between gap-2 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+                  <h3 className="text-[15.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                    {t("settings.sync.mobileEditConnTitle")}
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => cancelConnectionSheet()}
+                    className="h-8 px-2.5 rounded-full text-[13px] font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container disabled:opacity-45"
+                  >
+                    {t("common.close")}
+                  </button>
+                </div>
+
+                {/* Sheet Scrollable Form Body */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 flex flex-col gap-3.5">
+                  {renderMobileConnectionFields(true)}
+
+                  {/* Device Name */}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className={MOBILE_FIELD_LABEL_CLS}>
+                        {t("settings.sync.deviceNameLabel")}
+                      </label>
+                      {config?.deviceId && (
+                        <span className="text-[11px] font-mono text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 truncate max-w-[160px]">
+                          {config.deviceId}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={draft.deviceName}
+                      onChange={(e) => updateDraft({ deviceName: e.target.value })}
+                      placeholder={t("settings.sync.deviceNamePlaceholder")}
+                      className={MOBILE_INPUT_BASE}
+                    />
+                  </div>
+
+                  {/* E2EE Passphrase if E2EE is Enabled */}
+                  {draft.e2eeEnabled && (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className={MOBILE_FIELD_LABEL_CLS}>
+                          {t("settings.sync.e2eePassLabel")}
+                        </label>
+                        {hasSavedE2eePass && (
+                          <SavedBadge label={t("settings.sync.e2eeKeychainSaved")} />
+                        )}
+                        {draft.clearE2eePassphrase && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-warning/15 text-light-warning dark:text-dark-warning whitespace-nowrap shrink-0">
+                            {t("settings.sync.willClearOnSave")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type={showE2eePassphrase ? "text" : "password"}
+                            value={draft.e2eePassphrase}
+                            onChange={(e) =>
+                              updateDraft({
+                                e2eePassphrase: e.target.value,
+                                clearE2eePassphrase: false,
+                              })
+                            }
+                            placeholder={
+                              hasSavedE2eePass
+                                ? t("settings.sync.e2eePassPlaceholderSaved")
+                                : t("settings.sync.e2eePassPlaceholderNew")
+                            }
+                            className={`${MOBILE_INPUT_MONO} pr-10`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowE2eePassphrase((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                            aria-label={
+                              showE2eePassphrase
+                                ? t("settings.sync.hidePassphrase")
+                                : t("settings.sync.showPassphrase")
+                            }
+                          >
+                            {showE2eePassphrase ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                        {config?.hasE2eePassphrase && (
+                          <button
+                            type="button"
+                            title={
+                              draft.clearE2eePassphrase
+                                ? t("settings.sync.undoClearPassphrase")
+                                : t("settings.sync.clearPassphrase")
+                            }
+                            onClick={() =>
+                              updateDraft({
+                                clearE2eePassphrase: !draft.clearE2eePassphrase,
+                                e2eePassphrase: "",
+                              })
+                            }
+                            className={MOBILE_ICON_BTN_CLS}
+                          >
+                            {draft.clearE2eePassphrase ? (
+                              <Undo2 className="w-4 h-4" />
+                            ) : (
+                              <Trash2 className="w-4 h-4" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {renderMobileInlineTestResult()}
+                </div>
+
+                {/* Sheet Sticky Footer */}
+                <div className="px-4 pt-2.5 pb-3.5 border-t border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+                  <button
+                    type="submit"
+                    disabled={busy || (isAndroid && mode === "local_folder")}
+                    className="h-[42px] w-full px-4 rounded-[12px] bg-office-blue text-white text-[14px] font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition disabled:opacity-50"
+                  >
+                    {testing || saving ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <PlugZap className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {testing || saving
+                        ? t("settings.sync.verifying")
+                        : t("settings.sync.verifyAndSaveBtn")}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>,
+            document.body
+          )}
+      </div>
+    );
+  }
 
   return (
     <form

@@ -235,6 +235,42 @@ function normalizeNewlines(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
+function isEffectivelyEmptyNote(note: NoteRecord): boolean {
+  const trimmedTitle = note.title.trim();
+  const isDefaultOrEmptyTitle =
+    trimmedTitle.length === 0 ||
+    trimmedTitle === nt("common.untitledNote") ||
+    trimmedTitle === nt("common.untitledPrivateNote");
+  return (
+    isDefaultOrEmptyTitle &&
+    note.content.trim().length === 0 &&
+    note.tags.length === 0 &&
+    !note.pinned &&
+    !note.starred
+  );
+}
+
+function deriveQuickNoteParts(rawText: string): { title: string; content: string } {
+  const normalized = normalizeNewlines(rawText).trim();
+  const lines = normalized.split("\n");
+  const firstLineIdx = lines.findIndex((line) => line.trim().length > 0);
+  const firstLine = (firstLineIdx >= 0 ? lines[firstLineIdx] : normalized)
+    .replace(/^#+\s*/, "")
+    .trim();
+  const restLines = firstLineIdx >= 0 ? lines.slice(firstLineIdx + 1) : [];
+  while (restLines.length > 0 && restLines[0].trim() === "") {
+    restLines.shift();
+  }
+  const restText = restLines.join("\n").trim();
+  const maxTitleLen = 36;
+  const title =
+    firstLine.length > maxTitleLen
+      ? `${firstLine.slice(0, maxTitleLen).trimEnd()}…`
+      : firstLine || nt("common.untitledNote");
+  const content = restText.length > 0 ? restText : normalized;
+  return { title, content };
+}
+
 interface ExternalEditSession {
   noteId: string;
   path: string;
@@ -301,6 +337,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
     params?.noteId || openedFile ? "doc" : "list"
   );
   const [mobileEditing, setMobileEditing] = useState(false);
+  const [mobileDraft, setMobileDraft] = useState<NoteRecord | null>(null);
   const [externalConflicts, setExternalConflicts] = useState<ExternalConflictItem[]>([]);
   const [isPluginActive, setIsPluginActive] = useState(true);
 
@@ -367,6 +404,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
   mobileScreenRef.current = mobileScreen;
   const mobileEditingRef = useRef(mobileEditing);
   mobileEditingRef.current = mobileEditing;
+  const mobileDraftRef = useRef<NoteRecord | null>(mobileDraft);
+  mobileDraftRef.current = mobileDraft;
+  const mobileFreshCreatedNoteIdRef = useRef<string | null>(null);
   const mobileOutlineOpenRef = useRef(mobileOutlineOpen);
   mobileOutlineOpenRef.current = mobileOutlineOpen;
   const historyOpenRef = useRef(historyOpen);
@@ -392,6 +432,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
     setMobileSidebarOpen(false);
     setMobileOutlineOpen(false);
     setMobileEditing(false);
+    if (!isMobile) {
+      mobileDraftRef.current = null;
+      setMobileDraft(null);
+      mobileFreshCreatedNoteIdRef.current = null;
+    }
   }, [isMobile]);
 
   // Defensive mount check: if mounted inside a hidden restored keep-alive tab, start inactive
@@ -502,9 +547,30 @@ export const NotesView: React.FC<PluginViewProps> = ({
       }
       if (mobileEditingRef.current) {
         getActiveEditorRef().current?.blurEditor();
+        if (mobileDraftRef.current) {
+          mobileDraftRef.current = null;
+          setMobileDraft(null);
+          mobileFreshCreatedNoteIdRef.current = null;
+          setMobileEditing(false);
+          setMobileScreen("list");
+          markHandled();
+          return;
+        }
         setMobileEditing(false);
         markHandled();
         return;
+      }
+
+      if (mobileDraftRef.current) {
+        mobileDraftRef.current = null;
+        setMobileDraft(null);
+      } else if (mobileFreshCreatedNoteIdRef.current) {
+        const freshId = mobileFreshCreatedNoteIdRef.current;
+        mobileFreshCreatedNoteIdRef.current = null;
+        const freshNote = notesStore.getState().notes.find((n) => n.id === freshId);
+        if (freshNote && isEffectivelyEmptyNote(freshNote)) {
+          notesStore.deleteNotePermanently(freshId);
+        }
       }
 
       setMobileScreen("list");
@@ -678,10 +744,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
   }, [isTreeMode, state.notes, visibleNotes, state.activeNoteId]);
 
   const leftNote: NoteRecord | null = useMemo(() => {
+    if (isMobile && mobileDraft) return mobileDraft;
     if (!isSplitMode) return singlePaneNote;
     const id = getGroupActiveNoteId(state.panes.left);
     return id ? notesById.get(id) ?? null : null;
-  }, [isSplitMode, singlePaneNote, state.panes.left, notesById]);
+  }, [isMobile, mobileDraft, isSplitMode, singlePaneNote, state.panes.left, notesById]);
 
   const rightNote: NoteRecord | null = useMemo(() => {
     if (!isSplitMode || !state.panes.right) return null;
@@ -689,11 +756,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
     return id ? notesById.get(id) ?? null : null;
   }, [isSplitMode, state.panes.right, notesById]);
 
-  const activeNote: NoteRecord | null = isSplitMode
-    ? state.focusedPane === "right"
-      ? rightNote ?? leftNote
-      : leftNote ?? rightNote
-    : singlePaneNote;
+  const activeNote: NoteRecord | null = isMobile && mobileDraft
+    ? mobileDraft
+    : isSplitMode
+      ? state.focusedPane === "right"
+        ? rightNote ?? leftNote
+        : leftNote ?? rightNote
+      : singlePaneNote;
 
   const isSameNoteInBothPanes = Boolean(
     isSplitMode && leftNote && rightNote && leftNote.id === rightNote.id
@@ -815,8 +884,175 @@ export const NotesView: React.FC<PluginViewProps> = ({
     ]
   );
 
+  const startMobileDraft = useCallback(
+    (opts?: { folderId?: string; isPrivate?: boolean }) => {
+      const cur = notesStore.getState();
+      if (cur.searchQuery.trim()) {
+        notesStore.setSearchQuery("");
+      }
+      if (
+        !opts?.isPrivate &&
+        (cur.quickFilter === "starred" ||
+          cur.quickFilter === "trash" ||
+          cur.quickFilter === "private")
+      ) {
+        notesStore.setQuickFilter("all");
+      }
+
+      const now = Date.now();
+      const draft: NoteRecord = {
+        id: `note-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        folderId:
+          opts?.folderId ??
+          cur.activeFolderId ??
+          cur.folders[0]?.id ??
+          "",
+        title: "",
+        content: "",
+        tags: cur.activeTag ? [cur.activeTag] : [],
+        starred: false,
+        pinned: false,
+        trashed: false,
+        isPrivate: Boolean(opts?.isPrivate),
+        encryptedContent: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      mobileDraftRef.current = draft;
+      mobileFreshCreatedNoteIdRef.current = null;
+      setMobileDraft(draft);
+      setMobileSidebarOpen(false);
+      setMobileOutlineOpen(false);
+      setHistoryOpen(false);
+      setAddingTag(false);
+      setTagDraft("");
+      setMobileScreen("doc");
+      setMobileEditing(true);
+      focusTitleSoon("left");
+    },
+    [focusTitleSoon]
+  );
+
+  const commitMobileDraft = useCallback(
+    (patch?: {
+      title?: string;
+      content?: string;
+      tags?: string[];
+      folderId?: string;
+      pinned?: boolean;
+      starred?: boolean;
+    }): NoteRecord | null => {
+      const draft = mobileDraftRef.current;
+      if (!draft) return null;
+      const nextTitle = patch?.title !== undefined ? patch.title : draft.title;
+      const nextContent =
+        patch?.content !== undefined ? patch.content : draft.content;
+      const nextTags = patch?.tags !== undefined ? patch.tags : draft.tags;
+      const nextFolderId =
+        patch?.folderId !== undefined ? patch.folderId : draft.folderId;
+
+      const created = notesStore.createNote({
+        id: draft.id,
+        title: nextTitle,
+        allowEmptyTitle: true,
+        content: nextContent,
+        folderId: nextFolderId || undefined,
+        tags: nextTags,
+        isPrivate: draft.isPrivate,
+      });
+
+      if (patch?.pinned || draft.pinned || patch?.starred || draft.starred) {
+        notesStore.updateNote(created.id, {
+          pinned: patch?.pinned ?? draft.pinned,
+          starred: patch?.starred ?? draft.starred,
+        });
+      }
+
+      mobileDraftRef.current = null;
+      setMobileDraft(null);
+      mobileFreshCreatedNoteIdRef.current = created.id;
+      return created;
+    },
+    []
+  );
+
+  const handleQuickSaveNote = useCallback(
+    (rawText: string, folderId?: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+      const cur = notesStore.getState();
+      if (cur.searchQuery.trim()) {
+        notesStore.setSearchQuery("");
+      }
+      if (
+        cur.quickFilter === "starred" ||
+        cur.quickFilter === "trash" ||
+        cur.quickFilter === "private"
+      ) {
+        notesStore.setQuickFilter("all");
+      }
+      const { title, content } = deriveQuickNoteParts(trimmed);
+      const created = notesStore.createNote({
+        title,
+        content,
+        folderId: folderId ?? cur.activeFolderId ?? undefined,
+        tags: cur.activeTag ? [cur.activeTag] : [],
+      });
+      ctx.ui.toast(
+        nt("mobile.quickCaptureSavedToast", { title: created.title }),
+        "success"
+      );
+    },
+    [ctx]
+  );
+
+  const handleExpandQuickCapture = useCallback(
+    (rawText: string, folderId?: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) {
+        startMobileDraft({ folderId });
+        return;
+      }
+      const cur = notesStore.getState();
+      if (cur.searchQuery.trim()) {
+        notesStore.setSearchQuery("");
+      }
+      if (
+        cur.quickFilter === "starred" ||
+        cur.quickFilter === "trash" ||
+        cur.quickFilter === "private"
+      ) {
+        notesStore.setQuickFilter("all");
+      }
+      const { title, content } = deriveQuickNoteParts(trimmed);
+      const created = notesStore.createNote({
+        title,
+        content,
+        folderId: folderId ?? cur.activeFolderId ?? undefined,
+        tags: cur.activeTag ? [cur.activeTag] : [],
+      });
+      mobileDraftRef.current = null;
+      setMobileDraft(null);
+      mobileFreshCreatedNoteIdRef.current = created.id;
+      setMobileSidebarOpen(false);
+      setMobileOutlineOpen(false);
+      setHistoryOpen(false);
+      setMobileScreen("doc");
+      setMobileEditing(true);
+      requestAnimationFrame(() => {
+        leftEditorRef.current?.focusPreserveScroll();
+      });
+    },
+    [startMobileDraft]
+  );
+
   const handleCreateNote = useCallback(
     (folderId?: string) => {
+      if (isMobile) {
+        startMobileDraft({ folderId });
+        return;
+      }
+
       if (state.searchQuery.trim()) {
         notesStore.setSearchQuery("");
       }
@@ -836,14 +1072,6 @@ export const NotesView: React.FC<PluginViewProps> = ({
         tags: state.activeTag ? [state.activeTag] : [],
       });
 
-      if (isMobile) {
-        setMobileSidebarOpen(false);
-        setMobileOutlineOpen(false);
-        setHistoryOpen(false);
-        setMobileScreen("doc");
-        setMobileEditing(true);
-      }
-
       ctx.ui.toast(nt("toast.noteCreated", { title: created.title }), "success");
       focusTitleSoon();
     },
@@ -851,6 +1079,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
       ctx,
       focusTitleSoon,
       isMobile,
+      startMobileDraft,
       state.activeFolderId,
       state.activeTag,
       state.quickFilter,
@@ -860,6 +1089,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const handleCreateFromTemplate = useCallback(
     (template: NoteTemplate | null) => {
+      if (!template && isMobile) {
+        startMobileDraft();
+        return;
+      }
+
       if (state.searchQuery.trim()) {
         notesStore.setSearchQuery("");
       }
@@ -888,6 +1122,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
       });
 
       if (isMobile) {
+        mobileDraftRef.current = null;
+        setMobileDraft(null);
+        mobileFreshCreatedNoteIdRef.current = null;
         setMobileSidebarOpen(false);
         setMobileOutlineOpen(false);
         setHistoryOpen(false);
@@ -907,6 +1144,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
       ctx,
       focusTitleSoon,
       isMobile,
+      startMobileDraft,
       state.activeFolderId,
       state.activeTag,
       state.quickFilter,
@@ -926,6 +1164,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
       return;
     }
 
+    if (isMobile) {
+      startMobileDraft({ isPrivate: true });
+      return;
+    }
+
     if (state.searchQuery.trim()) {
       notesStore.setSearchQuery("");
     }
@@ -937,20 +1180,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
       isPrivate: true,
     });
 
-    if (isMobile) {
-      setMobileSidebarOpen(false);
-      setMobileOutlineOpen(false);
-      setHistoryOpen(false);
-      setMobileScreen("doc");
-      setMobileEditing(true);
-    }
-
     ctx.ui.toast(nt("toast.privateNoteCreated", { title: created.title }), "success");
     focusTitleSoon();
   }, [
     ctx,
     focusTitleSoon,
     isMobile,
+    startMobileDraft,
     state.activeFolderId,
     state.searchQuery,
   ]);
@@ -1639,8 +1875,19 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const handleTrashNote = useCallback(
     (note: NoteRecord) => {
+      if (mobileDraftRef.current && mobileDraftRef.current.id === note.id) {
+        mobileDraftRef.current = null;
+        setMobileDraft(null);
+        mobileFreshCreatedNoteIdRef.current = null;
+        setMobileEditing(false);
+        setMobileOutlineOpen(false);
+        setHistoryOpen(false);
+        setMobileScreen("list");
+        return;
+      }
       notesStore.trashNote(note.id);
       if (isMobile && mobileScreen === "doc") {
+        mobileFreshCreatedNoteIdRef.current = null;
         setMobileEditing(false);
         setMobileOutlineOpen(false);
         setHistoryOpen(false);
@@ -1751,49 +1998,44 @@ export const NotesView: React.FC<PluginViewProps> = ({
           ctx.ui.toast(nt("toast.vaultPasswordSetEncryptFailed"), "error");
         }
       } else if (currentModal.createPrivateAfterSetup) {
+        if (isMobile) {
+          ctx.ui.toast(nt("toast.vaultPasswordSet"), "success");
+          startMobileDraft({ isPrivate: true });
+        } else {
+          const created = notesStore.createNote({
+            title: nt("common.untitledPrivateNote"),
+            content: "",
+            folderId: state.activeFolderId ?? undefined,
+            isPrivate: true,
+          });
+          ctx.ui.toast(
+            nt("toast.vaultPasswordSetAndCreated", { title: created.title }),
+            "success"
+          );
+          focusTitleSoon();
+        }
+      } else {
+        ctx.ui.toast(nt("toast.vaultPasswordSet"), "success");
+      }
+    } else if (currentModal.mode === "verify-create") {
+      if (isMobile) {
+        startMobileDraft({ isPrivate: true });
+      } else {
+        if (state.searchQuery.trim()) {
+          notesStore.setSearchQuery("");
+        }
         const created = notesStore.createNote({
           title: nt("common.untitledPrivateNote"),
           content: "",
           folderId: state.activeFolderId ?? undefined,
           isPrivate: true,
         });
-        if (isMobile) {
-          setMobileSidebarOpen(false);
-          setMobileOutlineOpen(false);
-          setHistoryOpen(false);
-          setMobileScreen("doc");
-          setMobileEditing(true);
-        }
         ctx.ui.toast(
-          nt("toast.vaultPasswordSetAndCreated", { title: created.title }),
+          nt("toast.privateNoteCreated", { title: created.title }),
           "success"
         );
         focusTitleSoon();
-      } else {
-        ctx.ui.toast(nt("toast.vaultPasswordSet"), "success");
       }
-    } else if (currentModal.mode === "verify-create") {
-      if (state.searchQuery.trim()) {
-        notesStore.setSearchQuery("");
-      }
-      const created = notesStore.createNote({
-        title: nt("common.untitledPrivateNote"),
-        content: "",
-        folderId: state.activeFolderId ?? undefined,
-        isPrivate: true,
-      });
-      if (isMobile) {
-        setMobileSidebarOpen(false);
-        setMobileOutlineOpen(false);
-        setHistoryOpen(false);
-        setMobileScreen("doc");
-        setMobileEditing(true);
-      }
-      ctx.ui.toast(
-        nt("toast.privateNoteCreated", { title: created.title }),
-        "success"
-      );
-      focusTitleSoon();
     } else if (currentModal.mode === "verify-enable") {
       if (currentModal.targetNoteId) {
         const target = state.notes.find((n) => n.id === currentModal.targetNoteId);
@@ -1832,6 +2074,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
     focusTitleSoon,
     isMobile,
     lockModal,
+    startMobileDraft,
     state.activeFolderId,
     state.notes,
     state.searchQuery,
@@ -1939,14 +2182,21 @@ export const NotesView: React.FC<PluginViewProps> = ({
       if (!note || note.trashed || notesStore.isNoteLocked(note)) return;
       const cleaned = raw.replace(/^#+/, "").trim();
       if (cleaned) {
-        notesStore.addTag(note.id, cleaned);
+        if (mobileDraftRef.current && mobileDraftRef.current.id === note.id) {
+          const nextTags = note.tags.includes(cleaned)
+            ? note.tags
+            : [...note.tags, cleaned];
+          commitMobileDraft({ tags: nextTags });
+        } else {
+          notesStore.addTag(note.id, cleaned);
+        }
       }
       setTagDraft("");
       if (!keepOpen) {
         setAddingTag(false);
       }
     },
-    []
+    [commitMobileDraft]
   );
 
   const handleAskAi = useCallback(
@@ -2028,6 +2278,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
   );
 
   const handleMobileOpenNote = useCallback((noteId: string) => {
+    mobileDraftRef.current = null;
+    setMobileDraft(null);
+    mobileFreshCreatedNoteIdRef.current = null;
     notesStore.setActiveNoteId(noteId);
     setMobileOutlineOpen(false);
     setHistoryOpen(false);
@@ -2037,6 +2290,18 @@ export const NotesView: React.FC<PluginViewProps> = ({
 
   const handleMobileBackToList = useCallback(() => {
     getActiveEditorRef().current?.blurEditor();
+    if (mobileDraftRef.current) {
+      mobileDraftRef.current = null;
+      setMobileDraft(null);
+      mobileFreshCreatedNoteIdRef.current = null;
+    } else if (mobileFreshCreatedNoteIdRef.current) {
+      const freshId = mobileFreshCreatedNoteIdRef.current;
+      mobileFreshCreatedNoteIdRef.current = null;
+      const freshNote = notesStore.getState().notes.find((n) => n.id === freshId);
+      if (freshNote && isEffectivelyEmptyNote(freshNote)) {
+        notesStore.deleteNotePermanently(freshId);
+      }
+    }
     setMobileEditing(false);
     setMobileOutlineOpen(false);
     setHistoryOpen(false);
@@ -2052,8 +2317,12 @@ export const NotesView: React.FC<PluginViewProps> = ({
   }, [activeNote, isActiveNoteLocked, getActiveEditorRef]);
 
   const handleDoneMobileEdit = useCallback(() => {
+    if (mobileDraftRef.current) {
+      handleMobileBackToList();
+      return;
+    }
     setMobileEditing(false);
-  }, []);
+  }, [handleMobileBackToList]);
 
   const handleMobileManageTags = useCallback(() => {
     if (!activeNote || activeNote.trashed || isActiveNoteLocked) return;
@@ -2545,16 +2814,31 @@ export const NotesView: React.FC<PluginViewProps> = ({
               ref={paneTitleRef}
               type="text"
               value={paneNote.title}
-              onChange={(e) =>
-                notesStore.updateNote(paneNote.id, { title: e.target.value })
-              }
+              onChange={(e) => {
+                const nextTitle = e.target.value;
+                if (mobileDraftRef.current && mobileDraftRef.current.id === paneNote.id) {
+                  if (nextTitle.trim().length > 0) {
+                    commitMobileDraft({ title: nextTitle });
+                  } else {
+                    const updatedDraft = { ...mobileDraftRef.current, title: nextTitle };
+                    mobileDraftRef.current = updatedDraft;
+                    setMobileDraft(updatedDraft);
+                  }
+                  return;
+                }
+                notesStore.updateNote(paneNote.id, { title: nextTitle });
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   paneEditorRef.current?.focusStart();
                 }
               }}
-              placeholder={t("common.untitledNote")}
+              placeholder={
+                paneNote.isPrivate
+                  ? t("common.untitledPrivateNote")
+                  : t("common.untitledNote")
+              }
               aria-label={t("view.titleAria")}
               className="w-full bg-transparent border-0 p-0 text-[24px] leading-[33px] font-bold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none selectable-text"
             />
@@ -2588,7 +2872,18 @@ export const NotesView: React.FC<PluginViewProps> = ({
                   {!paneNote.trashed && (mobileEditing || isAddingTagHere) && (
                     <button
                       type="button"
-                      onClick={() => notesStore.removeTag(paneNote.id, tag)}
+                      onClick={() => {
+                        if (mobileDraftRef.current && mobileDraftRef.current.id === paneNote.id) {
+                          const updatedDraft = {
+                            ...mobileDraftRef.current,
+                            tags: mobileDraftRef.current.tags.filter((item) => item !== tag),
+                          };
+                          mobileDraftRef.current = updatedDraft;
+                          setMobileDraft(updatedDraft);
+                          return;
+                        }
+                        notesStore.removeTag(paneNote.id, tag);
+                      }}
                       title={t("view.removeTag", { tag })}
                       aria-label={t("view.removeTagAria", { tag })}
                       className="w-4 h-4 rounded-full inline-flex items-center justify-center text-light-outline dark:text-dark-outline active:text-light-error dark:active:text-dark-error transition-colors"
@@ -2771,7 +3066,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
     const paneFolderName = paneNote
       ? paneNote.trashed && paneNote.trashedFromPath && paneFolderPath.length === 0
         ? paneNote.trashedFromPath
-        : notesStore.getFolderName(paneNote.folderId)
+        : paneNote.folderId
+          ? notesStore.getFolderName(paneNote.folderId)
+          : t("common.defaultFolder")
       : "";
     const paneWordCount = paneNote && !paneLocked ? countWords(paneNote.content) : 0;
     const paneReadingMinutes = estimateReadingMinutes(paneWordCount);
@@ -2871,11 +3168,45 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onToggleFocusMode={() => notesStore.toggleFocusMode()}
           onChangeEditorMode={(mode) => notesStore.setEditorMode(mode)}
           onChangePageWidth={(width) => notesStore.setPageWidth(width)}
-          onTogglePin={() => paneNote && handleTogglePinNote(paneNote)}
-          onToggleStar={() => paneNote && handleToggleStarNote(paneNote)}
-          onMoveToFolder={(folderId) =>
-            paneNote && handleMoveNoteToFolder(paneNote, folderId)
-          }
+          onTogglePin={() => {
+            if (!paneNote) return;
+            if (mobileDraftRef.current && mobileDraftRef.current.id === paneNote.id) {
+              const updatedDraft = {
+                ...mobileDraftRef.current,
+                pinned: !mobileDraftRef.current.pinned,
+              };
+              mobileDraftRef.current = updatedDraft;
+              setMobileDraft(updatedDraft);
+              return;
+            }
+            handleTogglePinNote(paneNote);
+          }}
+          onToggleStar={() => {
+            if (!paneNote) return;
+            if (mobileDraftRef.current && mobileDraftRef.current.id === paneNote.id) {
+              const updatedDraft = {
+                ...mobileDraftRef.current,
+                starred: !mobileDraftRef.current.starred,
+              };
+              mobileDraftRef.current = updatedDraft;
+              setMobileDraft(updatedDraft);
+              return;
+            }
+            handleToggleStarNote(paneNote);
+          }}
+          onMoveToFolder={(folderId) => {
+            if (!paneNote) return;
+            if (mobileDraftRef.current && mobileDraftRef.current.id === paneNote.id) {
+              const updatedDraft = {
+                ...mobileDraftRef.current,
+                folderId,
+              };
+              mobileDraftRef.current = updatedDraft;
+              setMobileDraft(updatedDraft);
+              return;
+            }
+            handleMoveNoteToFolder(paneNote, folderId);
+          }}
           onExportMarkdown={() => paneNote && void handleExportNote(paneNote)}
           onExportHtml={() => paneNote && void handleExportHtml(paneNote, paneId)}
           onCopyRichText={() => paneNote && void handleCopyRichText(paneNote, paneId)}
@@ -3088,9 +3419,15 @@ export const NotesView: React.FC<PluginViewProps> = ({
               onEnterMobileEdit={() => setMobileEditing(true)}
               onDoneEditing={handleDoneMobileEdit}
               onToggleFocusMode={() => notesStore.toggleFocusMode()}
-              onChange={(md) =>
-                notesStore.updateNote(paneNote.id, { content: md })
-              }
+              onChange={(md) => {
+                if (mobileDraftRef.current && mobileDraftRef.current.id === paneNote.id) {
+                  if (md.trim().length > 0) {
+                    commitMobileDraft({ content: md });
+                  }
+                  return;
+                }
+                notesStore.updateNote(paneNote.id, { content: md });
+              }}
               onAskAi={(selectedText, instruction, generatedText) =>
                 handleAskAi(
                   paneNote,
@@ -3271,6 +3608,13 @@ export const NotesView: React.FC<PluginViewProps> = ({
           onOpenNote={handleMobileOpenNote}
           onCreateNote={handleCreateNote}
           onCreatePrivateNote={handleCreatePrivateNote}
+          onQuickSaveNote={handleQuickSaveNote}
+          onExpandQuickCapture={handleExpandQuickCapture}
+          onTogglePinNote={handleTogglePinNote}
+          onMoveNoteToFolder={handleMoveNoteToFolder}
+          onTrashNote={handleTrashNote}
+          onRestoreNote={handleRestoreNote}
+          onDeleteNotePermanently={(note) => void handleDeleteNotePermanently(note)}
           onOpenTemplates={() => setTemplateModalOpen(true)}
           onImportMarkdown={() => void handleImportMarkdown()}
           onRegisterMobileBackCloser={registerMobileChildSheetCloser}

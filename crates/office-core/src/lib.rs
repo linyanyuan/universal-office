@@ -522,6 +522,14 @@ impl OfficeCore {
         self.plugins.set_enabled(plugin_id, enabled)
     }
 
+    pub fn plugin_has_permission(&self, plugin_id: &str, required: &str) -> AppResult<bool> {
+        self.plugins.has_plugin_permission(plugin_id, required)
+    }
+
+    pub fn plugin_exists(&self, plugin_id: &str) -> AppResult<bool> {
+        self.plugins.has_plugin_record_or_mount(plugin_id)
+    }
+
     pub fn plugin_uninstall(&self, plugin_id: &str, purge_data: bool) -> AppResult<()> {
         self.plugins.uninstall(plugin_id, purge_data)
     }

@@ -14,6 +14,37 @@ val tauriProperties = Properties().apply {
     }
 }
 
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+val releaseStoreFilePath: String? =
+    keystoreProperties.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("ANDROID_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
+val releaseStorePassword: String? =
+    keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias: String? =
+    keystoreProperties.getProperty("keyAlias")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("ANDROID_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyPassword: String? =
+    keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
+
+val resolvedReleaseKeystoreFile = releaseStoreFilePath?.let { path ->
+    val direct = file(path)
+    if (direct.isAbsolute) direct else rootProject.file(path)
+}
+val hasReleaseSigning =
+    resolvedReleaseKeystoreFile != null &&
+        resolvedReleaseKeystoreFile.isFile &&
+        !releaseStorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+
 android {
     compileSdk = 36
     namespace = "com.uoffice.desktop"
@@ -24,6 +55,16 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = resolvedReleaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -40,7 +81,11 @@ android {
         }
         getByName("release") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             optimization {
                enable = true
             }

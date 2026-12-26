@@ -1,12 +1,20 @@
 package com.uoffice.desktop
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.Logger
 import app.tauri.annotation.Command
@@ -14,6 +22,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 
@@ -137,8 +146,221 @@ class AndroidSystemPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  @Command
+  fun getNotificationPermissionStatus(invoke: Invoke) {
+    try {
+      ReminderStore.ensureNotificationChannel(activity.applicationContext)
+      invoke.resolve(buildNotificationPermissionStatus(activity))
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "查询通知权限状态失败", e)
+    }
+  }
+
+  @Command
+  fun requestNotificationPermission(invoke: Invoke) {
+    activity.runOnUiThread {
+      try {
+        val appCtx = activity.applicationContext
+        ReminderStore.ensureNotificationChannel(appCtx)
+
+        if (ReminderStore.isNotificationGranted(appCtx)) {
+          invoke.resolve(buildNotificationPermissionStatus(activity))
+          return@runOnUiThread
+        }
+
+        val appNotificationsEnabled = NotificationManagerCompat.from(appCtx).areNotificationsEnabled()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          val runtimeGranted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.POST_NOTIFICATIONS
+          ) == PackageManager.PERMISSION_GRANTED
+
+          if (runtimeGranted) {
+            if (appNotificationsEnabled && ReminderStore.isChannelDisabled(appCtx)) {
+              openChannelNotificationSettings()
+            } else {
+              openAppNotificationSettings()
+            }
+            invoke.resolve(buildNotificationPermissionStatus(activity))
+            return@runOnUiThread
+          }
+
+          val prefs = appCtx.getSharedPreferences(ReminderStore.PREFS_NAME, Context.MODE_PRIVATE)
+          val requestedBefore = prefs.getBoolean(KEY_POST_NOTIF_REQUESTED, false)
+          val shouldShowRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+            activity,
+            Manifest.permission.POST_NOTIFICATIONS
+          )
+
+          if (requestedBefore && !shouldShowRationale) {
+            openAppNotificationSettings()
+            invoke.resolve(buildNotificationPermissionStatus(activity))
+            return@runOnUiThread
+          }
+
+          val shouldLaunchPrompt: Boolean
+          synchronized(permissionLock) {
+            pendingPermissionInvokes.add(invoke)
+            if (permissionRequestInFlight) {
+              shouldLaunchPrompt = false
+            } else {
+              permissionRequestInFlight = true
+              pausedDuringPermissionDialog = false
+              shouldLaunchPrompt = true
+            }
+          }
+
+          if (!shouldLaunchPrompt) {
+            return@runOnUiThread
+          }
+
+          try {
+            ActivityCompat.requestPermissions(
+              activity,
+              arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+              REQ_POST_NOTIFICATIONS
+            )
+          } catch (e: Exception) {
+            settlePendingPermissionRequestsWithError(e.message ?: "请求通知权限失败", e)
+          }
+          return@runOnUiThread
+        }
+
+        // Android 12 and below: no runtime POST_NOTIFICATIONS prompt.
+        if (appNotificationsEnabled && ReminderStore.isChannelDisabled(appCtx)) {
+          openChannelNotificationSettings()
+        } else {
+          openAppNotificationSettings()
+        }
+        invoke.resolve(buildNotificationPermissionStatus(activity))
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "请求通知权限失败", e)
+      }
+    }
+  }
+
+  @Command
+  fun openExactAlarmSettings(invoke: Invoke) {
+    activity.runOnUiThread {
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          val exactIntent = Intent(
+            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+            Uri.parse("package:${activity.packageName}")
+          ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+          try {
+            activity.startActivity(exactIntent)
+          } catch (_: ActivityNotFoundException) {
+            openAppNotificationSettings()
+          } catch (_: SecurityException) {
+            openAppNotificationSettings()
+          }
+        }
+        invoke.resolve(JSObject().apply { put("ok", true) })
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "打开精确闹钟设置失败", e)
+      }
+    }
+  }
+
+  @Command
+  fun syncReminders(invoke: Invoke) {
+    try {
+      val args = invoke.getArgs()
+      val pluginId = args.getString("pluginId", "")?.trim().orEmpty()
+      if (!ReminderStore.isValidPluginId(pluginId)) {
+        invoke.reject("无效的插件 ID")
+        return
+      }
+
+      val arr = args.optJSONArray("reminders")
+      val items = ArrayList<ReminderStore.StoredReminder>()
+      if (arr != null) {
+        val count = minOf(arr.length(), 64)
+        for (i in 0 until count) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = if (obj.isNull("id")) "" else obj.optString("id", "")
+          val title = if (obj.isNull("title")) "" else obj.optString("title", "")
+          val body = if (!obj.has("body") || obj.isNull("body")) null else obj.optString("body", "")
+          val triggerAtMs = obj.optLong("triggerAtMs", 0L)
+          val viewId = if (!obj.has("viewId") || obj.isNull("viewId")) null else obj.optString("viewId", "")
+          val paramsObj = if (!obj.has("params") || obj.isNull("params")) null else obj.optJSONObject("params")
+          val paramsJson = ReminderStore.sanitizeParamsObject(paramsObj)?.toString()
+
+          items.add(
+            ReminderStore.StoredReminder(
+              pluginId = pluginId,
+              id = id,
+              title = title,
+              body = body,
+              triggerAtMs = triggerAtMs,
+              viewId = viewId,
+              paramsJson = paramsJson
+            )
+          )
+        }
+      }
+
+      val outcome = ReminderStore.syncPluginBatch(activity.applicationContext, pluginId, items)
+      val res = JSObject().apply {
+        put("scheduled", outcome.scheduled)
+        put("cancelled", outcome.cancelled)
+        put("exactAlarmGranted", outcome.exactAlarmGranted)
+      }
+      invoke.resolve(res)
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "同步本地定时提醒失败", e)
+    }
+  }
+
+  @Command
+  fun cancelPluginReminders(invoke: Invoke) {
+    try {
+      val pluginId = invoke.getArgs().getString("pluginId", "")?.trim().orEmpty()
+      if (!ReminderStore.isValidPluginId(pluginId)) {
+        invoke.reject("无效的插件 ID")
+        return
+      }
+      ReminderStore.cancelPlugin(activity.applicationContext, pluginId)
+      invoke.resolve(JSObject().apply { put("ok", true) })
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "取消插件定时提醒失败", e)
+    }
+  }
+
+  @Command
+  fun consumeNotificationLaunchTarget(invoke: Invoke) {
+    try {
+      val target = ReminderStore.consumePendingLaunch()
+      val res = JSObject()
+      if (target != null) {
+        res.put("target", JSObject.fromJSONObject(target))
+      } else {
+        res.put("target", JSONObject.NULL)
+      }
+      invoke.resolve(res)
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "读取通知跳转目标失败", e)
+    }
+  }
+
+  override fun onPause(activity: AppCompatActivity) {
+    super.onPause(activity)
+    synchronized(permissionLock) {
+      if (permissionRequestInFlight) {
+        pausedDuringPermissionDialog = true
+      }
+    }
+  }
+
   override fun onResume(activity: AppCompatActivity) {
     super.onResume(activity)
+
+    scheduleResumePermissionFallback(activity)
+
     if (!awaitingInstallPermission) return
     awaitingInstallPermission = false
     val apk = pendingApkFile
@@ -153,6 +375,53 @@ class AndroidSystemPlugin(private val activity: Activity) : Plugin(activity) {
       launchApkInstaller(activity, apk)
     } catch (e: Exception) {
       Logger.error("AndroidSystemPlugin", "Failed to launch APK installer after permission grant", e)
+    }
+  }
+
+  override fun onDestroy(activity: AppCompatActivity) {
+    super.onDestroy(activity)
+    settlePendingPermissionRequests(activity)
+  }
+
+  private fun openChannelNotificationSettings() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        putExtra(Settings.EXTRA_CHANNEL_ID, ReminderStore.CHANNEL_ID)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      try {
+        activity.startActivity(channelIntent)
+        return
+      } catch (_: ActivityNotFoundException) {
+        // Fall back to app notification settings
+      } catch (_: SecurityException) {
+        // Fall back to app notification settings
+      }
+    }
+    openAppNotificationSettings()
+  }
+
+  private fun openAppNotificationSettings() {
+    val notifIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    } else {
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${activity.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    }
+    try {
+      activity.startActivity(notifIntent)
+    } catch (_: ActivityNotFoundException) {
+      val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${activity.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      runCatching { activity.startActivity(fallbackIntent) }
     }
   }
 
@@ -216,5 +485,97 @@ class AndroidSystemPlugin(private val activity: Activity) : Plugin(activity) {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     ctxActivity.startActivity(intent)
+  }
+
+  companion object {
+    private const val REQ_POST_NOTIFICATIONS = 42031
+    private const val KEY_POST_NOTIF_REQUESTED = "post_notifications_requested"
+    private const val RESUME_FALLBACK_DELAY_MS = 250L
+
+    private val permissionLock = Any()
+    private val pendingPermissionInvokes = ArrayList<Invoke>()
+    private var permissionRequestInFlight: Boolean = false
+    private var pausedDuringPermissionDialog: Boolean = false
+    private var resumeFallbackRunnable: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun buildNotificationPermissionStatus(context: Context): JSObject {
+      val appCtx = context.applicationContext
+      return JSObject().apply {
+        put("supported", true)
+        put("notificationGranted", ReminderStore.isNotificationGranted(appCtx))
+        put("exactAlarmGranted", ReminderStore.canScheduleExactAlarms(appCtx))
+        put("backgroundSupported", true)
+      }
+    }
+
+    private fun cancelResumeFallbackLocked() {
+      resumeFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+      resumeFallbackRunnable = null
+    }
+
+    private fun scheduleResumePermissionFallback(context: Context) {
+      val appCtx = context.applicationContext
+      synchronized(permissionLock) {
+        if (!permissionRequestInFlight || !pausedDuringPermissionDialog) return
+        pausedDuringPermissionDialog = false
+        cancelResumeFallbackLocked()
+        val runnable = Runnable {
+          settlePendingPermissionRequests(appCtx)
+        }
+        resumeFallbackRunnable = runnable
+        mainHandler.postDelayed(runnable, RESUME_FALLBACK_DELAY_MS)
+      }
+    }
+
+    private fun settlePendingPermissionRequests(context: Context) {
+      val drained: List<Invoke>
+      synchronized(permissionLock) {
+        cancelResumeFallbackLocked()
+        pausedDuringPermissionDialog = false
+        permissionRequestInFlight = false
+        if (pendingPermissionInvokes.isEmpty()) return
+        drained = ArrayList(pendingPermissionInvokes)
+        pendingPermissionInvokes.clear()
+      }
+
+      val status = buildNotificationPermissionStatus(context)
+      for (pendingInvoke in drained) {
+        runCatching { pendingInvoke.resolve(status) }
+      }
+    }
+
+    private fun settlePendingPermissionRequestsWithError(message: String, err: Exception) {
+      val drained: List<Invoke>
+      synchronized(permissionLock) {
+        cancelResumeFallbackLocked()
+        pausedDuringPermissionDialog = false
+        permissionRequestInFlight = false
+        if (pendingPermissionInvokes.isEmpty()) return
+        drained = ArrayList(pendingPermissionInvokes)
+        pendingPermissionInvokes.clear()
+      }
+
+      for (pendingInvoke in drained) {
+        runCatching { pendingInvoke.reject(message, err) }
+      }
+    }
+
+    fun onPermissionResult(
+      context: Context,
+      requestCode: Int,
+      permissions: Array<out String>,
+      @Suppress("UNUSED_PARAMETER") grantResults: IntArray
+    ) {
+      if (requestCode != REQ_POST_NOTIFICATIONS) return
+      if (permissions.isNotEmpty()) {
+        context.applicationContext
+          .getSharedPreferences(ReminderStore.PREFS_NAME, Context.MODE_PRIVATE)
+          .edit()
+          .putBoolean(KEY_POST_NOTIF_REQUESTED, true)
+          .apply()
+      }
+      settlePendingPermissionRequests(context)
+    }
   }
 }

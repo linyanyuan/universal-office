@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Download, Loader2, Sparkles } from "lucide-react";
 import { SettingsPillButton } from "@/components/settings/SettingsPrimitives";
 import { PluginIcon } from "@/components/shell/PluginIcon";
-import { useIsAndroid } from "@/hooks/useLayoutMode";
+import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT } from "@/i18n";
 import { BUNDLED_PLUGIN_CATALOG, pluginRuntime } from "@/runtime/pluginRuntime";
 import { usePluginStore } from "@/stores/pluginStore";
@@ -18,6 +18,7 @@ function resolveKindLabel(kind: string, t: ReturnType<typeof useT>["t"]): string
 export function SyncReconcileBanner() {
   const { t, locale } = useT();
   const isAndroid = useIsAndroid();
+  const isMobile = useLayoutMode() === "mobile";
 
   const reconcileSummary = useSyncStore((s) => s.reconcileSummary);
   const reconciling = useSyncStore((s) => s.reconciling);
@@ -136,6 +137,104 @@ export function SyncReconcileBanner() {
   };
 
   const remoteDeviceName = reconcileSummary.remoteDeviceName?.trim();
+
+  if (isMobile) {
+    return (
+      <div className="uo-mobile-inset-card mt-3 p-3.5 border-office-blue/30 dark:border-dark-primary/35 flex flex-col gap-2.5">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] leading-[19px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+              <Sparkles className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
+              <span>{t("settings.sync.reconcileTitle")}</span>
+            </span>
+            {installableCount > 0 ? (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                {t("settings.sync.reconcilePendingCount", { count: installableCount })}
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                {t("settings.sync.reconcileManualOnlyCount", { count: items.length })}
+              </span>
+            )}
+          </div>
+          <p className="text-[12px] leading-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {remoteDeviceName
+              ? t("settings.sync.reconcileDescWithDevice", { device: remoteDeviceName })
+              : t("settings.sync.reconcileDescGeneric")}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 text-[11.5px]">
+          {items.map(({ entry, catalog, displayName, isSkippedMobile, isLocalOnly }) => {
+            const kindLabel = resolveKindLabel(entry.kind, t);
+            const fallbackIcon =
+              entry.kind === "theme"
+                ? "palette"
+                : entry.kind === "skill"
+                ? "sparkles"
+                : "puzzle";
+            const suffix = isSkippedMobile
+              ? t("settings.sync.reconcileSkippedMobile")
+              : isLocalOnly
+              ? t("settings.sync.reconcileLocalOnly")
+              : kindLabel;
+
+            return (
+              <span
+                key={entry.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] leading-[15px] max-w-full ${
+                  isSkippedMobile
+                    ? "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant opacity-55 line-through"
+                    : isLocalOnly
+                    ? "border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface"
+                }`}
+              >
+                <PluginIcon
+                  name={catalog?.icon || fallbackIcon}
+                  pluginId={entry.id}
+                  iconUrl={catalog?.iconUrl}
+                  className="w-3.5 h-3.5 shrink-0"
+                />
+                <span className="font-medium truncate">{displayName}</span>
+                <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                  · {suffix}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleDismiss()}
+            className="h-9 px-3.5 rounded-[11px] border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface text-[12.5px] font-medium inline-flex items-center justify-center whitespace-nowrap shrink-0 active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors disabled:opacity-45"
+          >
+            {t("settings.sync.reconcileDismissBtn")}
+          </button>
+          <button
+            type="button"
+            disabled={busy || installableCount === 0}
+            onClick={() => void handleApply()}
+            className="h-9 px-3.5 rounded-[11px] bg-office-blue text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition disabled:opacity-45"
+          >
+            {reconciling ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Download className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {reconciling
+                ? t("settings.sync.reconcileApplying")
+                : t("settings.sync.reconcileApplyBtn")}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mt-4 rounded-xl border border-office-blue/35 dark:border-dark-primary/40 bg-light-secondary-container/25 dark:bg-dark-secondary-container/20 px-4 py-3.5 flex flex-col gap-3">

@@ -459,6 +459,51 @@ export interface EventBusAPI {
   on(event: string, listener: (payload: unknown) => void): Disposable;
 }
 
+export interface LocalReminderInput {
+  /** Plugin-scoped unique reminder ID (1-80 chars). */
+  id: string;
+  /** Notification title (max 120 chars). */
+  title: string;
+  /** Optional notification body text (max 240 chars). */
+  body?: string;
+  /** Epoch milliseconds (UTC) when the reminder should fire. */
+  triggerAtMs: number;
+  /** Optional view ID to open when the user taps the notification. */
+  viewId?: string;
+  /** Optional serializable flat string params passed to the view on tap. */
+  params?: Record<string, string>;
+}
+
+export interface NotificationPermissionStatus {
+  /** Whether native scheduled local notifications are supported on this platform. */
+  supported: boolean;
+  /** Whether OS notification posting is currently permitted. */
+  notificationGranted: boolean;
+  /** Whether exact background alarms (e.g. Android 13+ SCHEDULE_EXACT_ALARM) are granted. */
+  exactAlarmGranted: boolean;
+  /** Whether reminders can fire while the app is closed or backgrounded. */
+  backgroundSupported: boolean;
+}
+
+export interface NotificationSyncResult {
+  scheduled: number;
+  cancelled: number;
+  exactAlarmGranted: boolean;
+}
+
+export interface NotificationsAPI {
+  readonly supported: boolean;
+  getPermissionStatus(): Promise<NotificationPermissionStatus>;
+  requestPermission(): Promise<NotificationPermissionStatus>;
+  openExactAlarmSettings?(): Promise<void>;
+  /**
+   * Atomically replaces all pending scheduled reminders belonging to this plugin.
+   * Passing an empty array cancels all pending reminders for this plugin.
+   */
+  syncBatch(reminders: LocalReminderInput[]): Promise<NotificationSyncResult>;
+  cancelAll(): Promise<void>;
+}
+
 export interface HostContext {
   readonly pluginId: string;
   readonly platform: Platform;
@@ -469,6 +514,7 @@ export interface HostContext {
   readonly events: EventBusAPI;
   readonly net: NetAPI;
   readonly crossPlugin: CrossPluginAPI;
+  readonly notifications?: NotificationsAPI;
 }
 
 export interface PluginViewProps {

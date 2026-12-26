@@ -3008,9 +3008,11 @@ class NotesStore {
   }
 
   createNote(opts?: {
+    id?: string;
     folderId?: string;
     folderName?: string;
     title?: string;
+    allowEmptyTitle?: boolean;
     content?: string;
     tags?: string[];
     isPrivate?: boolean;
@@ -3041,10 +3043,18 @@ class NotesStore {
     const now = Date.now();
     const isPrivate = Boolean(opts?.isPrivate);
     const content = opts?.content ?? "";
+    const resolvedTitle = opts?.allowEmptyTitle
+      ? opts?.title ?? ""
+      : opts?.title?.trim() || nt("common.untitledNote");
+    const customId = opts?.id?.trim();
+    const noteId =
+      customId && !this.state.notes.some((n) => n.id === customId)
+        ? customId
+        : `note-${now}-${Math.random().toString(36).slice(2, 6)}`;
     const note: NoteRecord = {
-      id: `note-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      id: noteId,
       folderId: targetFolderId,
-      title: opts?.title?.trim() || nt("common.untitledNote"),
+      title: resolvedTitle,
       content,
       tags: uniqueTags(opts?.tags ?? (this.state.activeTag ? [this.state.activeTag] : [])),
       starred: false,

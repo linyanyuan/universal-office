@@ -348,7 +348,8 @@
               "ai:register-skills",
               "ai:read-active-context",
               "ai:invoke",
-              "ui:overlay-window"
+              "ui:overlay-window",
+              "notifications:schedule"
             ],
             "description": "Standard host capability permission."
           },

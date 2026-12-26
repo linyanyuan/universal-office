@@ -3008,7 +3008,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
 
             {section === "shortcuts" && <ShortcutsSettingsSection isActive={isActive} />}
 
-            {section === "sync" && <SyncSettingsSection />}
+            {section === "sync" && <SyncSettingsSection isActive={isActive} />}
 
             {section === "feedback" && <FeedbackSettingsSection />}
 

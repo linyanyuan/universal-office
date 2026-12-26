@@ -20,6 +20,10 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::android_bridge::{
+    LocalReminderInput, NotificationLaunchTarget, NotificationPermissionStatus,
+    NotificationSyncResult,
+};
 use crate::dev_watcher::DevWatcher;
 use crate::overlay::{OverlayBoundsInput, OverlayOpenRequest, OverlayRegistry, OverlayWindowMeta};
 use crate::tray::TrayController;
@@ -119,12 +123,20 @@ pub fn plugin_cancel_staging(core: State<'_, OfficeCore>, staging_id: String) ->
 }
 
 #[tauri::command]
-pub fn plugin_confirm_install(
+pub async fn plugin_confirm_install(
+    app: AppHandle,
     core: State<'_, OfficeCore>,
     staging_id: String,
     granted_permissions: Vec<String>,
 ) -> AppResult<PluginRecord> {
-    core.plugin_confirm_install(&staging_id, granted_permissions)
+    let record = core.plugin_confirm_install(&staging_id, granted_permissions)?;
+    if !core
+        .plugin_has_permission(&record.plugin_id, "notifications:schedule")
+        .unwrap_or(false)
+    {
+        cancel_plugin_reminders_best_effort(&app, &record.plugin_id).await;
+    }
+    Ok(record)
 }
 
 #[tauri::command]
@@ -137,6 +149,7 @@ pub async fn plugin_set_enabled(
     core.plugin_set_enabled(&plugin_id, enabled)?;
     if !enabled {
         crate::overlay::close_plugin_overlays(&app, &plugin_id);
+        cancel_plugin_reminders_best_effort(&app, &plugin_id).await;
     }
     Ok(())
 }
@@ -150,6 +163,7 @@ pub async fn plugin_uninstall(
 ) -> AppResult<()> {
     core.plugin_uninstall(&plugin_id, purge_data)?;
     crate::overlay::close_plugin_overlays(&app, &plugin_id);
+    cancel_plugin_reminders_best_effort(&app, &plugin_id).await;
     Ok(())
 }
 
@@ -216,6 +230,7 @@ pub async fn plugin_dev_unmount_dir(
     let removed = core.plugin_dev_unmount_dir(&plugin_id)?;
     if removed {
         crate::overlay::close_plugin_overlays(&app, &plugin_id);
+        cancel_plugin_reminders_best_effort(&app, &plugin_id).await;
     }
     watcher.notify();
     Ok(removed)
@@ -1731,6 +1746,171 @@ pub async fn updater_apply_update(
     }
 
     Ok(result)
+}
+
+// -----------------------------------------------------------------------------
+// Local Scheduled Notifications Commands (Android Native AlarmManager Bridge)
+// -----------------------------------------------------------------------------
+
+async fn cancel_plugin_reminders_best_effort(app: &AppHandle, plugin_id: &str) {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        if let Ok(clean_id) = crate::android_bridge::validate_notification_plugin_id(plugin_id) {
+            if let Some(bridge) = app.try_state::<crate::android_bridge::AndroidSystemBridge>() {
+                if let Err(err) = bridge.cancel_plugin_reminders(&clean_id).await {
+                    tracing::warn!(
+                        "Failed to cancel Android reminders for plugin '{}': {}",
+                        clean_id,
+                        err
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, plugin_id);
+    }
+}
+
+#[tauri::command]
+pub async fn notification_get_permission_status(
+    app: AppHandle,
+) -> AppResult<NotificationPermissionStatus> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let bridge = app
+            .try_state::<crate::android_bridge::AndroidSystemBridge>()
+            .ok_or_else(|| AppError::Internal("Android 通知桥接未就绪".into()))?;
+        bridge.get_notification_permission_status().await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(NotificationPermissionStatus::default())
+    }
+}
+
+#[tauri::command]
+pub async fn notification_request_permission(
+    app: AppHandle,
+) -> AppResult<NotificationPermissionStatus> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let bridge = app
+            .try_state::<crate::android_bridge::AndroidSystemBridge>()
+            .ok_or_else(|| AppError::Internal("Android 通知桥接未就绪".into()))?;
+        bridge.request_notification_permission().await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(NotificationPermissionStatus::default())
+    }
+}
+
+#[tauri::command]
+pub async fn notification_open_exact_alarm_settings(app: AppHandle) -> AppResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let bridge = app
+            .try_state::<crate::android_bridge::AndroidSystemBridge>()
+            .ok_or_else(|| AppError::Internal("Android 通知桥接未就绪".into()))?;
+        bridge.open_exact_alarm_settings().await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn notification_sync_batch(
+    app: AppHandle,
+    core: State<'_, OfficeCore>,
+    plugin_id: String,
+    reminders: Vec<LocalReminderInput>,
+) -> AppResult<NotificationSyncResult> {
+    let clean_plugin_id = crate::android_bridge::validate_notification_plugin_id(&plugin_id)?;
+    if !core.plugin_has_permission(&clean_plugin_id, "notifications:schedule")? {
+        return Err(AppError::Validation(format!(
+            "插件 '{clean_plugin_id}' 未获授权 'notifications:schedule' 权限"
+        )));
+    }
+    let clean_reminders = crate::android_bridge::normalize_reminders(reminders);
+
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let bridge = app
+            .try_state::<crate::android_bridge::AndroidSystemBridge>()
+            .ok_or_else(|| AppError::Internal("Android 通知桥接未就绪".into()))?;
+        bridge.sync_reminders(&clean_plugin_id, &clean_reminders).await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, clean_plugin_id, clean_reminders);
+        Ok(NotificationSyncResult::default())
+    }
+}
+
+#[tauri::command]
+pub async fn notification_cancel_plugin(
+    app: AppHandle,
+    core: State<'_, OfficeCore>,
+    plugin_id: String,
+) -> AppResult<()> {
+    let clean_plugin_id = crate::android_bridge::validate_notification_plugin_id(&plugin_id)?;
+    if !core.plugin_exists(&clean_plugin_id)? {
+        return Err(AppError::Validation(format!(
+            "未找到插件 '{clean_plugin_id}'"
+        )));
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let bridge = app
+            .try_state::<crate::android_bridge::AndroidSystemBridge>()
+            .ok_or_else(|| AppError::Internal("Android 通知桥接未就绪".into()))?;
+        bridge.cancel_plugin_reminders(&clean_plugin_id).await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, clean_plugin_id);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn notification_consume_launch_target(
+    app: AppHandle,
+) -> AppResult<Option<NotificationLaunchTarget>> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let bridge = app
+            .try_state::<crate::android_bridge::AndroidSystemBridge>()
+            .ok_or_else(|| AppError::Internal("Android 通知桥接未就绪".into()))?;
+        bridge.consume_notification_launch_target().await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

@@ -25,3 +25,7 @@
 -keep @app.tauri.annotation.InvokeArg class com.uoffice.desktop.** { *; }
 -keep class com.uoffice.desktop.AndroidSystemPlugin { *; }
 -keep class com.uoffice.desktop.AndroidSystemPlugin$* { *; }
+-keep class com.uoffice.desktop.ReminderReceiver { *; }
+-keep class com.uoffice.desktop.ReminderBootReceiver { *; }
+-keep class com.uoffice.desktop.ReminderStore { *; }
+-keep class com.uoffice.desktop.ReminderStore$* { *; }

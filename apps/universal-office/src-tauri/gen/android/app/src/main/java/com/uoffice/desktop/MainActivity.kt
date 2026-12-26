@@ -1,5 +1,6 @@
 package com.uoffice.desktop
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
@@ -15,6 +16,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    ReminderStore.captureLaunchIntent(this, intent)
 
     applySystemBarAppearance()
 
@@ -53,6 +55,31 @@ class MainActivity : TauriActivity() {
         }
       }
     })
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    if (ReminderStore.captureLaunchIntent(this, intent)) {
+      runOnUiThread {
+        val rootView: View? = findViewById(android.R.id.content)
+        val webView = findWebView(rootView)
+        webView?.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('uoffice:notification-launch'))",
+          null
+        )
+      }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    AndroidSystemPlugin.onPermissionResult(this, requestCode, permissions, grantResults)
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

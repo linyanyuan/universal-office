@@ -1,6 +1,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { OpenedFileHandle, Platform, PluginManifest } from "@uoffice/plugin-sdk";
+import type {
+  LocalReminderInput,
+  NotificationPermissionStatus,
+  NotificationSyncResult,
+  OpenedFileHandle,
+  Platform,
+  PluginManifest,
+} from "@uoffice/plugin-sdk";
 import { detectIsAndroid, detectIsMobileLayout } from "@/runtime/layoutDetect";
 import { resolveEndpointUrl } from "@/runtime/providerPresets";
 
@@ -23,6 +30,12 @@ export function detectClientPlatform(): Platform {
 // ============================================================================
 // IPC Domain Types (aligned with docs/backend-design.md)
 // ============================================================================
+
+export interface NotificationLaunchTarget {
+  pluginId: string;
+  viewId?: string | null;
+  params?: Record<string, string> | null;
+}
 
 export interface PluginRecord {
   pluginId: string;
@@ -4023,5 +4036,97 @@ export const tauriBridge = {
       createdAt:
         typeof data.createdAt === "number" ? data.createdAt : Date.now(),
     };
+  },
+
+  // --------------------------------------------------------------------------
+  // 9. Local Scheduled Notifications Domain (Android Native AlarmManager + Fallback)
+  // --------------------------------------------------------------------------
+
+  async notificationGetPermissionStatus(): Promise<NotificationPermissionStatus> {
+    if (isTauriRuntime()) {
+      try {
+        return await invoke<NotificationPermissionStatus>(
+          "notification_get_permission_status"
+        );
+      } catch {
+        // Fallback when backend command is unavailable
+      }
+    }
+    const browserSupported =
+      typeof window !== "undefined" && "Notification" in window;
+    const browserGranted =
+      browserSupported && window.Notification.permission === "granted";
+    return {
+      supported: browserSupported,
+      notificationGranted: browserGranted,
+      exactAlarmGranted: false,
+      backgroundSupported: false,
+    };
+  },
+
+  async notificationRequestPermission(): Promise<NotificationPermissionStatus> {
+    if (isTauriRuntime()) {
+      try {
+        return await invoke<NotificationPermissionStatus>(
+          "notification_request_permission"
+        );
+      } catch {
+        // Fall through to browser API fallback
+      }
+    }
+    const browserSupported =
+      typeof window !== "undefined" && "Notification" in window;
+    if (browserSupported && window.Notification.permission === "default") {
+      try {
+        await window.Notification.requestPermission();
+      } catch {
+        // Ignore browser permission rejection
+      }
+    }
+    return {
+      supported: browserSupported,
+      notificationGranted:
+        browserSupported && window.Notification.permission === "granted",
+      exactAlarmGranted: false,
+      backgroundSupported: false,
+    };
+  },
+
+  async notificationOpenExactAlarmSettings(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("notification_open_exact_alarm_settings");
+  },
+
+  async notificationSyncBatch(
+    pluginId: string,
+    reminders: LocalReminderInput[]
+  ): Promise<NotificationSyncResult> {
+    if (isTauriRuntime()) {
+      return invoke<NotificationSyncResult>("notification_sync_batch", {
+        pluginId,
+        reminders,
+      });
+    }
+    return {
+      scheduled: 0,
+      cancelled: 0,
+      exactAlarmGranted: false,
+    };
+  },
+
+  async notificationCancelPlugin(pluginId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("notification_cancel_plugin", { pluginId });
+  },
+
+  async notificationConsumeLaunchTarget(): Promise<NotificationLaunchTarget | null> {
+    if (!isTauriRuntime()) return null;
+    try {
+      return await invoke<NotificationLaunchTarget | null>(
+        "notification_consume_launch_target"
+      );
+    } catch {
+      return null;
+    }
   },
 };

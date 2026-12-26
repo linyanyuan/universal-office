@@ -7,7 +7,10 @@ import type {
   HostContext,
   InlineAiRequest,
   InlineAiResult,
+  LocalReminderInput,
   LocaleCode,
+  NotificationPermissionStatus,
+  NotificationSyncResult,
   OpenAiSidebarOptions,
   OpenedFileHandle,
   OverlayWindowBounds,
@@ -484,6 +487,107 @@ export function createHostContext(
       },
       expose(method, handler) {
         return trackDisposable(callbacks.exposeCrossPlugin(pluginId, method, handler));
+      },
+    },
+
+    notifications: {
+      supported: isTauriRuntime() && platform === "android",
+      async getPermissionStatus(): Promise<NotificationPermissionStatus> {
+        assertPermission(
+          pluginId,
+          permissions,
+          "notifications:schedule",
+          "notifications.getPermissionStatus"
+        );
+        return tauriBridge.notificationGetPermissionStatus();
+      },
+      async requestPermission(): Promise<NotificationPermissionStatus> {
+        assertPermission(
+          pluginId,
+          permissions,
+          "notifications:schedule",
+          "notifications.requestPermission"
+        );
+        return tauriBridge.notificationRequestPermission();
+      },
+      async openExactAlarmSettings(): Promise<void> {
+        assertPermission(
+          pluginId,
+          permissions,
+          "notifications:schedule",
+          "notifications.openExactAlarmSettings"
+        );
+        return tauriBridge.notificationOpenExactAlarmSettings();
+      },
+      async syncBatch(
+        reminders: LocalReminderInput[]
+      ): Promise<NotificationSyncResult> {
+        assertPermission(
+          pluginId,
+          permissions,
+          "notifications:schedule",
+          "notifications.syncBatch"
+        );
+        const truncateCodePoints = (value: string, maxChars: number): string =>
+          Array.from(value.trim()).slice(0, maxChars).join("");
+        const sanitized: LocalReminderInput[] = [];
+        const seen = new Set<string>();
+        const safeList = Array.isArray(reminders) ? reminders : [];
+        for (const item of safeList) {
+          if (sanitized.length >= 64) break;
+          if (!item || typeof item !== "object") continue;
+          const id = truncateCodePoints(String(item.id ?? ""), 80);
+          const title = truncateCodePoints(String(item.title ?? ""), 120);
+          const roundedTrigger = Math.round(Number(item.triggerAtMs));
+          if (
+            !id ||
+            !title ||
+            !Number.isSafeInteger(roundedTrigger) ||
+            roundedTrigger <= 0 ||
+            seen.has(id)
+          ) {
+            continue;
+          }
+          seen.add(id);
+          const safeParams: Record<string, string> = {};
+          if (item.params && typeof item.params === "object") {
+            let paramCount = 0;
+            for (const [k, v] of Object.entries(item.params)) {
+              if (paramCount >= 16) break;
+              const ck = truncateCodePoints(String(k), 64);
+              const cv = truncateCodePoints(String(v ?? ""), 256);
+              if (ck) {
+                safeParams[ck] = cv;
+                paramCount += 1;
+              }
+            }
+          }
+          const cleanViewId =
+            typeof item.viewId === "string"
+              ? truncateCodePoints(item.viewId, 80)
+              : "";
+          sanitized.push({
+            id,
+            title,
+            body:
+              typeof item.body === "string"
+                ? truncateCodePoints(item.body, 240)
+                : "",
+            triggerAtMs: roundedTrigger,
+            viewId: cleanViewId || undefined,
+            params: Object.keys(safeParams).length > 0 ? safeParams : undefined,
+          });
+        }
+        return tauriBridge.notificationSyncBatch(pluginId, sanitized);
+      },
+      async cancelAll(): Promise<void> {
+        assertPermission(
+          pluginId,
+          permissions,
+          "notifications:schedule",
+          "notifications.cancelAll"
+        );
+        return tauriBridge.notificationCancelPlugin(pluginId);
       },
     },
   };
