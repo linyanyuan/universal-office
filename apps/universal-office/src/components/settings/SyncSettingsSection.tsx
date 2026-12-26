@@ -1223,7 +1223,7 @@ export function SyncSettingsSection() {
               onClick={() => handleChooseAdvancedKind("webdav")}
               className={`h-8 px-3 rounded-md text-[12.5px] whitespace-nowrap transition-colors ${
                 advancedKind === "webdav"
-                  ? "bg-white dark:bg-[#2A2F3A] text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
+                  ? "bg-light-surface dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
               }`}
             >
@@ -1235,7 +1235,7 @@ export function SyncSettingsSection() {
               onClick={() => handleChooseAdvancedKind("s3")}
               className={`h-8 px-3 rounded-md text-[12.5px] whitespace-nowrap transition-colors ${
                 advancedKind === "s3"
-                  ? "bg-white dark:bg-[#2A2F3A] text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
+                  ? "bg-light-surface dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
                   : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
               }`}
             >

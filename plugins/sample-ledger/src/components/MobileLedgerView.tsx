@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { HostContext } from "@uoffice/plugin-sdk";
 import {
   ArrowRight,
@@ -8,9 +8,9 @@ import {
   ChevronRight,
   Delete,
   FilePlus2,
-  MessageSquare,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -41,6 +41,8 @@ export interface MobileLedgerViewProps {
   books: LedgerBook[];
   activeBook: LedgerBook | null;
   month: string;
+  openEntrySignal?: number;
+  hasParentModalOpen?: boolean;
   onSelectBook: (bookId: string) => void;
   onChangeMonth: (month: string) => void;
   onQuickCreateTemplate: (templateId: BookTemplate["id"]) => void;
@@ -67,11 +69,26 @@ function formatMobileDateHeader(iso: string, locale: string): string {
   return `${parts.m}月${parts.d}日 周${WEEKDAYS_ZH[dow]}`;
 }
 
+function formatCompactMobileMonth(month: string, locale: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) return month;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  if (m < 1 || m > 12) return month;
+  if (y === new Date().getFullYear()) {
+    return locale === "en-US" ? MONTHS_EN[m - 1] : `${m}月`;
+  }
+  const yy = String(y).slice(-2);
+  return locale === "en-US" ? `${MONTHS_EN[m - 1]} ${yy}` : `${yy}年${m}月`;
+}
+
 export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
   ctx,
   books,
   activeBook,
   month,
+  openEntrySignal,
+  hasParentModalOpen,
   onSelectBook,
   onChangeMonth,
   onQuickCreateTemplate,
@@ -80,7 +97,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
   onOpenBatchReceipt,
   onGenerateReimburseNote,
 }) => {
-  const { locale, t, categoryLabel, reimburseLabel, formatMonth, formatMoney } =
+  const { locale, t, categoryLabel, reimburseLabel, formatMoney } =
     useLedgerI18n(ctx);
 
   const [subTab, setSubTab] = useState<MobileSubTab>("transactions");
@@ -95,6 +112,101 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
   const [entryDate, setEntryDate] = useState(() => getTodayIso());
   const [entryTitle, setEntryTitle] = useState("");
   const [entryReimburse, setEntryReimburse] = useState(false);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const isPluginActiveRef = useRef(true);
+  const hasParentModalOpenRef = useRef(Boolean(hasParentModalOpen));
+  hasParentModalOpenRef.current = Boolean(hasParentModalOpen);
+  const activeBookRef = useRef(activeBook);
+  activeBookRef.current = activeBook;
+  const monthRef = useRef(month);
+  monthRef.current = month;
+  const lastOpenEntrySignalRef = useRef(0);
+  const showEntrySheetRef = useRef(showEntrySheet);
+  showEntrySheetRef.current = showEntrySheet;
+  const showBookSheetRef = useRef(showBookSheet);
+  showBookSheetRef.current = showBookSheet;
+
+  useEffect(() => {
+    if (rootRef.current?.closest('[data-tab-inactive="true"]')) {
+      isPluginActiveRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!openEntrySignal || openEntrySignal <= lastOpenEntrySignalRef.current) return;
+    const book = activeBookRef.current;
+    if (!book) return;
+    lastOpenEntrySignalRef.current = openEntrySignal;
+    const currentMonth = monthRef.current;
+    setEntryType("expense");
+    setAmountExpr("0");
+    setEntryCategory(book.categories.expense[0] ?? "其他支出");
+    setEntryDate(getTodayIso().startsWith(currentMonth) ? getTodayIso() : `${currentMonth}-01`);
+    setEntryTitle("");
+    setEntryReimburse(false);
+    setShowBookSheet(false);
+    setShowEntrySheet(true);
+  }, [openEntrySignal]);
+
+  useEffect(() => {
+    const subActive = ctx.events.on("host:active-view-changed", (payload) => {
+      const p = payload as
+        | { activeView?: string; activePluginId?: string | null; activeTabId?: string }
+        | undefined;
+      const active =
+        p?.activeView === "plugin" && p?.activePluginId === ctx.pluginId;
+      isPluginActiveRef.current = active;
+      if (!active) {
+        setShowEntrySheet(false);
+        setShowBookSheet(false);
+      }
+    });
+    const subBack = ctx.events.on("host:mobile-back", (payload) => {
+      const p = payload as
+        | { handled?: boolean; activePluginId?: string | null }
+        | undefined;
+      if (p?.handled) return;
+      if (p?.activePluginId && p.activePluginId !== ctx.pluginId) return;
+      if (!isPluginActiveRef.current) return;
+      if (hasParentModalOpenRef.current) return;
+      const markHandled = () => {
+        if (p && typeof p === "object") {
+          p.handled = true;
+        }
+      };
+      if (showEntrySheetRef.current) {
+        setShowEntrySheet(false);
+        markHandled();
+        return;
+      }
+      if (showBookSheetRef.current) {
+        setShowBookSheet(false);
+        markHandled();
+      }
+    });
+    return () => {
+      subActive.dispose();
+      subBack.dispose();
+    };
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!showEntrySheet && !showBookSheet) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (!isPluginActiveRef.current) return;
+      if (hasParentModalOpenRef.current) return;
+      e.preventDefault();
+      if (showEntrySheetRef.current) {
+        setShowEntrySheet(false);
+      } else if (showBookSheetRef.current) {
+        setShowBookSheet(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showEntrySheet, showBookSheet]);
 
   const stats = useMemo(
     () => (activeBook ? ledgerStore.getMonthStats(activeBook.id, month) : null),
@@ -142,8 +254,11 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
   // Onboarding empty state on mobile
   if (!activeBook || !stats) {
     return (
-      <div className="flex-1 min-w-0 h-full overflow-y-auto bg-[var(--uo-bg-app)] p-5 pt-[max(20px,env(safe-area-inset-top,0px))] pb-10 space-y-5">
-        <div className="space-y-1.5">
+      <div
+        ref={rootRef}
+        className="flex-1 min-w-0 h-full overflow-y-auto bg-transparent px-3.5 pt-[max(18px,env(safe-area-inset-top,0px))] uo-mobile-dock-pad space-y-4"
+      >
+        <div className="px-1 space-y-1.5">
           <h1 className="text-[22px] font-bold tracking-tight text-[var(--uo-text-primary)]">
             {t("empty.title")}
           </h1>
@@ -152,17 +267,17 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-3">
+        <div className="grid grid-cols-1 gap-2.5">
           {BOOK_TEMPLATES.map((tpl) => (
             <button
               key={tpl.id}
               type="button"
               onClick={() => onQuickCreateTemplate(tpl.id)}
-              className="p-4 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-surface)] active:scale-[0.99] text-left flex items-center justify-between gap-3 transition-transform"
+              className="uo-mobile-inset-card p-4 active:scale-[0.99] text-left flex items-center justify-between gap-3 transition-transform"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <span
-                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                  className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
                   style={{ backgroundColor: `${tpl.color}1A`, color: tpl.color }}
                 >
                   <BookIcon icon={tpl.icon} className="w-4.5 h-4.5" />
@@ -184,7 +299,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
         <button
           type="button"
           onClick={onOpenCreateBook}
-          className="w-full h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] text-body-sm font-medium text-[var(--uo-text-primary)] inline-flex items-center justify-center gap-1.5"
+          className="uo-mobile-inset-card w-full h-11 text-body-sm font-medium text-[var(--uo-text-primary)] inline-flex items-center justify-center gap-1.5 active:scale-[0.99] transition-transform"
         >
           <Plus className="w-4 h-4 text-[var(--uo-accent)]" />
           <span>{t("empty.customBtn")}</span>
@@ -310,59 +425,75 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
   const liveEval = evaluateMathExpr(amountExpr);
 
   return (
-    <div className="relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[var(--uo-bg-app)]">
-      {/* Top Native Header */}
-      <header className="shrink-0 px-4 pt-[max(12px,env(safe-area-inset-top,0px))] pb-2 flex items-center justify-between gap-2 bg-[var(--uo-bg-app)]">
+    <div ref={rootRef} className="relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-transparent">
+      {/* Top Native Header (Scheme A) */}
+      <header className="shrink-0 px-3.5 pt-[max(10px,env(safe-area-inset-top,0px))] pb-2 flex items-center justify-between gap-2 bg-transparent">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setShowBookSheet(true)}
-            className="inline-flex items-center gap-1.5 min-w-0 text-[18px] font-bold tracking-tight text-[var(--uo-text-primary)] active:opacity-70"
+            className="inline-flex items-center gap-1.5 min-w-0 text-[17px] font-bold tracking-tight text-[var(--uo-text-primary)] active:opacity-70"
           >
-            <span style={{ color: activeBook.color }}>
-              <BookIcon icon={activeBook.icon} className="w-4.5 h-4.5 shrink-0" />
+            <span
+              className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
+              style={{ backgroundColor: `${activeBook.color}1C`, color: activeBook.color }}
+            >
+              <BookIcon icon={activeBook.icon} className="w-3.5 h-3.5 shrink-0" />
             </span>
             <span className="truncate">{activeBook.name}</span>
             <ChevronDown className="w-4 h-4 text-[var(--uo-text-muted)] shrink-0" />
           </button>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <div className="inline-flex items-center h-7 rounded-full bg-[var(--uo-bg-subtle)] border border-[var(--uo-border)] text-[11px] tabular-nums">
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Compact Frosted Glass Pill: < Month > | AI */}
+          <div className="uo-mobile-glass-pill inline-flex items-center h-9 rounded-full pl-1 pr-1 text-[11.5px] tabular-nums">
             <button
               type="button"
               onClick={() => onChangeMonth(shiftMonthKey(month, -1))}
-              className="w-6 h-full inline-flex items-center justify-center text-[var(--uo-text-muted)]"
+              aria-label={t("mobile.prevMonth")}
+              className="w-6 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:opacity-60"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
-            <span className="px-1 font-medium text-[var(--uo-text-primary)]">
-              {formatMonth(month)}
+            <span className="px-0.5 font-medium text-[var(--uo-text-primary)] whitespace-nowrap">
+              {formatCompactMobileMonth(month, locale)}
             </span>
             <button
               type="button"
               onClick={() => onChangeMonth(shiftMonthKey(month, 1))}
-              className="w-6 h-full inline-flex items-center justify-center text-[var(--uo-text-muted)]"
+              aria-label={t("mobile.nextMonth")}
+              className="w-6 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:opacity-60"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
+            <span className="w-[0.5px] h-3.5 bg-[var(--uo-border)] mx-0.5 shrink-0" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => ctx.ui.openAiSidebar()}
+              aria-label={t("mobile.aiAssistant")}
+              className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-accent)] active:scale-95 transition-transform"
+            >
+              <Sparkles className="w-[15px] h-[15px]" />
+            </button>
           </div>
 
+          {/* Scheme A Restrained Top-Right + Circle Button */}
           <button
             type="button"
-            onClick={() => ctx.ui.openAiSidebar()}
-            aria-label={t("mobile.aiAssistant")}
-            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--uo-text-secondary)] active:bg-[var(--uo-bg-muted)]"
+            onClick={openEntrySheet}
+            aria-label={t("action.addTransaction")}
+            className="w-9 h-9 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/20 dark:border-dark-primary/25 flex items-center justify-center active:scale-95 transition-transform shrink-0"
           >
-            <MessageSquare className="w-[18px] h-[18px]" />
+            <Plus className="w-[18px] h-[18px] stroke-[2.2]" />
           </button>
         </div>
       </header>
 
       {/* Scrollable Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto pb-24">
-        {/* Hero Expense + 7-Day Sparkbar */}
-        <section className="px-4 pt-1 pb-4 border-b border-[var(--uo-border)]">
+      <div className="flex-1 min-h-0 overflow-y-auto uo-mobile-dock-pad">
+        {/* Hero Expense + 7-Day Sparkbar Card */}
+        <section className="uo-mobile-inset-card mx-3.5 mt-1.5 p-4">
           <div className="flex items-end justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[12px] text-[var(--uo-text-muted)]">
@@ -414,14 +545,14 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
           </div>
 
           <div className="mt-3 flex items-center justify-between gap-2 text-[12px] tabular-nums">
-            <span className="text-[#0F766E] dark:text-[#34D399] font-medium">
+            <span className="text-[var(--uo-success)] font-medium">
               {t("tx.type.income")} +{formatMoney(stats.income, activeBook.currency)}
             </span>
             {activeBook.modules.budget ? (
               <span
                 className={
                   isOverBudget
-                    ? "text-[#DC2626] dark:text-[#F87171]"
+                    ? "text-[var(--uo-error)] font-medium"
                     : "text-[var(--uo-text-secondary)]"
                 }
               >
@@ -443,56 +574,78 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
           </div>
 
           {activeBook.modules.budget && (
-            <div className="mt-2 h-[3px] rounded-full bg-[var(--uo-bg-muted)] overflow-hidden">
+            <div className="mt-2 h-[4px] rounded-full bg-[var(--uo-bg-muted)] overflow-hidden">
               <div
                 className="h-full rounded-full transition-all"
                 style={{
                   width: `${stats.pct}%`,
-                  backgroundColor: isOverBudget ? "#DC2626" : activeBook.color,
+                  backgroundColor: isOverBudget ? "var(--uo-error)" : activeBook.color,
                 }}
               />
             </div>
           )}
         </section>
 
+        {/* Inline Quick-Action Strip */}
+        <div className="mx-3.5 mt-2.5 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openEntrySheet}
+            className="uo-mobile-inset-card flex-1 min-w-0 px-3.5 py-2.5 flex items-center gap-2.5 text-left active:scale-[0.99] transition-transform"
+          >
+            <span className="w-6 h-6 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary inline-flex items-center justify-center shrink-0">
+              <Plus className="w-3.5 h-3.5 stroke-[2.4]" />
+            </span>
+            <span className="text-[13px] font-medium text-[var(--uo-text-secondary)] truncate">
+              {t("mobile.quickRecordHint")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenBatchReceipt}
+            aria-label={t("action.batchReceipt")}
+            className="uo-mobile-inset-card shrink-0 px-3.5 py-2.5 inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--uo-accent)] active:scale-[0.97] transition-transform"
+          >
+            <Camera className="w-4 h-4 shrink-0" />
+            <span>{t("mobile.batchReceiptShort")}</span>
+          </button>
+        </div>
+
         {/* Dynamic Sub-Tabs */}
         {availableTabs.length > 1 && (
-          <div className="px-4 flex items-center gap-5 border-b border-[var(--uo-border)] overflow-x-auto no-scrollbar">
-            {availableTabs.map((tb) => {
-              const active = effectiveTab === tb.id;
-              return (
-                <button
-                  key={tb.id}
-                  type="button"
-                  onClick={() => setSubTab(tb.id)}
-                  className={`relative py-2.5 text-[13px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                    active
-                      ? "font-semibold text-[var(--uo-text-primary)]"
-                      : "text-[var(--uo-text-muted)]"
-                  }`}
-                >
-                  <span>{tb.label}</span>
-                  {typeof tb.badge === "number" && tb.badge > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-[#B45309]/12 text-[#B45309] dark:text-[#FBBF24]">
-                      {tb.badge}
-                    </span>
-                  )}
-                  {active && (
-                    <span
-                      className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
-                      style={{ backgroundColor: activeBook.color }}
-                    />
-                  )}
-                </button>
-              );
-            })}
+          <div className="px-3.5 mt-3">
+            <div className="p-1 rounded-xl bg-[var(--uo-bg-muted)]/75 border border-[var(--uo-border)]/70 flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {availableTabs.map((tb) => {
+                const active = effectiveTab === tb.id;
+                return (
+                  <button
+                    key={tb.id}
+                    type="button"
+                    onClick={() => setSubTab(tb.id)}
+                    className={`flex-1 min-w-fit px-3 py-1.5 rounded-lg text-[12.5px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all ${
+                      active
+                        ? "bg-[var(--uo-mobile-surface)] font-semibold text-[var(--uo-text-primary)] shadow-2xs"
+                        : "font-medium text-[var(--uo-text-muted)]"
+                    }`}
+                  >
+                    <span>{tb.label}</span>
+                    {typeof tb.badge === "number" && tb.badge > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-[var(--uo-warning)]/14 text-[var(--uo-warning)]">
+                        {tb.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
         {/* Tab 1: Transactions Feed */}
         {effectiveTab === "transactions" && (
-          <div>
-            <div className="px-4 py-2.5 border-b border-[var(--uo-border)]">
+          <div className="pb-2">
+            <div className="px-3.5 pt-2.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--uo-text-muted)]" />
                 <input
@@ -500,12 +653,13 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t("tx.searchPlaceholder")}
-                  className="w-full h-9 pl-8 pr-8 rounded-lg bg-[var(--uo-bg-subtle)] text-[13px] text-[var(--uo-text-primary)] placeholder:text-[var(--uo-text-muted)] outline-none"
+                  className="w-full h-9 pl-8 pr-8 rounded-xl bg-[var(--uo-mobile-surface)] border border-[var(--uo-border)] text-[13px] text-[var(--uo-text-primary)] placeholder:text-[var(--uo-text-muted)] outline-none"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
+                    aria-label={t("mobile.clearSearch")}
                     className="w-6 h-6 absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-[var(--uo-text-muted)]"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -515,14 +669,14 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
             </div>
 
             {groupedTxs.length === 0 ? (
-              <div className="px-4 py-14 text-center text-[13px] text-[var(--uo-text-muted)]">
+              <div className="uo-mobile-inset-card mx-3.5 mt-3 px-4 py-12 text-center text-[13px] text-[var(--uo-text-muted)]">
                 {t("tx.empty")}
               </div>
             ) : (
               groupedTxs.map((group) => (
                 <div key={group.date}>
-                  <div className="px-4 py-2 bg-[var(--uo-bg-subtle)] border-b border-[var(--uo-border)] flex items-center justify-between text-[12px] text-[var(--uo-text-muted)] tabular-nums">
-                    <span>{formatMobileDateHeader(group.date, locale)}</span>
+                  <div className="px-5 pt-3.5 pb-1.5 flex items-center justify-between text-[12px] text-[var(--uo-text-muted)] tabular-nums">
+                    <span className="font-medium">{formatMobileDateHeader(group.date, locale)}</span>
                     <div className="flex items-center gap-2.5">
                       {group.exp > 0 && (
                         <span>
@@ -532,7 +686,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                         </span>
                       )}
                       {group.inc > 0 && (
-                        <span className="text-[#0F766E] dark:text-[#34D399]">
+                        <span className="text-[var(--uo-success)]">
                           {t("tx.dayIncome", {
                             amount: formatMoney(group.inc, activeBook.currency),
                           })}
@@ -541,7 +695,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="divide-y divide-[var(--uo-border)]">
+                  <div className="uo-mobile-inset-card mx-3.5 overflow-hidden divide-y divide-[var(--uo-border)]">
                     {group.items.map((tx) => (
                       <div
                         key={tx.id}
@@ -572,7 +726,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                           <span
                             className={`text-[14px] font-semibold tabular-nums whitespace-nowrap ${
                               tx.type === "income"
-                                ? "text-[#0F766E] dark:text-[#34D399]"
+                                ? "text-[var(--uo-success)]"
                                 : "text-[var(--uo-text-primary)]"
                             }`}
                           >
@@ -587,7 +741,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                               }
                             }}
                             aria-label={t("action.deleteTransaction")}
-                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:text-[#DC2626]"
+                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:text-[var(--uo-error)]"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -603,9 +757,9 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
 
         {/* Tab 2: Mobile Analytics */}
         {effectiveTab === "analytics" && (
-          <div className="p-4 space-y-3">
+          <div className="uo-mobile-inset-card mx-3.5 mt-3 p-4 space-y-3.5">
             {categories.length === 0 ? (
-              <div className="py-12 text-center text-[13px] text-[var(--uo-text-muted)]">
+              <div className="py-10 text-center text-[13px] text-[var(--uo-text-muted)]">
                 {t("analytics.noData")}
               </div>
             ) : (
@@ -640,116 +794,129 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
 
         {/* Tab 3: Mobile Budget */}
         {effectiveTab === "budget" && (
-          <div className="p-4 space-y-3">
-            <div className="p-4 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] space-y-2">
-              <div className="text-[12px] text-[var(--uo-text-secondary)]">
-                {t("kpi.budgetProgress")}
-              </div>
-              <div className="text-[22px] font-semibold tabular-nums text-[var(--uo-text-primary)]">
-                {formatMoney(stats.expense, activeBook.currency)}{" "}
-                <span className="text-[13px] font-normal text-[var(--uo-text-muted)]">
-                  / {formatMoney(stats.budget, activeBook.currency, 0)}
-                </span>
-              </div>
-              <div className="text-[12px] text-[var(--uo-text-secondary)] tabular-nums">
-                {t("kpi.dailySafe", {
-                  days: stats.daysRemaining,
-                  amount: formatMoney(stats.dailySafeSpend, activeBook.currency, 0),
-                })}
-              </div>
+          <div className="uo-mobile-inset-card mx-3.5 mt-3 p-4 space-y-2.5">
+            <div className="text-[12px] text-[var(--uo-text-secondary)]">
+              {t("kpi.budgetProgress")}
+            </div>
+            <div className="text-[22px] font-semibold tabular-nums text-[var(--uo-text-primary)]">
+              {formatMoney(stats.expense, activeBook.currency)}{" "}
+              <span className="text-[13px] font-normal text-[var(--uo-text-muted)]">
+                / {formatMoney(stats.budget, activeBook.currency, 0)}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[var(--uo-bg-muted)] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all"
+                style={{
+                  width: `${Math.min(100, stats.pct)}%`,
+                  backgroundColor: isOverBudget ? "var(--uo-error)" : activeBook.color,
+                }}
+              />
+            </div>
+            <div className="text-[12px] text-[var(--uo-text-secondary)] tabular-nums">
+              {t("kpi.dailySafe", {
+                days: stats.daysRemaining,
+                amount: formatMoney(stats.dailySafeSpend, activeBook.currency, 0),
+              })}
             </div>
           </div>
         )}
 
         {/* Tab 4: Mobile Reimburse */}
         {effectiveTab === "reimburse" && (
-          <div className="p-4 space-y-3">
+          <div className="px-3.5 mt-3 space-y-3">
             <button
               type="button"
               onClick={onGenerateReimburseNote}
-              className="w-full h-10 rounded-xl bg-[var(--uo-accent)] text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5"
+              className="w-full h-10 rounded-xl bg-[var(--uo-accent)] text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5 active:opacity-90"
             >
               <FilePlus2 className="w-4 h-4" />
               <span>{t("action.generateReimburseNote")}</span>
             </button>
 
-            <div className="divide-y divide-[var(--uo-border)] rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-surface)] overflow-hidden">
-              {monthTxs
-                .filter((tx) => tx.type === "expense" && tx.reimburseStatus !== "none")
-                .map((tx) => {
-                  const nextStatus: ReimburseStatus =
-                    tx.reimburseStatus === "pending"
-                      ? "submitted"
-                      : tx.reimburseStatus === "submitted"
-                        ? "reimbursed"
-                        : "pending";
-                  return (
-                    <div
-                      key={tx.id}
-                      className="p-3.5 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-[var(--uo-text-primary)] truncate">
-                          {tx.title}
+            {(() => {
+              const reimburseItems = monthTxs.filter(
+                (tx) => tx.type === "expense" && tx.reimburseStatus !== "none"
+              );
+              if (reimburseItems.length === 0) {
+                return (
+                  <div className="uo-mobile-inset-card px-4 py-10 text-center text-[13px] text-[var(--uo-text-muted)]">
+                    {t("reimburseView.emptyCol")}
+                  </div>
+                );
+              }
+              return (
+                <div className="uo-mobile-inset-card divide-y divide-[var(--uo-border)] overflow-hidden">
+                  {reimburseItems.map((tx) => {
+                    const nextStatus: ReimburseStatus =
+                      tx.reimburseStatus === "pending"
+                        ? "submitted"
+                        : tx.reimburseStatus === "submitted"
+                          ? "reimbursed"
+                          : "pending";
+                    return (
+                      <div
+                        key={tx.id}
+                        className="p-3.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-[var(--uo-text-primary)] truncate">
+                            {tx.title}
+                          </div>
+                          <div className="mt-1 flex items-center gap-2">
+                            <ReimburseBadge
+                              status={tx.reimburseStatus}
+                              label={reimburseLabel(tx.reimburseStatus)}
+                            />
+                            <span className="text-[11px] text-[var(--uo-text-muted)] tabular-nums">
+                              {tx.date}
+                            </span>
+                          </div>
                         </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <ReimburseBadge
-                            status={tx.reimburseStatus}
-                            label={reimburseLabel(tx.reimburseStatus)}
-                          />
-                          <span className="text-[11px] text-[var(--uo-text-muted)] tabular-nums">
-                            {tx.date}
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="text-[13px] font-semibold tabular-nums text-[var(--uo-text-primary)]">
+                            {formatMoney(tx.amount, activeBook.currency)}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              ledgerStore.updateTransaction(tx.id, {
+                                reimburseStatus: nextStatus,
+                              })
+                            }
+                            className="text-[11px] font-medium text-[var(--uo-accent)]"
+                          >
+                            {tx.reimburseStatus === "pending"
+                              ? t("reimburseView.actionSubmit")
+                              : tx.reimburseStatus === "submitted"
+                                ? t("reimburseView.actionSettle")
+                                : t("reimburseView.actionRevert")}
+                          </button>
                         </div>
                       </div>
-                      <div className="flex flex-col items-end gap-1 shrink-0">
-                        <span className="text-[13px] font-semibold tabular-nums text-[var(--uo-text-primary)]">
-                          {formatMoney(tx.amount, activeBook.currency)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            ledgerStore.updateTransaction(tx.id, {
-                              reimburseStatus: nextStatus,
-                            })
-                          }
-                          className="text-[11px] font-medium text-[var(--uo-accent)]"
-                        >
-                          {tx.reimburseStatus === "pending"
-                            ? t("reimburseView.actionSubmit")
-                            : tx.reimburseStatus === "submitted"
-                              ? t("reimburseView.actionSettle")
-                              : t("reimburseView.actionRevert")}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-            </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
 
-      {/* Floating Primary Action Pill */}
-      <button
-        type="button"
-        onClick={openEntrySheet}
-        className="absolute right-4 bottom-4 z-20 h-11 px-4 rounded-full bg-[var(--uo-accent)] text-white shadow-lg inline-flex items-center gap-1.5 text-[14px] font-medium active:scale-[0.97] transition-transform"
-      >
-        <Plus className="w-4 h-4 stroke-[2.25]" />
-        <span>{t("action.addTransaction")}</span>
-      </button>
-
       {/* Book Switcher Bottom Sheet */}
       {showBookSheet && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("mobile.switchBook")}
           onClick={() => setShowBookSheet(false)}
           className="fixed inset-0 z-50 bg-black/35 flex items-end justify-center"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-2xl bg-[var(--uo-bg-elevated)] border-t border-[var(--uo-border)] p-4 pb-[max(16px,env(safe-area-inset-bottom,0px))] space-y-3 animate-fade-slide"
+            className="w-full max-w-md rounded-t-[24px] bg-[var(--uo-mobile-surface)] border-t border-[var(--uo-border)] px-4 pt-2.5 pb-[max(16px,env(safe-area-inset-bottom,0px))] space-y-3 animate-fade-slide"
           >
+            <div className="w-9 h-1 rounded-full bg-[var(--uo-border)] mx-auto" />
             <div className="flex items-center justify-between">
               <span className="text-[15px] font-semibold text-[var(--uo-text-primary)]">
                 {t("mobile.switchBook")}
@@ -757,6 +924,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowBookSheet(false)}
+                aria-label={t("action.close")}
                 className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)]"
               >
                 <X className="w-4 h-4" />
@@ -775,7 +943,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                     className={`w-full p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
                       active
                         ? "border-[var(--uo-accent)] bg-[var(--uo-accent)]/8"
-                        : "border-[var(--uo-border)] bg-[var(--uo-bg-surface)]"
+                        : "border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)]"
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -805,7 +973,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                           onDeleteBook(b);
                         }}
                         aria-label={t("bookSettings.deleteBookBtn")}
-                        className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:text-[#DC2626]"
+                        className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)] active:text-[var(--uo-error)]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -820,7 +988,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                 setShowBookSheet(false);
                 onOpenCreateBook();
               }}
-              className="w-full h-10 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] text-[13px] font-medium text-[var(--uo-accent)] inline-flex items-center justify-center gap-1.5"
+              className="w-full h-10 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] text-[13px] font-medium text-[var(--uo-accent)] inline-flex items-center justify-center gap-1.5"
             >
               <Plus className="w-4 h-4" />
               <span>{t("sidebar.newBookBtn")}</span>
@@ -832,13 +1000,17 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
       {/* 3-Second Financial Calculator Keypad Bottom Sheet */}
       {showEntrySheet && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("action.addTransaction")}
           onClick={() => setShowEntrySheet(false)}
           className="fixed inset-0 z-50 bg-black/35 flex items-end justify-center"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-[24px] bg-[var(--uo-bg-elevated)] border-t border-[var(--uo-border)] p-4 pb-[max(16px,env(safe-area-inset-bottom,0px))] flex flex-col gap-3 animate-fade-slide"
+            className="w-full max-w-md rounded-t-[24px] bg-[var(--uo-mobile-surface)] border-t border-[var(--uo-border)] px-4 pt-2.5 pb-[max(16px,env(safe-area-inset-bottom,0px))] flex flex-col gap-3 animate-fade-slide"
           >
+            <div className="w-9 h-1 rounded-full bg-[var(--uo-border)] mx-auto" />
             {/* Top Bar */}
             <div className="flex items-center justify-between gap-2">
               <div className="inline-flex p-0.5 rounded-lg bg-[var(--uo-bg-muted)]">
@@ -850,7 +1022,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                   }}
                   className={`px-3.5 py-1 rounded-md text-[13px] font-medium ${
                     entryType === "expense"
-                      ? "bg-[var(--uo-bg-surface)] text-[var(--uo-text-primary)] shadow-2xs"
+                      ? "bg-[var(--uo-mobile-surface)] text-[var(--uo-text-primary)] shadow-2xs"
                       : "text-[var(--uo-text-muted)]"
                   }`}
                 >
@@ -865,7 +1037,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                   }}
                   className={`px-3.5 py-1 rounded-md text-[13px] font-medium ${
                     entryType === "income"
-                      ? "bg-[var(--uo-bg-surface)] text-[#0F766E] dark:text-[#34D399] shadow-2xs"
+                      ? "bg-[var(--uo-mobile-surface)] text-[var(--uo-success)] shadow-2xs"
                       : "text-[var(--uo-text-muted)]"
                   }`}
                 >
@@ -888,6 +1060,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowEntrySheet(false)}
+                  aria-label={t("action.close")}
                   className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--uo-text-muted)]"
                 >
                   <X className="w-4 h-4" />
@@ -896,7 +1069,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
             </div>
 
             {/* Amount Readout */}
-            <div className="px-3.5 py-2.5 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] flex items-baseline justify-between gap-2">
+            <div className="px-3.5 py-2.5 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] flex items-baseline justify-between gap-2">
               <span className="text-[16px] font-medium text-[var(--uo-text-muted)]">
                 {getCurrencySymbol(activeBook.currency)}
               </span>
@@ -904,7 +1077,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                 <div
                   className={`text-[28px] leading-tight font-semibold tracking-tight tabular-nums truncate ${
                     entryType === "income"
-                      ? "text-[#0F766E] dark:text-[#34D399]"
+                      ? "text-[var(--uo-success)]"
                       : "text-[var(--uo-text-primary)]"
                   }`}
                 >
@@ -931,7 +1104,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                     className={`py-2 px-1 rounded-xl border flex flex-col items-center gap-1 transition-colors ${
                       active
                         ? "border-[var(--uo-accent)] bg-[var(--uo-accent)]/10"
-                        : "border-[var(--uo-border)] bg-[var(--uo-bg-subtle)]"
+                        : "border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)]"
                     }`}
                   >
                     <span
@@ -953,13 +1126,13 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                 value={entryTitle}
                 onChange={(e) => setEntryTitle(e.target.value)}
                 placeholder={t("mobile.notePlaceholder")}
-                className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] text-[13px] text-[var(--uo-text-primary)] placeholder:text-[var(--uo-text-muted)] outline-none"
+                className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] text-[13px] text-[var(--uo-text-primary)] placeholder:text-[var(--uo-text-muted)] outline-none"
               />
               <input
                 type="date"
                 value={entryDate}
                 onChange={(e) => setEntryDate(e.target.value)}
-                className="h-9 px-2 rounded-lg border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] text-[12px] font-mono tabular-nums text-[var(--uo-text-primary)] outline-none shrink-0"
+                className="h-9 px-2 rounded-lg border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] text-[12px] font-mono tabular-nums text-[var(--uo-text-primary)] outline-none shrink-0"
               />
               {activeBook.modules.reimburse && entryType === "expense" && (
                 <button
@@ -967,8 +1140,8 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                   onClick={() => setEntryReimburse((v) => !v)}
                   className={`h-9 px-2.5 rounded-lg border text-[12px] font-medium whitespace-nowrap shrink-0 ${
                     entryReimburse
-                      ? "border-[#B45309] bg-[#B45309]/10 text-[#B45309] dark:text-[#FBBF24]"
-                      : "border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] text-[var(--uo-text-secondary)]"
+                      ? "border-[var(--uo-warning)] bg-[var(--uo-warning)]/10 text-[var(--uo-warning)]"
+                      : "border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] text-[var(--uo-text-secondary)]"
                   }`}
                 >
                   {t("reimburse.pending")}
@@ -983,7 +1156,7 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
                   key={k}
                   type="button"
                   onClick={() => handleKeypadPress(k)}
-                  className="h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] active:bg-[var(--uo-bg-muted)] text-[var(--uo-text-primary)] flex items-center justify-center transition-colors"
+                  className="h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] active:bg-[var(--uo-bg-muted)] text-[var(--uo-text-primary)] flex items-center justify-center transition-colors"
                 >
                   {k === "del" ? <Delete className="w-4.5 h-4.5" /> : k}
                 </button>
@@ -991,14 +1164,14 @@ export const MobileLedgerView: React.FC<MobileLedgerViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleKeypadPress("0")}
-                className="col-span-2 h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] active:bg-[var(--uo-bg-muted)] text-[var(--uo-text-primary)] flex items-center justify-center"
+                className="col-span-2 h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] active:bg-[var(--uo-bg-muted)] text-[var(--uo-text-primary)] flex items-center justify-center"
               >
                 0
               </button>
               <button
                 type="button"
                 onClick={() => handleKeypadPress(".")}
-                className="h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-bg-subtle)] active:bg-[var(--uo-bg-muted)] text-[var(--uo-text-primary)] flex items-center justify-center"
+                className="h-11 rounded-xl border border-[var(--uo-border)] bg-[var(--uo-mobile-canvas)] active:bg-[var(--uo-bg-muted)] text-[var(--uo-text-primary)] flex items-center justify-center"
               >
                 .
               </button>

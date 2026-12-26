@@ -1349,6 +1349,26 @@ const MESSAGES = {
   "mobile.pinShort": { "zh-CN": "置顶", "en-US": "Pin" },
   "mobile.starShort": { "zh-CN": "收藏", "en-US": "Star" },
   "mobile.insertImage": { "zh-CN": "插入图片", "en-US": "Insert image" },
+  "mobile.allNotesScope": { "zh-CN": "全部笔记", "en-US": "All Notes" },
+  "mobile.quickCapturePlaceholder": {
+    "zh-CN": "轻点快速记一条想法…",
+    "en-US": "Tap to jot down a quick thought…",
+  },
+  "mobile.quickCapturePrivatePlaceholder": {
+    "zh-CN": "轻点快速记录私密笔记…",
+    "en-US": "Tap to jot down a private note…",
+  },
+  "mobile.galleryViewAria": { "zh-CN": "切换画廊视图", "en-US": "Switch to gallery view" },
+  "mobile.listViewAria": { "zh-CN": "切换列表视图", "en-US": "Switch to list view" },
+  "mobile.toggleSearchAria": { "zh-CN": "搜索笔记", "en-US": "Toggle search" },
+  "mobile.pinnedFeatured": { "zh-CN": "置顶精选", "en-US": "Pinned" },
+  "mobile.groupToday": { "zh-CN": "今天", "en-US": "Today" },
+  "mobile.groupLast7Days": { "zh-CN": "过去 7 天", "en-US": "Past 7 Days" },
+  "mobile.groupEarlier": { "zh-CN": "更早", "en-US": "Earlier" },
+  "mobile.noteCountSuffix": { "zh-CN": "{count} 篇", "en-US": "{count}" },
+  "mobile.aiShort": { "zh-CN": "AI", "en-US": "AI" },
+  "mobile.newNoteComposeAria": { "zh-CN": "新建笔记", "en-US": "New note" },
+  "mobile.newPrivateComposeAria": { "zh-CN": "新建私密笔记", "en-US": "New private note" },
 
   // Context menu (tabs / split / external open)
   "context.openInNewTab": { "zh-CN": "在新标签页中打开", "en-US": "Open in New Tab" },

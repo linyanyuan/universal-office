@@ -30,7 +30,6 @@ import {
   LayoutTemplate,
   LoaderCircle,
   Maximize2,
-  MessageSquare,
   Minimize2,
   NotebookPen,
   PanelRightClose,
@@ -596,6 +595,8 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
   // Editor state
   const [panelTab, setPanelTab] = useState<PanelTab>(homeUiCache.panelTab);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [isPluginActive, setIsPluginActive] = useState(true);
+  const [mobilePanelSheetOpen, setMobilePanelSheetOpen] = useState(false);
   const [redHeaderFormOpen, setRedHeaderFormOpen] = useState(false);
   const [formattedPreview, setFormattedPreview] = useState(false);
   const [pageViewMode, setPageViewMode] = useState<PageViewMode>("paged");
@@ -662,12 +663,125 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
     end: number;
     issueId?: string;
   } | null>(null);
+  const isPluginActiveRef = useRef(true);
   const notePickerOpenRef = useRef(false);
+  const isMobileRef = useRef(isMobile);
+  const openMenuIdRef = useRef(openMenuId);
+  const redHeaderFormOpenRef = useRef(redHeaderFormOpen);
+  const mobilePanelSheetOpenRef = useRef(mobilePanelSheetOpen);
+  const hasActiveDraftRef = useRef(Boolean(activeDraft));
   const bodyDragActiveRef = useRef(false);
   const candidateIdSeqRef = useRef(0);
   const busyRef = useRef(false);
 
+  isPluginActiveRef.current = isPluginActive;
   notePickerOpenRef.current = notePickerOpen;
+  isMobileRef.current = isMobile;
+  openMenuIdRef.current = openMenuId;
+  redHeaderFormOpenRef.current = redHeaderFormOpen;
+  mobilePanelSheetOpenRef.current = mobilePanelSheetOpen;
+  hasActiveDraftRef.current = Boolean(activeDraft);
+
+  // Defensive mount check: sync active state when mounted inside a keep-alive inactive tab slot
+  useEffect(() => {
+    if (rootRef.current?.closest('[data-tab-inactive="true"]')) {
+      isPluginActiveRef.current = false;
+      setIsPluginActive(false);
+    }
+  }, []);
+
+  // Track host active-view state and dismiss transient popups/sheets when plugin becomes inactive
+  useEffect(() => {
+    const subActive = ctx.events.on("host:active-view-changed", (payload) => {
+      const p = payload as
+        | { activeView?: string; activePluginId?: string | null; activeTabId?: string }
+        | undefined;
+      const active =
+        p?.activeView === "plugin" && p?.activePluginId === ctx.pluginId;
+      isPluginActiveRef.current = active;
+      setIsPluginActive(active);
+      if (!active) {
+        setNotePickerOpen(false);
+        setOpenMenuId("");
+        setMobilePanelSheetOpen(false);
+      }
+    });
+    return () => subActive.dispose();
+  }, [ctx]);
+
+  // Close mobile AI/Proofread sheet when leaving mobile or closing draft
+  useEffect(() => {
+    if (!isMobile || !activeDraft) {
+      setMobilePanelSheetOpen(false);
+    }
+  }, [isMobile, activeDraft?.id]);
+
+  // Emit host:mobile-immersive cleanly when entering/leaving mobile editor or unmounting
+  const shouldBeMobileImmersive = isPluginActive && isMobile && Boolean(activeDraft);
+  const mobileImmersiveEmittedRef = useRef(false);
+
+  useEffect(() => {
+    if (shouldBeMobileImmersive && isPluginActiveRef.current) {
+      mobileImmersiveEmittedRef.current = true;
+      ctx.events.emit("host:mobile-immersive", { immersive: true });
+    } else if (mobileImmersiveEmittedRef.current) {
+      mobileImmersiveEmittedRef.current = false;
+      ctx.events.emit("host:mobile-immersive", { immersive: false });
+    }
+  }, [ctx, shouldBeMobileImmersive]);
+
+  useEffect(() => {
+    return () => {
+      if (mobileImmersiveEmittedRef.current) {
+        mobileImmersiveEmittedRef.current = false;
+        ctx.events.emit("host:mobile-immersive", { immersive: false });
+      }
+    };
+  }, [ctx]);
+
+  // Subscribe to host:mobile-back for layered dismissal on mobile
+  useEffect(() => {
+    const subBack = ctx.events.on("host:mobile-back", (payload) => {
+      const p = payload as
+        | { handled?: boolean; activePluginId?: string | null }
+        | undefined;
+      if (p?.handled) return;
+      if (p?.activePluginId && p.activePluginId !== ctx.pluginId) return;
+      if (!isPluginActiveRef.current) return;
+      if (!isMobileRef.current) return;
+      const markHandled = () => {
+        if (p && typeof p === "object") {
+          p.handled = true;
+        }
+      };
+
+      if (notePickerOpenRef.current) {
+        setNotePickerOpen(false);
+        markHandled();
+        return;
+      }
+      if (mobilePanelSheetOpenRef.current) {
+        setMobilePanelSheetOpen(false);
+        markHandled();
+        return;
+      }
+      if (openMenuIdRef.current) {
+        setOpenMenuId("");
+        markHandled();
+        return;
+      }
+      if (redHeaderFormOpenRef.current) {
+        setRedHeaderFormOpen(false);
+        markHandled();
+        return;
+      }
+      if (hasActiveDraftRef.current) {
+        void officialDocStore.openDraft(null);
+        markHandled();
+      }
+    });
+    return () => subBack.dispose();
+  }, [ctx]);
 
   const anyWriteBusy = writeBusy || followUpBusy || toolBusy !== null;
   busyRef.current = anyWriteBusy || aiProofreadBusy;
@@ -734,11 +848,17 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isPluginActiveRef.current) return;
       if (!rootRef.current || rootRef.current.offsetParent === null) return;
       if (e.key === "Escape") {
         if (notePickerOpenRef.current) {
           e.preventDefault();
           setNotePickerOpen(false);
+          return;
+        }
+        if (mobilePanelSheetOpenRef.current) {
+          e.preventDefault();
+          setMobilePanelSheetOpen(false);
           return;
         }
         setOpenMenuId("");
@@ -782,6 +902,9 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       officialDocStore.consumeOpenProofreadTab();
       setPanelTab("proofread");
       setPanelCollapsed(false);
+      if (isMobileRef.current) {
+        setMobilePanelSheetOpen(true);
+      }
     });
 
     return () => {
@@ -2675,7 +2798,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
 
   return (
     <div
-      className="od-root"
+      className={`od-root${isMobile ? " od-is-mobile" : ""}`}
       data-od-font-profile={activeFormatStyle.fontProfile}
       ref={rootRef}
       style={{ position: "relative" }}
@@ -2699,26 +2822,28 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
         /* ==================== HOME WORKSPACE ==================== */
         <React.Fragment key="od-home-view">
           {isMobile && (
-            <header className="od-mobile-header">
-              <span className="od-mobile-header-title">{tr("公文", "Docs")}</span>
-              <div className="od-row" style={{ gap: 4 }}>
+            <header className="od-mobile-header od-mobile-home-header">
+              <span className="od-mobile-home-title">
+                {tr("公文写作", "Official Docs")}
+              </span>
+              <div className="uo-mobile-glass-pill od-mobile-header-pill">
                 <button
                   type="button"
-                  className="od-btn-sm"
                   onClick={() => void handleImportClick()}
                   aria-label={t("home.importDoc")}
                 >
                   <FileUp />
                   <span>{tr("导入", "Import")}</span>
                 </button>
+                <span className="od-mobile-pill-divider" aria-hidden="true" />
                 <button
                   type="button"
-                  className="od-btn-sm"
+                  className="od-mobile-pill-ai"
                   onClick={() => ctx.ui.openAiSidebar()}
                   aria-label={t("ai.openCopilot")}
                   title={t("ai.openCopilot")}
                 >
-                  <MessageSquare />
+                  <Sparkles />
                 </button>
               </div>
             </header>
@@ -3038,6 +3163,9 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                         setHomeInput("");
                         setPanelTab("proofread");
                         setPanelCollapsed(false);
+                        if (isMobile) {
+                          setMobilePanelSheetOpen(true);
+                        }
                       }}
                     >
                       {tr("开始校对", "Start proofread")}
@@ -3128,7 +3256,8 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                 {state.index.length === 0 ? (
                   <div className="od-empty">{t("home.emptyDesc")}</div>
                 ) : (
-                  state.index.map((entry, idx) => (
+                  <div className="od-recent-list">
+                    {state.index.map((entry, idx) => (
                     <div key={entry.id} className="od-row od-file">
                       <button
                         type="button"
@@ -3226,7 +3355,8 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                         )}
                       </div>
                     </div>
-                  ))
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
@@ -3235,14 +3365,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
       ) : (
         /* ==================== EDITOR WORKSPACE ==================== */
         <React.Fragment key="od-editor-view">
-          <div
-            className={`od-row od-bar${isMobile ? " od-mobile-header" : ""}`}
-            style={
-              isMobile
-                ? { borderBottom: "1px solid var(--edge)", gap: 4 }
-                : undefined
-            }
-          >
+          <div className={`od-row od-bar${isMobile ? " od-mobile-header" : ""}`}>
             <button
               type="button"
               onClick={() => void officialDocStore.openDraft(null)}
@@ -3449,6 +3572,9 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                     ? tr("切换回编辑原文", "Switch back to edit mode")
                     : tr("切换排版成稿预览（显示一二三级国标字体）", "Preview formatted GB/T 9704 typography")
                 }
+                aria-label={
+                  formattedPreview ? tr("编辑原文", "Edit") : tr("排版预览", "Preview")
+                }
               >
                 {formattedPreview ? <Pencil /> : <Eye />}
                 <span>
@@ -3482,9 +3608,10 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
               <SlidersHorizontal />
             </button>
 
-            <i />
+            {!isMobile && <i />}
             <button
               type="button"
+              className="od-btn-sm"
               disabled={anyWriteBusy || aiProofreadBusy || !state.canUndo}
               onClick={() => {
                 officialDocStore.undo();
@@ -3500,6 +3627,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
             </button>
             <button
               type="button"
+              className="od-btn-sm"
               disabled={anyWriteBusy || aiProofreadBusy || !state.canRedo}
               onClick={() => {
                 officialDocStore.redo();
@@ -3513,7 +3641,7 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
             >
               <Redo2 />
             </button>
-            <i />
+            {!isMobile && <i />}
             <button
               type="button"
               disabled={exporting}
@@ -3550,17 +3678,6 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                 }
               >
                 {panelCollapsed ? <PanelRightOpen /> : <PanelRightClose />}
-              </button>
-            )}
-
-            {isMobile && (
-              <button
-                type="button"
-                className="od-btn-sm"
-                onClick={() => ctx.ui.openAiSidebar()}
-                aria-label={t("ai.openCopilot")}
-              >
-                <MessageSquare />
               </button>
             )}
           </div>
@@ -3693,7 +3810,9 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                               if (!seg.issueId) return;
                               e.stopPropagation();
                               setPanelTab("proofread");
-                              if (panelCollapsed && !isMobile) {
+                              if (isMobile) {
+                                setMobilePanelSheetOpen(true);
+                              } else if (panelCollapsed) {
                                 setPanelCollapsed(false);
                               }
                             }}
@@ -4645,179 +4764,270 @@ export const OfficialDocView: React.FC<PluginViewProps> = ({
                   </div>
                 </div>
               )}
+              {/* Mobile Floating Glass Pill: Preview/Edit Toggle + AI/Proofread Sheet Trigger */}
+              {isMobile && !mobilePanelSheetOpen && (
+                <div className="od-mobile-editor-dock">
+                  <div className="uo-mobile-glass-pill od-mobile-fab-pill">
+                    <button
+                      type="button"
+                      className="od-mobile-fab-mode"
+                      aria-pressed={formattedPreview}
+                      onClick={() => setFormattedPreview((v) => !v)}
+                    >
+                      {formattedPreview ? <Pencil /> : <Eye />}
+                      <span>
+                        {formattedPreview ? tr("编辑", "Edit") : tr("预览", "Preview")}
+                      </span>
+                    </button>
+                    <span className="od-mobile-pill-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="od-mobile-fab-ai"
+                      onClick={() => setMobilePanelSheetOpen(true)}
+                    >
+                      <Sparkles />
+                      <span>{tr("AI 润色 · 审校", "AI · Proofread")}</span>
+                      {visibleIssues.length > 0 && (
+                        <span className="od-mobile-fab-badge">
+                          {visibleIssues.length}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
-            <aside
-              className={`od-panel${
-                panelCollapsed && !isMobile ? " od-collapsed" : ""
-              }`}
-            >
-              <div className="od-tabs">
-                <button
-                  type="button"
-                  aria-pressed={panelTab === "write"}
-                  disabled={anyWriteBusy || aiProofreadBusy}
-                  onClick={() => setPanelTab("write")}
-                >
-                  <Feather />
-                  {t("toolbar.aiTab")}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={panelTab === "proofread"}
-                  disabled={anyWriteBusy || aiProofreadBusy}
-                  onClick={() => setPanelTab("proofread")}
-                >
-                  <ScanText />
-                  {t("toolbar.proofreadTab")}
-                  {visibleIssues.length > 0 && <span>{visibleIssues.length}</span>}
-                </button>
-              </div>
+            {(() => {
+              if (isMobile && !mobilePanelSheetOpen) return null;
 
-              {panelTab === "proofread" ? (
-                <ProofreadPanel
-                  key={activeDraft.id}
-                  issues={visibleIssues}
-                  placeholders={placeholders}
-                  localCount={localIssueCount}
-                  aiCount={aiIssueCount}
-                  ignoredCount={activeDraft.ignoredFingerprints.length}
-                  isEn={isEn}
-                  aiBusy={aiProofreadBusy}
-                  aiProgress={aiProofreadProgress}
-                  preset={proofreadPreset}
-                  consistencyCheck={consistencyCheck}
-                  lastRejectedCount={lastRejectedCount}
-                  onPresetChange={setProofreadPreset}
-                  onConsistencyChange={setConsistencyCheck}
-                  onRunAiCheck={() => void handleRunAiProofread()}
-                  onStopAiCheck={() => {
-                    userStoppedProofreadRef.current = true;
-                    proofreadAbortRef.current?.abort();
-                  }}
-                  onRecheck={handleRecheck}
-                  onBatchFixSafe={handleBatchFixSafe}
-                  onQuickFormat={() => handleApplyOfficialFormat()}
-                  onLocate={handleLocateIssue}
-                  onLocateSpan={(span) => handleLocateBodySpan(span)}
-                  onAccept={handleAcceptIssue}
-                  onIgnore={handleIgnoreIssue}
-                  onFillPlaceholder={handleFillPlaceholder}
-                />
-              ) : (
-                <AiWritePanel
-                  key={activeDraft.id}
-                  kind={activeDraft.kind}
-                  scopeKind={effectiveWriteScope.kind}
-                  scopeCharCount={effectiveScopeCharCount}
-                  selectionPreview={buildSelectionPreview(
-                    activeDraft.text,
-                    effectiveWriteScope.kind !== "full"
-                      ? effectiveWriteScope.range
-                      : null
+              const panelInner = (
+                <>
+                  {isMobile && (
+                    <div className="od-mobile-sheet-handle" aria-hidden="true" />
                   )}
-                  hasParagraphFallback={Boolean(paragraphRange)}
-                  canGenerate={Boolean(activeDraft.text.trim())}
-                  busy={writeBusy}
-                  followUpBusy={followUpBusy}
-                  toolBusy={toolBusy}
-                  action={writeAction}
-                  note={writeNote}
-                  streamingText={streamingText}
-                  candidateId={candidate?.id ?? null}
-                  candidateOriginal={candidate?.original ?? ""}
-                  candidateText={candidate ? candidate.output : null}
-                  candidateIsContinue={Boolean(candidate?.isContinue)}
-                  candidateActionLabel={
-                    candidate
-                      ? isEn
-                        ? ACTION_LABELS_EN[candidate.action]
-                        : ACTION_LABELS_ZH[candidate.action]
-                      : ""
-                  }
-                  titleCandidates={titleCandidates}
-                  summaryText={summaryText}
-                  isEn={isEn}
-                  onActionChange={(next) => {
-                    setWriteAction(next);
-                    setCandidate(null);
-                  }}
-                  onNoteChange={setWriteNote}
-                  onApplyPreset={(instruction) => {
-                    setWriteAction("revise");
-                    setWriteNote(instruction);
-                    setCandidate(null);
-                  }}
-                  onGenerate={() => void handleEditorAiWrite()}
-                  onStop={() => writeAbortRef.current?.abort()}
-                  onRetryCandidate={() => {
-                    if (!candidate) return;
-                    void handleEditorAiWrite(
-                      candidate.action,
-                      candidate.sourceRange,
-                      candidate.note
-                    );
-                  }}
-                  onFollowUp={(inst) => handleFollowUpCandidate(inst)}
-                  onCandidateChange={(next) =>
-                    setCandidate((prev) =>
-                      prev ? { ...prev, output: next } : prev
-                    )
-                  }
-                  onAcceptCandidate={handleAcceptCandidate}
-                  onDiscardCandidate={() => {
-                    setCandidate(null);
-                    ctx.ui.toast(t("toast.aiDiscarded"), "info");
-                  }}
-                  onClearSelection={() => {
-                    setSelection(null);
-                    setFloatAnchor(null);
-                  }}
-                  onToggleParagraphScope={() =>
-                    setPreferParagraphScope((v) => !v)
-                  }
-                  onGenerateTitles={() => void handleGenerateTitles()}
-                  onApplyTitleCandidate={(titleText) => {
-                    officialDocStore.updateActiveDraft(
-                      { title: titleText },
-                      { immediateHistory: true }
-                    );
-                    setTitleCandidates([]);
-                    ctx.ui.toast(
-                      tr("已将所选标题填入公文标题栏。", "Applied selected title."),
-                      "success"
-                    );
-                  }}
-                  onDismissTitles={() => setTitleCandidates([])}
-                  onGenerateSummary={() => void handleGenerateSummary()}
-                  onCopySummary={() => {
-                    if (!summaryText) return;
-                    void navigator.clipboard?.writeText(summaryText).then(
-                      () =>
-                        ctx.ui.toast(
-                          tr("已复制公文摘要到剪贴板。", "Summary copied to clipboard."),
-                          "success"
-                        ),
-                      () =>
-                        ctx.ui.toast(
-                          tr("复制失败，请手动选中复制。", "Copy failed; please copy manually."),
-                          "warning"
+                  <div className="od-tabs">
+                    <button
+                      type="button"
+                      aria-pressed={panelTab === "write"}
+                      disabled={anyWriteBusy || aiProofreadBusy}
+                      onClick={() => setPanelTab("write")}
+                    >
+                      <Feather />
+                      {t("toolbar.aiTab")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={panelTab === "proofread"}
+                      disabled={anyWriteBusy || aiProofreadBusy}
+                      onClick={() => setPanelTab("proofread")}
+                    >
+                      <ScanText />
+                      {t("toolbar.proofreadTab")}
+                      {visibleIssues.length > 0 && <span>{visibleIssues.length}</span>}
+                    </button>
+                    {isMobile && (
+                      <>
+                        <span className="od-grow" />
+                        <button
+                          type="button"
+                          className="od-mobile-sheet-close"
+                          aria-label={tr("关闭面板", "Close panel")}
+                          onClick={() => setMobilePanelSheetOpen(false)}
+                        >
+                          <X />
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {panelTab === "proofread" ? (
+                    <ProofreadPanel
+                      key={activeDraft.id}
+                      issues={visibleIssues}
+                      placeholders={placeholders}
+                      localCount={localIssueCount}
+                      aiCount={aiIssueCount}
+                      ignoredCount={activeDraft.ignoredFingerprints.length}
+                      isEn={isEn}
+                      aiBusy={aiProofreadBusy}
+                      aiProgress={aiProofreadProgress}
+                      preset={proofreadPreset}
+                      consistencyCheck={consistencyCheck}
+                      lastRejectedCount={lastRejectedCount}
+                      onPresetChange={setProofreadPreset}
+                      onConsistencyChange={setConsistencyCheck}
+                      onRunAiCheck={() => void handleRunAiProofread()}
+                      onStopAiCheck={() => {
+                        userStoppedProofreadRef.current = true;
+                        proofreadAbortRef.current?.abort();
+                      }}
+                      onRecheck={handleRecheck}
+                      onBatchFixSafe={handleBatchFixSafe}
+                      onQuickFormat={() => handleApplyOfficialFormat()}
+                      onLocate={(issue) => {
+                        if (isMobile) setMobilePanelSheetOpen(false);
+                        handleLocateIssue(issue);
+                      }}
+                      onLocateSpan={(span) => {
+                        if (isMobile) setMobilePanelSheetOpen(false);
+                        handleLocateBodySpan(span);
+                      }}
+                      onAccept={handleAcceptIssue}
+                      onIgnore={handleIgnoreIssue}
+                      onFillPlaceholder={handleFillPlaceholder}
+                    />
+                  ) : (
+                    <AiWritePanel
+                      key={activeDraft.id}
+                      kind={activeDraft.kind}
+                      scopeKind={effectiveWriteScope.kind}
+                      scopeCharCount={effectiveScopeCharCount}
+                      selectionPreview={buildSelectionPreview(
+                        activeDraft.text,
+                        effectiveWriteScope.kind !== "full"
+                          ? effectiveWriteScope.range
+                          : null
+                      )}
+                      hasParagraphFallback={Boolean(paragraphRange)}
+                      canGenerate={Boolean(activeDraft.text.trim())}
+                      busy={writeBusy}
+                      followUpBusy={followUpBusy}
+                      toolBusy={toolBusy}
+                      action={writeAction}
+                      note={writeNote}
+                      streamingText={streamingText}
+                      candidateId={candidate?.id ?? null}
+                      candidateOriginal={candidate?.original ?? ""}
+                      candidateText={candidate ? candidate.output : null}
+                      candidateIsContinue={Boolean(candidate?.isContinue)}
+                      candidateActionLabel={
+                        candidate
+                          ? isEn
+                            ? ACTION_LABELS_EN[candidate.action]
+                            : ACTION_LABELS_ZH[candidate.action]
+                          : ""
+                      }
+                      titleCandidates={titleCandidates}
+                      summaryText={summaryText}
+                      isEn={isEn}
+                      onActionChange={(next) => {
+                        setWriteAction(next);
+                        setCandidate(null);
+                      }}
+                      onNoteChange={setWriteNote}
+                      onApplyPreset={(instruction) => {
+                        setWriteAction("revise");
+                        setWriteNote(instruction);
+                        setCandidate(null);
+                      }}
+                      onGenerate={() => void handleEditorAiWrite()}
+                      onStop={() => writeAbortRef.current?.abort()}
+                      onRetryCandidate={() => {
+                        if (!candidate) return;
+                        void handleEditorAiWrite(
+                          candidate.action,
+                          candidate.sourceRange,
+                          candidate.note
+                        );
+                      }}
+                      onFollowUp={(inst) => handleFollowUpCandidate(inst)}
+                      onCandidateChange={(next) =>
+                        setCandidate((prev) =>
+                          prev ? { ...prev, output: next } : prev
                         )
-                    );
-                  }}
-                  onDismissSummary={() => setSummaryText(null)}
-                  onOpenCopilot={() => {
-                    ctx.ui.openAiSidebar(
-                      t("ai.polishPrompt", {
-                        type: kindLabel(activeDraft.kind),
-                        title: activeDraft.title || kindLabel(activeDraft.kind),
-                      })
-                    );
-                    ctx.ui.toast(t("toast.aiCopilotOpened"), "info");
-                  }}
-                />
-              )}
-            </aside>
+                      }
+                      onAcceptCandidate={handleAcceptCandidate}
+                      onDiscardCandidate={() => {
+                        setCandidate(null);
+                        ctx.ui.toast(t("toast.aiDiscarded"), "info");
+                      }}
+                      onClearSelection={() => {
+                        setSelection(null);
+                        setFloatAnchor(null);
+                      }}
+                      onToggleParagraphScope={() =>
+                        setPreferParagraphScope((v) => !v)
+                      }
+                      onGenerateTitles={() => void handleGenerateTitles()}
+                      onApplyTitleCandidate={(titleText) => {
+                        officialDocStore.updateActiveDraft(
+                          { title: titleText },
+                          { immediateHistory: true }
+                        );
+                        setTitleCandidates([]);
+                        ctx.ui.toast(
+                          tr("已将所选标题填入公文标题栏。", "Applied selected title."),
+                          "success"
+                        );
+                      }}
+                      onDismissTitles={() => setTitleCandidates([])}
+                      onGenerateSummary={() => void handleGenerateSummary()}
+                      onCopySummary={() => {
+                        if (!summaryText) return;
+                        void navigator.clipboard?.writeText(summaryText).then(
+                          () =>
+                            ctx.ui.toast(
+                              tr("已复制公文摘要到剪贴板。", "Summary copied to clipboard."),
+                              "success"
+                            ),
+                          () =>
+                            ctx.ui.toast(
+                              tr("复制失败，请手动选中复制。", "Copy failed; please copy manually."),
+                              "warning"
+                            )
+                        );
+                      }}
+                      onDismissSummary={() => setSummaryText(null)}
+                      onOpenCopilot={() => {
+                        if (isMobile) setMobilePanelSheetOpen(false);
+                        ctx.ui.openAiSidebar(
+                          t("ai.polishPrompt", {
+                            type: kindLabel(activeDraft.kind),
+                            title: activeDraft.title || kindLabel(activeDraft.kind),
+                          })
+                        );
+                        ctx.ui.toast(t("toast.aiCopilotOpened"), "info");
+                      }}
+                    />
+                  )}
+                </>
+              );
+
+              if (isMobile) {
+                if (typeof document === "undefined") return null;
+                return createPortal(
+                  <div
+                    className="od-root od-is-mobile od-mobile-sheet-backdrop"
+                    data-od-font-profile={activeFormatStyle.fontProfile}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={
+                      panelTab === "proofread"
+                        ? t("toolbar.proofreadTab")
+                        : t("toolbar.aiTab")
+                    }
+                    onClick={() => setMobilePanelSheetOpen(false)}
+                  >
+                    <aside
+                      className="od-panel od-mobile-panel-sheet"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {panelInner}
+                    </aside>
+                  </div>,
+                  document.body
+                );
+              }
+
+              return (
+                <aside
+                  className={`od-panel${panelCollapsed ? " od-collapsed" : ""}`}
+                >
+                  {panelInner}
+                </aside>
+              );
+            })()}
           </div>
 
           {/* 划词轻量悬浮动作条（Portal 到 body，不受纸面滚动裁切） */}

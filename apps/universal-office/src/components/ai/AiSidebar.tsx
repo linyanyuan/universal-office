@@ -478,8 +478,8 @@ function MessageItem({
         }}
         className={
           isMobile
-            ? "self-end max-w-[88%] rounded-xl rounded-br-sm px-3.5 py-2.5 bg-[#F3F4F6] dark:bg-[#22252B] text-[#111315] dark:text-[#F5F6F8] border border-black/[0.06] dark:border-white/[0.08] leading-[1.6] whitespace-pre-wrap break-words"
-            : "self-end max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 bg-[#EFF4FF] dark:bg-dark-secondary-container text-light-on-surface dark:text-dark-on-surface leading-[1.6] whitespace-pre-wrap break-words"
+            ? "self-end max-w-[88%] rounded-xl rounded-br-sm px-3.5 py-2.5 bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant leading-[1.6] whitespace-pre-wrap break-words"
+            : "self-end max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-surface dark:text-dark-on-surface leading-[1.6] whitespace-pre-wrap break-words"
         }
       >
         {msg.content}
@@ -521,7 +521,7 @@ function MessageItem({
                     )
                   }
                   title={t("ai.skillPreviewTooltip")}
-                  className="inline-flex self-start items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EFF6FF] dark:bg-dark-secondary-container border border-office-blue/20 dark:border-dark-primary/30 hover:border-office-blue/50 text-[11.5px] text-office-blue dark:text-dark-primary font-medium whitespace-nowrap shrink-0 transition-colors"
+                  className="inline-flex self-start items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container border border-office-blue/20 dark:border-dark-primary/30 hover:border-office-blue/50 text-[11.5px] text-office-blue dark:text-dark-primary font-medium whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Zap className="w-3 h-3 shrink-0" />
                   <span>{t("ai.skillLoaded", { name: skill.name })}</span>
@@ -1955,7 +1955,7 @@ export function AiSidebar() {
       onDrop={(e) => void handleComposerDrop(e)}
       className={
         isMobile
-          ? "relative w-full h-full flex-1 min-h-0 flex flex-col border-l-0 bg-white dark:bg-[#0D0E10]"
+          ? "relative w-full h-full flex-1 min-h-0 flex flex-col border-l-0 bg-light-surface dark:bg-dark-surface"
           : "relative shrink-0 flex flex-col border-l border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface"
       }
     >
@@ -1973,7 +1973,7 @@ export function AiSidebar() {
       {/* Full-Panel Drag-and-Drop Overlay Ring (supports both Tauri native drag & browser HTML5 drop) */}
       {isDraggingFiles && (
         <div className="absolute inset-2 z-50 rounded-2xl border-2 border-dashed border-office-blue bg-light-surface/90 dark:bg-dark-surface/90 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 pointer-events-none">
-          <div className="w-10 h-10 rounded-xl bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary flex items-center justify-center">
+          <div className="w-10 h-10 rounded-xl bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary flex items-center justify-center">
             <Upload className="w-5 h-5" />
           </div>
           <span className="text-[12.5px] font-medium text-office-blue dark:text-dark-primary">
@@ -1987,7 +1987,7 @@ export function AiSidebar() {
         ref={headerRef}
         className={
           isMobile
-            ? "shrink-0 h-12 px-3 bg-white dark:bg-[#0D0E10] border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-2 relative"
+            ? "shrink-0 h-12 px-3 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 relative"
             : "h-[46px] shrink-0 px-3 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant/80 dark:border-dark-outline-variant flex items-center justify-between gap-2 relative"
         }
       >
@@ -2026,7 +2026,7 @@ export function AiSidebar() {
                   ? t("ai.offlineDemoTooltip")
                   : t("ai.configKeyTooltip")
               }
-              className="px-1.5 py-0.5 rounded-md bg-[#EFF6FF] dark:bg-dark-secondary-container border border-office-blue/20 dark:border-dark-primary/30 hover:border-office-blue text-[10px] font-mono text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0 transition-colors"
+              className="px-1.5 py-0.5 rounded-md bg-light-secondary-container dark:bg-dark-secondary-container border border-office-blue/20 dark:border-dark-primary/30 hover:border-office-blue text-[10px] font-mono text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0 transition-colors"
             >
               {allowOfflineDemoMode ? t("ai.offlineDemoBadge") : t("ai.configKeyBadge")}
             </button>
@@ -2042,7 +2042,7 @@ export function AiSidebar() {
             aria-label={t("ai.newChat")}
             className={
               isMobile
-                ? "w-8 h-8 rounded-full flex items-center justify-center text-[#525866] dark:text-[#A1A7B3] hover:bg-[#F3F5F8] dark:hover:bg-[#1D2026] transition-colors"
+                ? "w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
                 : "w-7 h-7 rounded-md flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
             }
           >
@@ -2062,12 +2062,12 @@ export function AiSidebar() {
               isMobile
                 ? `w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     historyOpen
-                      ? "bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA]"
-                      : "text-[#525866] dark:text-[#A1A7B3] hover:bg-[#F3F5F8] dark:hover:bg-[#1D2026]"
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
                   }`
                 : `w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
                     historyOpen
-                      ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                       : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
                   }`
             }
@@ -2088,12 +2088,12 @@ export function AiSidebar() {
               isMobile
                 ? `w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     moreOpen
-                      ? "bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA]"
-                      : "text-[#525866] dark:text-[#A1A7B3] hover:bg-[#F3F5F8] dark:hover:bg-[#1D2026]"
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
                   }`
                 : `w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
                     moreOpen
-                      ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                       : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
                   }`
             }
@@ -2108,7 +2108,7 @@ export function AiSidebar() {
             aria-label={isMobile ? t("mobile.closeSheet") : t("ai.collapsePanel")}
             className={
               isMobile
-                ? "w-8 h-8 rounded-full bg-[#F3F5F8] dark:bg-[#1D2026] flex items-center justify-center text-[#525866] dark:text-[#A1A7B3] active:opacity-80 transition-opacity"
+                ? "w-8 h-8 rounded-full bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:opacity-80 transition-opacity"
                 : "w-7 h-7 rounded-md flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
             }
           >
@@ -2202,7 +2202,7 @@ export function AiSidebar() {
               <button
                 type="button"
                 onClick={handleNewChat}
-                className="h-7 px-2.5 rounded-full bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/20 dark:border-dark-primary/30 hover:border-office-blue/50 text-[11.5px] font-medium whitespace-nowrap shrink-0 transition-colors"
+                className="h-7 px-2.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/20 dark:border-dark-primary/30 hover:border-office-blue/50 text-[11.5px] font-medium whitespace-nowrap shrink-0 transition-colors"
               >
                 {t("ai.newShort")}
               </button>
@@ -2232,7 +2232,7 @@ export function AiSidebar() {
                           key={s.id}
                           className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg transition-colors ${
                             isCurrent
-                              ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                              ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                               : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
                           }`}
                         >
@@ -2344,15 +2344,11 @@ export function AiSidebar() {
       {/* Conversation Stream */}
       <div
         ref={scrollRef}
-        className={`flex-1 overflow-y-auto px-3.5 py-3.5 flex flex-col gap-4 selectable-text ${
-          isMobile
-            ? "bg-white dark:bg-[#0D0E10]"
-            : "bg-light-surface dark:bg-dark-surface"
-        }`}
+        className="flex-1 overflow-y-auto px-3.5 py-3.5 flex flex-col gap-4 selectable-text bg-light-surface dark:bg-dark-surface"
       >
         {!activeSession || activeSession.messages.length === 0 ? (
           <div className="my-auto py-6 px-2 flex flex-col items-center text-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#EFF6FF] dark:bg-dark-secondary-container border border-office-blue/15 dark:border-dark-primary/25 text-office-blue dark:text-dark-primary flex items-center justify-center">
+            <div className="w-10 h-10 rounded-xl bg-light-secondary-container dark:bg-dark-secondary-container border border-office-blue/15 dark:border-dark-primary/25 text-office-blue dark:text-dark-primary flex items-center justify-center">
               <Bot className="w-5 h-5" />
             </div>
             <div className="text-body-sm font-semibold text-light-on-surface dark:text-dark-on-surface">
@@ -2393,7 +2389,7 @@ export function AiSidebar() {
                   type="button"
                   disabled={isStreaming}
                   onClick={() => void agentRuntime.sendMessage(action.prompt)}
-                  className="w-full px-3 py-2.5 rounded-xl text-left bg-light-surface dark:bg-dark-surface border border-light-outline-variant/85 dark:border-dark-outline-variant hover:border-office-blue/50 hover:bg-[#F8FAFF] dark:hover:bg-dark-surface-container-low shadow-[0_1px_2px_rgba(15,23,42,0.03)] disabled:opacity-50 transition-all flex flex-col gap-0.5"
+                  className="w-full px-3 py-2.5 rounded-xl text-left bg-light-surface dark:bg-dark-surface border border-light-outline-variant/85 dark:border-dark-outline-variant hover:border-office-blue/50 hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low shadow-[0_1px_2px_rgba(15,23,42,0.03)] disabled:opacity-50 transition-all flex flex-col gap-0.5"
                 >
                   <span className="text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface">
                     {action.label}
@@ -2445,11 +2441,7 @@ export function AiSidebar() {
       {/* Redesigned Floating Composer Area */}
       <div
         ref={composerContainerRef}
-        className={`px-3 pb-3 pt-1.5 relative ${
-          isMobile
-            ? "bg-white dark:bg-[#0D0E10]"
-            : "bg-light-surface dark:bg-dark-surface"
-        }`}
+        className="px-3 pb-3 pt-1.5 relative bg-light-surface dark:bg-dark-surface"
       >
         {/* Collapsible Context-Aware Quick Actions Strip (accessible anytime) */}
         {activeSession && activeSession.messages.length > 0 && (
@@ -2600,7 +2592,7 @@ export function AiSidebar() {
                               onClick={() => handleSelectSlashItem(item)}
                               className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                                 active
-                                  ? "bg-[#EFF6FF] dark:bg-dark-secondary-container"
+                                  ? "bg-light-secondary-container dark:bg-dark-secondary-container"
                                   : "hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
                               }`}
                             >
@@ -2643,13 +2635,13 @@ export function AiSidebar() {
                               onClick={() => handleSelectSlashItem(item)}
                               className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
                                 active
-                                  ? "bg-[#EFF6FF] dark:bg-dark-secondary-container"
+                                  ? "bg-light-secondary-container dark:bg-dark-secondary-container"
                                   : "hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
                               }`}
                             >
                               <span className="flex items-center gap-1.5 min-w-0">
                                 {isMobile ? (
-                                  <MessageSquare className="w-3.5 h-3.5 text-[#1A56DB] dark:text-dark-primary shrink-0" />
+                                  <MessageSquare className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
                                 ) : (
                                   <Sparkles className="w-3.5 h-3.5 text-office-blue dark:text-dark-primary shrink-0" />
                                 )}
@@ -2662,7 +2654,13 @@ export function AiSidebar() {
                                   </span>
                                 </span>
                               </span>
-                              <span className="text-[10px] font-mono whitespace-nowrap shrink-0 text-light-outline">
+                              <span
+                                className={`text-[10px] font-mono whitespace-nowrap shrink-0 ${
+                                  active
+                                    ? "text-light-on-secondary-container dark:text-dark-on-secondary-container"
+                                    : "text-light-outline dark:text-dark-outline"
+                                }`}
+                              >
                                 {item.badge}
                               </span>
                             </button>
@@ -2815,7 +2813,7 @@ export function AiSidebar() {
                             onClick={() => attachContextItem(item.contextRef)}
                             className={`w-full px-2 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between gap-2 transition-colors ${
                               isActive
-                                ? "bg-[#EFF6FF] dark:bg-dark-secondary-container"
+                                ? "bg-light-secondary-container dark:bg-dark-secondary-container"
                                 : "hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
                             }`}
                           >
@@ -2840,7 +2838,13 @@ export function AiSidebar() {
                                 )}
                               </span>
                             </span>
-                            <span className="flex items-center gap-1 font-mono text-[10px] text-light-outline whitespace-nowrap shrink-0">
+                            <span
+                              className={`flex items-center gap-1 font-mono text-[10px] whitespace-nowrap shrink-0 ${
+                                isActive
+                                  ? "text-light-on-secondary-container dark:text-dark-on-secondary-container"
+                                  : "text-light-outline dark:text-dark-outline"
+                              }`}
+                            >
                               {isAttached && (
                                 <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                               )}
@@ -2866,7 +2870,7 @@ export function AiSidebar() {
         <div
           className={
             isMobile
-              ? "rounded-2xl border border-black/[0.06] dark:border-white/[0.08] bg-[#F3F5F8] dark:bg-[#1D2026] focus-within:border-[#1A56DB] focus-within:ring-2 focus-within:ring-[#1A56DB]/15 transition-all flex flex-col"
+              ? "rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low focus-within:border-office-blue dark:focus-within:border-dark-primary focus-within:ring-2 focus-within:ring-office-blue/15 dark:focus-within:ring-dark-primary/15 transition-all flex flex-col"
               : "rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low shadow-[0_2px_12px_rgba(15,23,42,0.05)] focus-within:border-office-blue focus-within:ring-2 focus-within:ring-office-blue/15 transition-all flex flex-col"
           }
         >
@@ -2877,7 +2881,7 @@ export function AiSidebar() {
                 (attachActiveContext ? (
                   <span
                     title={t("ai.contextCurrent", { title: activeContext.title })}
-                    className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border text-[11px] whitespace-nowrap shrink-0 bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border-office-blue/25 dark:border-dark-primary/35"
+                    className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border text-[11px] whitespace-nowrap shrink-0 bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border-office-blue/25 dark:border-dark-primary/35"
                   >
                     <FileText className="w-3 h-3 shrink-0" />
                     <span className="truncate max-w-[180px] font-medium">
@@ -3086,7 +3090,7 @@ export function AiSidebar() {
                 aria-label={t("ai.addContextAria")}
                 className={`w-[26px] h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                   addMenuOpen
-                    ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
@@ -3111,7 +3115,7 @@ export function AiSidebar() {
                 aria-label={t("ai.mentionAria")}
                 className={`w-[26px] h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                   mentionOpen
-                    ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
@@ -3132,7 +3136,7 @@ export function AiSidebar() {
                   compactComposerLabels ? "px-1.5" : "px-2"
                 } rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap border ${
                   forceVaultSearch
-                    ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border-office-blue/20 dark:border-dark-primary/30"
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border-office-blue/20 dark:border-dark-primary/30"
                     : "border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
@@ -3156,7 +3160,7 @@ export function AiSidebar() {
                   compactComposerLabels ? "px-1.5" : "px-2"
                 } rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap border ${
                   chatSettings.enableThinking
-                    ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border-office-blue/20 dark:border-dark-primary/30"
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border-office-blue/20 dark:border-dark-primary/30"
                     : "border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 }`}
               >
@@ -3271,7 +3275,7 @@ export function AiSidebar() {
                                 }}
                                 className={`w-full px-2 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between gap-2 transition-colors ${
                                   isSelected
-                                    ? "bg-[#EFF6FF] dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
+                                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-medium"
                                     : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
                                 }`}
                               >
@@ -3315,7 +3319,7 @@ export function AiSidebar() {
                   title={sendShortcutLabel}
                   className={
                     isMobile
-                      ? "w-7 h-7 rounded-lg bg-[#1A56DB] text-white flex items-center justify-center hover:opacity-90 disabled:opacity-35 shrink-0 transition-all"
+                      ? "w-7 h-7 rounded-lg bg-office-blue text-white flex items-center justify-center hover:opacity-90 disabled:opacity-35 shrink-0 transition-all"
                       : "w-7 h-7 rounded-lg bg-office-blue text-white flex items-center justify-center shadow-[0_1px_3px_rgba(37,99,235,0.3)] hover:bg-office-blue-soft disabled:opacity-35 disabled:shadow-none shrink-0 transition-all"
                   }
                 >

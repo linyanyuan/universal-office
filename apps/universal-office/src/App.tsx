@@ -735,9 +735,25 @@ export function App() {
         }
         return true;
       }
-      if (ws.mobileImmersive) {
-        pluginRuntime.emitEvent("host:mobile-back", {});
-        return true;
+      if (layoutMode === "mobile" && (ws.mobileImmersive || ws.activeView === "plugin")) {
+        const resolvedPluginId =
+          ws.activeView === "plugin"
+            ? ws.activePluginId ??
+              pluginRuntime.getEnabledPluginIds()[0] ??
+              "com.uoffice.notes"
+            : null;
+        const backPayload = {
+          handled: false,
+          activePluginId: resolvedPluginId,
+        };
+        pluginRuntime.emitEvent("host:mobile-back", backPayload);
+        if (backPayload.handled) {
+          return true;
+        }
+        if (ws.mobileImmersive) {
+          ws.setMobileImmersive(false);
+          return true;
+        }
       }
       return false;
     };
@@ -1059,9 +1075,17 @@ export function App() {
     preferences.actionRingMiddleClick,
   ]);
 
+  const activeTargetPluginId =
+    activeView === "plugin"
+      ? activePluginId ??
+        pluginRuntime.getEnabledPluginIds()[0] ??
+        "com.uoffice.notes"
+      : null;
+
   // Blur focus inside a hidden keep-alive tab so keystrokes never leak into background inputs,
-  // and notify keep-alive plugins immediately so document.body portals (bubbles/popovers) dismiss.
+  // and notify keep-alive plugins once mounted so portals dismiss and active/immersive state syncs.
   useEffect(() => {
+    if (booting) return;
     const activeEl = document.activeElement;
     if (
       activeEl instanceof HTMLElement &&
@@ -1071,22 +1095,15 @@ export function App() {
     }
     pluginRuntime.emitEvent("host:active-view-changed", {
       activeView,
-      activePluginId: activeView === "plugin" ? activePluginId : null,
+      activePluginId: activeTargetPluginId,
       activeTabId,
     });
-  }, [activeTabId, activeView, activePluginId]);
+  }, [booting, activeTabId, activeView, activeTargetPluginId]);
 
   const hasMarketplaceMounted =
     openTabs.some((t) => t.kind === "marketplace") || activeView === "marketplace";
   const hasSettingsMounted =
     openTabs.some((t) => t.kind === "settings") || activeView === "settings";
-
-  const activeTargetPluginId =
-    activeView === "plugin"
-      ? activePluginId ??
-        pluginRuntime.getEnabledPluginIds()[0] ??
-        "com.uoffice.notes"
-      : null;
 
   const mountedPluginSlots: Array<{
     pluginId: string;

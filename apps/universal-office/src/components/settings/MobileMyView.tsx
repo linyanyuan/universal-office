@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import {
   ArrowUpCircle,
   Blocks,
+  Check,
   ChevronRight,
   Cloud,
   CloudOff,
@@ -18,10 +19,27 @@ import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useIsAndroid } from "@/hooks/useLayoutMode";
 import { useT } from "@/i18n";
 import { usePluginStore, type CatalogPluginItem } from "@/stores/pluginStore";
-import { useSettingsStore } from "@/stores/settingsStore";
+import { useSettingsStore, type AccentColor } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
 import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+
+const ACCENT_SWATCHES: {
+  value: AccentColor;
+  swatchHex: string;
+  labelKey:
+    | "settings.appearance.accentBlue"
+    | "settings.appearance.accentEmerald"
+    | "settings.appearance.accentIndigo"
+    | "settings.appearance.accentAmber"
+    | "settings.appearance.accentSlate";
+}[] = [
+  { value: "blue", swatchHex: "#2563EB", labelKey: "settings.appearance.accentBlue" },
+  { value: "emerald", swatchHex: "#0F766E", labelKey: "settings.appearance.accentEmerald" },
+  { value: "indigo", swatchHex: "#4338CA", labelKey: "settings.appearance.accentIndigo" },
+  { value: "amber", swatchHex: "#B45309", labelKey: "settings.appearance.accentAmber" },
+  { value: "slate", swatchHex: "#334155", labelKey: "settings.appearance.accentSlate" },
+];
 
 interface HubRowProps {
   icon: ReactNode;
@@ -38,18 +56,18 @@ function HubRow({ icon, title, subtitle, value, disabled, onClick }: HubRowProps
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-[#0D0E10] active:bg-[#F3F5F8] dark:active:bg-[#1D2026] disabled:opacity-65 transition-colors text-left"
+      className="relative w-full px-4 py-3.5 flex items-center justify-between gap-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70 disabled:opacity-65 transition-colors text-left after:content-[''] after:absolute after:bottom-0 after:left-[56px] after:right-4 after:h-px after:bg-light-outline-variant dark:after:bg-dark-outline-variant last:after:hidden"
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
-        <span className="w-8 h-8 rounded-lg bg-[#F3F5F8] dark:bg-[#1D2026] text-[#525866] dark:text-[#A1A7B3] flex items-center justify-center shrink-0">
+        <span className="w-8 h-8 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-center shrink-0">
           {icon}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-[14.5px] leading-[20px] font-medium text-[#111315] dark:text-[#F5F6F8] truncate">
+          <div className="text-[14.5px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
             {title}
           </div>
           {subtitle && (
-            <div className="text-[12px] leading-[17px] text-[#8D94A2] dark:text-[#707786] truncate mt-0.5">
+            <div className="text-[12px] leading-[17px] text-light-outline dark:text-dark-outline truncate mt-0.5">
               {subtitle}
             </div>
           )}
@@ -58,13 +76,13 @@ function HubRow({ icon, title, subtitle, value, disabled, onClick }: HubRowProps
 
       <div className="flex items-center gap-1.5 shrink-0">
         {typeof value === "string" ? (
-          <span className="text-[12.5px] text-[#8D94A2] dark:text-[#707786] whitespace-nowrap uo-tabular">
+          <span className="text-[12.5px] text-light-outline dark:text-dark-outline whitespace-nowrap uo-tabular">
             {value}
           </span>
         ) : (
           value
         )}
-        <ChevronRight className="w-4 h-4 text-[#8D94A2] dark:text-[#707786] shrink-0" />
+        <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
       </div>
     </button>
   );
@@ -75,6 +93,10 @@ export function MobileMyView() {
   const isAndroid = useIsAndroid();
 
   const theme = useSettingsStore((s) => s.theme);
+  const lightPalette = useSettingsStore((s) => s.preferences.lightPalette);
+  const accentColor = useSettingsStore((s) => s.preferences.accentColor);
+  const activeThemeRef = useSettingsStore((s) => s.preferences.activeThemeRef);
+  const keepCustomAccent = useSettingsStore((s) => s.preferences.keepCustomAccent);
   const mobileReadingFont = useSettingsStore(
     (s) => s.preferences.mobileReadingFont
   );
@@ -178,6 +200,62 @@ export function MobileMyView() {
     );
   };
 
+  const hasCustomTheme = Boolean(activeThemeRef);
+  const isPureWhiteActive =
+    !hasCustomTheme && theme === "light" && lightPalette !== "eyecare";
+  const isEyecareActive =
+    !hasCustomTheme && theme === "light" && lightPalette === "eyecare";
+  const isDarkActive = !hasCustomTheme && theme === "dark";
+
+  const handleSelectSurface = (mode: "paper" | "eyecare" | "dark") => {
+    if (
+      !hasCustomTheme &&
+      ((mode === "paper" && isPureWhiteActive) ||
+        (mode === "eyecare" && isEyecareActive) ||
+        (mode === "dark" && isDarkActive))
+    ) {
+      return;
+    }
+    const clearCustom = hasCustomTheme
+      ? {
+          activeThemeRef: null,
+          bootThemeVars: null,
+          bootThemeArtwork: null,
+          keepCustomAccent: false,
+        }
+      : {};
+    if (mode === "paper") {
+      updatePreferences({
+        ...clearCustom,
+        themePreference: "light",
+        lightPalette: "paper",
+      });
+    } else if (mode === "eyecare") {
+      updatePreferences({
+        ...clearCustom,
+        themePreference: "light",
+        lightPalette: "eyecare",
+      });
+    } else {
+      updatePreferences({
+        ...clearCustom,
+        themePreference: "dark",
+      });
+    }
+  };
+
+  const handleSelectAccent = (nextAccent: AccentColor) => {
+    if (hasCustomTheme && keepCustomAccent && accentColor === nextAccent) {
+      updatePreferences({ keepCustomAccent: false });
+      return;
+    }
+    updatePreferences(
+      hasCustomTheme
+        ? { accentColor: nextAccent, keepCustomAccent: true }
+        : { accentColor: nextAccent }
+    );
+  };
+
   const localeShortLabel = locale === "en-US" ? "English" : "简体中文";
   const appVersion = systemInfo.appVersion || "0.3.2";
   const hasUpdateBadge =
@@ -204,7 +282,7 @@ export function MobileMyView() {
   })();
 
   const updateRowValue: ReactNode = hasUpdateBadge ? (
-    <span className="px-2 py-0.5 rounded-full bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA] text-[11.5px] font-medium whitespace-nowrap">
+    <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11.5px] font-medium whitespace-nowrap">
       {t("mobile.myRowUpdateNewBadge")}
     </span>
   ) : isCheckingUpdates ? (
@@ -223,116 +301,132 @@ export function MobileMyView() {
   };
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-white dark:bg-[#0D0E10] text-[#111315] dark:text-[#F5F6F8]">
-      <div className="flex-1 min-h-0 overflow-y-auto pt-[env(safe-area-inset-top,0px)] pb-8">
-        {/* Top Header */}
-        <header className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
-          <h1 className="text-[26px] leading-[32px] font-bold tracking-[-0.02em] text-[#111315] dark:text-[#F5F6F8]">
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-transparent text-light-on-surface dark:text-dark-on-surface">
+      <div className="flex-1 min-h-0 overflow-y-auto pt-[env(safe-area-inset-top,0px)] uo-mobile-dock-pad">
+        {/* Editorial Top Header */}
+        <header className="px-4 pt-4 pb-3 flex items-center justify-between gap-3">
+          <h1 className="text-[26px] leading-[32px] font-bold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
             {t("mobile.myTitle")}
           </h1>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[12px] text-[#8D94A2] dark:text-[#707786] uo-tabular">
-              Universal Office {systemInfo.appVersion || "0.3.2"}
+            <span className="px-2.5 py-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant uo-tabular">
+              v{appVersion}
             </span>
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
               aria-label={t("mobile.openSearch")}
-              className="w-9 h-9 rounded-full flex items-center justify-center text-[#525866] dark:text-[#A1A7B3] hover:bg-[#F3F5F8] dark:hover:bg-[#1D2026] active:bg-[#E9EDF3] dark:active:bg-[#252932] transition-colors"
+              className="uo-mobile-glass-pill w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:scale-95 transition-transform"
             >
-              <Search className="w-[18px] h-[18px]" />
+              <Search className="w-[17px] h-[17px]" />
             </button>
           </div>
         </header>
 
-        {/* Pure-White Sync Strip */}
-        <div className="px-5 mt-1">
-          <div className="rounded-2xl bg-white dark:bg-[#121417] border border-black/[0.12] dark:border-white/[0.14] p-4 flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileSettingsSection("sync")}
-              className="flex items-center gap-3 min-w-0 flex-1 text-left"
-            >
-              <span className="w-10 h-10 rounded-xl bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
-                {syncStatus.syncing ? (
-                  <RefreshCw className="w-[18px] h-[18px] animate-spin" />
-                ) : syncEnabled ? (
-                  <Cloud className="w-[18px] h-[18px]" />
-                ) : (
-                  <CloudOff className="w-[18px] h-[18px]" />
-                )}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      syncEnabled && !syncError
-                        ? "bg-[#12883E] dark:bg-[#4ADE80]"
-                        : "bg-[#D97706] dark:bg-[#FBBF24]"
-                    }`}
-                  />
-                  <span className="text-[14px] leading-[20px] font-semibold text-[#111315] dark:text-[#F5F6F8] truncate">
-                    {syncTitle}
-                  </span>
-                </div>
-                <div className="text-[12px] leading-[17px] text-[#525866] dark:text-[#A1A7B3] truncate mt-0.5">
-                  {syncSubtitle}
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              disabled={syncStatus.syncing}
-              onClick={handleSyncStripAction}
-              className="h-8 px-3.5 rounded-full bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA] border border-[#1A56DB]/15 dark:border-[#60A5FA]/25 text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 active:opacity-80 disabled:opacity-60 transition-opacity"
-            >
+        {/* Sync Status Inset Card */}
+        <div className="uo-mobile-inset-card mx-3.5 p-3.5 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setMobileSettingsSection("sync")}
+            className="flex items-center gap-3 min-w-0 flex-1 text-left"
+          >
+            <span className="w-10 h-10 rounded-xl bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0">
               {syncStatus.syncing ? (
-                <span>{t("mobile.syncBtnSyncing")}</span>
+                <RefreshCw className="w-[18px] h-[18px] animate-spin" />
+              ) : syncEnabled ? (
+                <Cloud className="w-[18px] h-[18px]" />
               ) : (
-                <span>{t("mobile.syncBtn")}</span>
+                <CloudOff className="w-[18px] h-[18px]" />
               )}
-            </button>
-          </div>
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    syncEnabled && !syncError
+                      ? "bg-light-success dark:bg-dark-success"
+                      : "bg-light-warning dark:bg-dark-warning"
+                  }`}
+                />
+                <span className="text-[14px] leading-[20px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                  {syncTitle}
+                </span>
+              </div>
+              <div className="text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                {syncSubtitle}
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={syncStatus.syncing}
+            onClick={handleSyncStripAction}
+            className="h-8 px-3.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/15 dark:border-dark-primary/25 text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 active:opacity-80 disabled:opacity-60 transition-opacity"
+          >
+            {syncStatus.syncing ? (
+              <span>{t("mobile.syncBtnSyncing")}</span>
+            ) : (
+              <span>{t("mobile.syncBtn")}</span>
+            )}
+          </button>
         </div>
 
-        {/* Inline Reading & Appearance Quick Controls */}
-        <div className="mt-5 border-t border-black/[0.08] dark:border-white/[0.08]">
-          {/* Surface Theme */}
-          <div className="px-5 py-3.5 border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-3">
-            <span className="text-[14.5px] font-medium text-[#111315] dark:text-[#F5F6F8]">
-              {t("mobile.mySurfaceTheme")}
-            </span>
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F3F5F8] dark:bg-[#1D2026]">
+        {/* Quick Appearance Inset Card (3-Way Surface + 5 Accents + Reading Font) */}
+        <div className="uo-mobile-inset-card mx-3.5 mt-4 divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
+          {/* Row 1: Surface Theme 3-way segmented control */}
+          <div className="px-4 py-3 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
+                {t("mobile.mySurfaceTheme")}
+              </span>
+              {hasCustomTheme && (
+                <button
+                  type="button"
+                  onClick={() => setMobileSettingsSection("appearance")}
+                  className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11px] font-medium whitespace-nowrap shrink-0"
+                >
+                  {t("mobile.myCustomThemeActive")}
+                </button>
+              )}
+            </div>
+            <div
+              role="group"
+              aria-label={t("mobile.mySurfaceTheme")}
+              className="grid grid-cols-3 w-full p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container"
+            >
               <button
                 type="button"
-                aria-pressed={theme === "light"}
-                onClick={() =>
-                  updatePreferences({
-                    themePreference: "light",
-                    lightPalette: "paper",
-                  })
-                }
-                className={`h-7 px-3 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
-                  theme === "light"
-                    ? "bg-white dark:bg-[#2A2F3A] text-[#111315] dark:text-[#F5F6F8] font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
-                    : "text-[#525866] dark:text-[#8D94A2]"
+                aria-pressed={isPureWhiteActive}
+                onClick={() => handleSelectSurface("paper")}
+                className={`h-8 px-2 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                  isPureWhiteActive
+                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
                 }`}
               >
                 {t("mobile.myThemeLight")}
               </button>
               <button
                 type="button"
-                aria-pressed={theme === "dark"}
-                onClick={() =>
-                  updatePreferences({
-                    themePreference: "dark",
-                  })
-                }
-                className={`h-7 px-3 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
-                  theme === "dark"
-                    ? "bg-white dark:bg-[#2A2F3A] text-[#111315] dark:text-[#F5F6F8] font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
-                    : "text-[#525866] dark:text-[#8D94A2]"
+                aria-pressed={isEyecareActive}
+                onClick={() => handleSelectSurface("eyecare")}
+                className={`h-8 px-2 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                  isEyecareActive
+                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                }`}
+              >
+                {t("mobile.myThemeEyecare")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={isDarkActive}
+                onClick={() => handleSelectSurface("dark")}
+                className={`h-8 px-2 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                  isDarkActive
+                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
                 }`}
               >
                 {t("mobile.myThemeDark")}
@@ -340,20 +434,64 @@ export function MobileMyView() {
             </div>
           </div>
 
-          {/* Reading Font */}
-          <div className="px-5 py-3.5 border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-3">
-            <span className="text-[14.5px] font-medium text-[#111315] dark:text-[#F5F6F8]">
+          {/* Row 2: Accent Color 5 dots */}
+          <div className="px-4 py-2 flex items-center justify-between gap-2">
+            <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
+              {t("mobile.myAccentColor")}
+            </span>
+            <div
+              role="group"
+              aria-label={t("mobile.myAccentColor")}
+              className="flex items-center gap-0.5 -mr-1.5 shrink-0"
+            >
+              {ACCENT_SWATCHES.map((opt) => {
+                const active =
+                  (!hasCustomTheme || keepCustomAccent) &&
+                  accentColor === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-label={t(opt.labelKey)}
+                    aria-pressed={active}
+                    title={t(opt.labelKey)}
+                    onClick={() => handleSelectAccent(opt.value)}
+                    className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90 transition-transform"
+                  >
+                    <span
+                      style={{ backgroundColor: opt.swatchHex }}
+                      className={`w-6 h-6 rounded-full flex items-center justify-center ${
+                        active
+                          ? "ring-2 ring-offset-2 ring-office-blue dark:ring-dark-primary ring-offset-[var(--uo-mobile-surface)]"
+                          : "opacity-85 hover:opacity-100"
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5 text-white stroke-[2.5]" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Row 3: Reading Font 2-way segmented control */}
+          <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
               {t("mobile.myReadingFont")}
             </span>
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F3F5F8] dark:bg-[#1D2026]">
+            <div
+              role="group"
+              aria-label={t("mobile.myReadingFont")}
+              className="inline-flex items-center p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container shrink-0"
+            >
               <button
                 type="button"
                 aria-pressed={mobileReadingFont === "sans"}
                 onClick={() => setMobileReadingFont("sans")}
-                className={`h-7 px-3 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                className={`h-7 px-3 rounded-md text-[12px] whitespace-nowrap transition-all ${
                   mobileReadingFont === "sans"
-                    ? "bg-white dark:bg-[#2A2F3A] text-[#111315] dark:text-[#F5F6F8] font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
-                    : "text-[#525866] dark:text-[#8D94A2]"
+                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
                 }`}
               >
                 {t("mobile.myFontSans")}
@@ -362,10 +500,10 @@ export function MobileMyView() {
                 type="button"
                 aria-pressed={mobileReadingFont === "serif"}
                 onClick={() => setMobileReadingFont("serif")}
-                className={`h-7 px-3 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                className={`h-7 px-3 rounded-md text-[12px] whitespace-nowrap transition-all ${
                   mobileReadingFont === "serif"
-                    ? "bg-white dark:bg-[#2A2F3A] text-[#111315] dark:text-[#F5F6F8] font-medium shadow-[0_1px_2px_rgba(17,19,21,0.08)]"
-                    : "text-[#525866] dark:text-[#8D94A2]"
+                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
                 }`}
               >
                 {t("mobile.myFontSerif")}
@@ -376,11 +514,11 @@ export function MobileMyView() {
 
         {/* Optional Overflow Plugins Section (4th+ enabled plugins) */}
         {overflowPlugins.length > 0 && (
-          <section className="mt-6">
-            <div className="px-5 pb-2 text-[12px] font-medium text-[#8D94A2] dark:text-[#707786]">
+          <section className="mt-5">
+            <div className="px-5 pb-2 text-[12px] font-medium text-light-outline dark:text-dark-outline">
               {t("mobile.mySectionExtensions")}
             </div>
-            <div className="border-t border-black/[0.08] dark:border-white/[0.08]">
+            <div className="uo-mobile-inset-card mx-3.5 overflow-hidden">
               {overflowPlugins.map((item) => (
                 <HubRow
                   key={item.id}
@@ -403,11 +541,11 @@ export function MobileMyView() {
         )}
 
         {/* Section: Capabilities & Extensions */}
-        <section className="mt-6">
-          <div className="px-5 pb-2 text-[12px] font-medium text-[#8D94A2] dark:text-[#707786]">
+        <section className="mt-5">
+          <div className="px-5 pb-2 text-[12px] font-medium text-light-outline dark:text-dark-outline">
             {t("mobile.mySectionCapabilities")}
           </div>
-          <div className="border-t border-black/[0.08] dark:border-white/[0.08]">
+          <div className="uo-mobile-inset-card mx-3.5 overflow-hidden">
             <HubRow
               icon={<Cpu className="w-4 h-4" />}
               title={t("mobile.myRowAiTitle")}
@@ -462,11 +600,11 @@ export function MobileMyView() {
         </section>
 
         {/* Section: Data & Security */}
-        <section className="mt-6">
-          <div className="px-5 pb-2 text-[12px] font-medium text-[#8D94A2] dark:text-[#707786]">
+        <section className="mt-5">
+          <div className="px-5 pb-2 text-[12px] font-medium text-light-outline dark:text-dark-outline">
             {t("mobile.mySectionData")}
           </div>
-          <div className="border-t border-black/[0.08] dark:border-white/[0.08]">
+          <div className="uo-mobile-inset-card mx-3.5 overflow-hidden">
             <HubRow
               icon={<Shield className="w-4 h-4" />}
               title={t("mobile.myRowPrivacyTitle")}

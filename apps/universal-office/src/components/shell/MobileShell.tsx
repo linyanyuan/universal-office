@@ -89,7 +89,7 @@ export function MobileShell({ children }: MobileShellProps) {
       targetPluginReady &&
       V3_NATIVE_HEADER_PLUGINS.has(targetPluginId));
 
-  const activePlugin = railPlugins.find((p) => p.id === activePluginId) ?? null;
+  const activePlugin = railPlugins.find((p) => p.id === targetPluginId) ?? null;
   const fallbackTitle = activePlugin?.name ?? "Universal Office";
 
   const getTabLabel = (item: CatalogPluginItem): string => {
@@ -117,17 +117,17 @@ export function MobileShell({ children }: MobileShellProps) {
     activeView === "settings" ||
     activeView === "marketplace" ||
     (activeView === "plugin" &&
-      activePluginId !== null &&
-      !primaryIds.has(activePluginId));
+      targetPluginId !== null &&
+      !primaryIds.has(targetPluginId));
 
   return (
-    <div className="h-full w-full flex flex-col overflow-hidden bg-white dark:bg-[#0D0E10] text-[#111315] dark:text-[#F5F6F8]">
-      {/* Fallback Pure-White 48px Top Bar (only for 4th/external plugins or disabled-plugin fallback) */}
+    <div className="h-full w-full flex flex-col overflow-hidden bg-[var(--uo-mobile-canvas)] text-light-on-surface dark:text-dark-on-surface relative">
+      {/* Fallback Tonal Glass 48px Top Bar (only for 4th/external plugins or disabled-plugin fallback) */}
       {!hasNativeHeader && (
-        <header className="shrink-0 bg-white dark:bg-[#0D0E10] border-b border-black/[0.08] dark:border-white/[0.08] pt-[env(safe-area-inset-top,0px)] select-none">
+        <header className="shrink-0 bg-[var(--uo-mobile-glass-bg)] backdrop-blur-md border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
           <div className="h-12 px-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <span className="w-7 h-7 rounded-lg bg-[#F3F5F8] dark:bg-[#1D2026] text-[#1A56DB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
+              <span className="w-7 h-7 rounded-lg bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0">
                 <PluginIcon
                   name={activePlugin?.icon ?? "file-text"}
                   pluginId={activePlugin?.id}
@@ -135,26 +135,26 @@ export function MobileShell({ children }: MobileShellProps) {
                   className="w-4 h-4"
                 />
               </span>
-              <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-[#111315] dark:text-[#F5F6F8] truncate">
+              <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
                 {fallbackTitle}
               </h1>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="uo-mobile-glass-pill h-9 px-1 rounded-full flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
                 onClick={toggleCopilot}
                 aria-label={t("mobile.openCopilot")}
                 title={t("mobile.aiTitle")}
-                className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                className={`relative w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
                   copilotOpen || isStreaming
-                    ? "bg-[#EEF4FF] dark:bg-[#1A2942] text-[#1A56DB] dark:text-[#60A5FA]"
-                    : "text-[#525866] dark:text-[#A1A7B3] hover:bg-[#F3F5F8] dark:hover:bg-[#1D2026]"
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
                 }`}
               >
-                <MessageSquare className="w-[18px] h-[18px]" />
+                <MessageSquare className="w-[16px] h-[16px]" />
                 {isStreaming && (
-                  <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#1A56DB] dark:bg-[#60A5FA] animate-pulse" />
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-office-blue dark:bg-dark-primary animate-pulse" />
                 )}
               </button>
 
@@ -163,9 +163,9 @@ export function MobileShell({ children }: MobileShellProps) {
                 onClick={() => setCommandPaletteOpen(true)}
                 aria-label={t("mobile.openSearch")}
                 title={t("mobile.openSearch")}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[#525866] dark:text-[#A1A7B3] hover:bg-[#F3F5F8] dark:hover:bg-[#1D2026] transition-colors"
+                className="w-7 h-7 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
               >
-                <Search className="w-[18px] h-[18px]" />
+                <Search className="w-[16px] h-[16px]" />
               </button>
             </div>
           </div>
@@ -173,37 +173,49 @@ export function MobileShell({ children }: MobileShellProps) {
       )}
 
       {/* Main Content Area */}
-      <main className="flex-1 min-h-0 min-w-0 flex overflow-hidden bg-white dark:bg-[#0D0E10]">
+      <main
+        className={`flex-1 min-h-0 min-w-0 flex overflow-hidden bg-transparent ${
+          !hasNativeHeader && !mobileImmersive
+            ? "pb-[var(--uo-mobile-dock-clearance)]"
+            : ""
+        }`}
+      >
         {children}
       </main>
 
-      {/* Bottom Navigation Bar (hidden during mobile immersive reading/editing) */}
+      {/* Symmetrical Floating Liquid-Glass Dock (hidden during mobile immersive reading/editing) */}
       {!mobileImmersive && (
-        <nav
-          aria-label={t("rail.ariaLabel")}
-          className="shrink-0 bg-white/90 dark:bg-[#0D0E10]/90 backdrop-blur-md border-t border-black/[0.08] dark:border-white/[0.08] pb-[env(safe-area-inset-bottom,0px)] select-none"
+        <div
+          className="pointer-events-none absolute inset-x-4 z-30 select-none"
+          style={{ bottom: "max(12px, env(safe-area-inset-bottom, 0px))" }}
         >
-          <div className="h-[54px] px-2 flex items-center justify-around">
+          <nav
+            aria-label={t("rail.ariaLabel")}
+            className="pointer-events-auto uo-mobile-glass-pill w-full h-[56px] rounded-[28px] px-1.5 grid items-center"
+            style={{
+              gridTemplateColumns: `repeat(${primaryPlugins.length + 1}, minmax(0, 1fr))`,
+            }}
+          >
             {primaryPlugins.map((item) => {
               const active =
-                activeView === "plugin" && activePluginId === item.id;
+                activeView === "plugin" && targetPluginId === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectPlugin(item)}
                   aria-current={active ? "page" : undefined}
-                  className={`flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-1 px-1 transition-colors ${
+                  className={`h-[44px] rounded-[22px] min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 transition-all ${
                     active
-                      ? "text-[#1A56DB] dark:text-[#60A5FA]"
-                      : "text-[#8D94A2] dark:text-[#707786]"
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                      : "text-light-outline dark:text-dark-outline active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
                   }`}
                 >
                   <PluginIcon
                     name={item.icon}
                     pluginId={item.id}
                     iconUrl={item.iconUrl}
-                    className={`w-[20px] h-[20px] ${
+                    className={`w-[19px] h-[19px] ${
                       active ? "stroke-[2.1]" : "stroke-[1.75]"
                     }`}
                   />
@@ -223,22 +235,22 @@ export function MobileShell({ children }: MobileShellProps) {
               type="button"
               onClick={handleSelectMyTab}
               aria-current={isMyTabActive ? "page" : undefined}
-              className={`flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-1 px-1 transition-colors ${
+              className={`h-[44px] rounded-[22px] min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 transition-all ${
                 isMyTabActive
-                  ? "text-[#1A56DB] dark:text-[#60A5FA]"
-                  : "text-[#8D94A2] dark:text-[#707786]"
+                  ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
+                  : "text-light-outline dark:text-dark-outline active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
               }`}
             >
               <span className="relative inline-flex items-center justify-center">
                 <User
-                  className={`w-[20px] h-[20px] ${
+                  className={`w-[19px] h-[19px] ${
                     isMyTabActive ? "stroke-[2.1]" : "stroke-[1.75]"
                   }`}
                 />
                 {hasUpdateBadge && (
                   <span
                     aria-hidden="true"
-                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-office-blue dark:bg-dark-primary ring-2 ring-white dark:ring-[#0D0E10] pointer-events-none"
+                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-office-blue dark:bg-dark-primary ring-2 ring-[var(--uo-mobile-surface)] pointer-events-none"
                   />
                 )}
               </span>
@@ -250,8 +262,8 @@ export function MobileShell({ children }: MobileShellProps) {
                 {t("mobile.tabMe")}
               </span>
             </button>
-          </div>
-        </nav>
+          </nav>
+        </div>
       )}
 
       {/* AI Copilot Soft Top-Rounded Bottom Sheet */}
@@ -262,9 +274,9 @@ export function MobileShell({ children }: MobileShellProps) {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full h-[84%] rounded-t-[24px] bg-white dark:bg-[#0D0E10] border-t border-black/[0.08] dark:border-white/[0.08] shadow-[0_-16px_40px_rgba(17,19,21,0.12)] pb-[env(safe-area-inset-bottom,0px)] flex flex-col overflow-hidden animate-fade-slide"
+            className="w-full h-[84%] rounded-t-[24px] bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-16px_40px_rgba(17,19,21,0.12)] pb-[env(safe-area-inset-bottom,0px)] flex flex-col overflow-hidden animate-fade-slide"
           >
-            <div className="w-9 h-1 rounded-full bg-black/[0.14] dark:bg-white/[0.18] mx-auto mt-2.5 mb-1 shrink-0" />
+            <div className="w-9 h-1 rounded-full bg-light-outline/30 dark:bg-dark-outline/40 mx-auto mt-2.5 mb-1 shrink-0" />
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <AiSidebar />
             </div>

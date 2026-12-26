@@ -35,6 +35,7 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
   const [showCreateBookModal, setShowCreateBookModal] = useState(false);
   const [showAddTxModal, setShowAddTxModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [mobileOpenEntrySignal, setMobileOpenEntrySignal] = useState(0);
   const [batchReceiptModal, setBatchReceiptModal] = useState<{
     open: boolean;
     initialReceipts?: LedgerReceipt[];
@@ -43,15 +44,76 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const isMobileRef = useRef(isMobile);
+  isMobileRef.current = isMobile;
+  const isPluginActiveRef = useRef(true);
+  const showCreateBookModalRef = useRef(showCreateBookModal);
+  showCreateBookModalRef.current = showCreateBookModal;
+  const batchReceiptOpenRef = useRef(batchReceiptModal.open);
+  batchReceiptOpenRef.current = batchReceiptModal.open;
 
   useEffect(() => {
     void ledgerStore.init(ctx);
   }, [ctx]);
 
   useEffect(() => {
+    if (rootRef.current?.closest('[data-tab-inactive="true"]')) {
+      isPluginActiveRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    const subActive = ctx.events.on("host:active-view-changed", (payload) => {
+      const p = payload as
+        | { activeView?: string; activePluginId?: string | null; activeTabId?: string }
+        | undefined;
+      const active =
+        p?.activeView === "plugin" && p?.activePluginId === ctx.pluginId;
+      isPluginActiveRef.current = active;
+      if (!active) {
+        setBatchReceiptModal({ open: false });
+        setShowCreateBookModal(false);
+        setShowImportModal(false);
+        setShowAddTxModal(false);
+        setSelectedTxId(null);
+      }
+    });
+    return () => subActive.dispose();
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const subBack = ctx.events.on("host:mobile-back", (payload) => {
+      const p = payload as
+        | { handled?: boolean; activePluginId?: string | null }
+        | undefined;
+      if (p?.handled) return;
+      if (p?.activePluginId && p.activePluginId !== ctx.pluginId) return;
+      if (!isPluginActiveRef.current) return;
+      const markHandled = () => {
+        if (p && typeof p === "object") {
+          p.handled = true;
+        }
+      };
+      if (batchReceiptOpenRef.current) {
+        setBatchReceiptModal({ open: false });
+        markHandled();
+        return;
+      }
+      if (showCreateBookModalRef.current) {
+        setShowCreateBookModal(false);
+        markHandled();
+      }
+    });
+    return () => subBack.dispose();
+  }, [ctx, isMobile]);
+
+  useEffect(() => {
     const disp = ctx.events.on("ledger:open-add-modal", () => {
       if (ledgerStore.getSnapshot().books.length === 0) {
         setShowCreateBookModal(true);
+      } else if (isMobileRef.current) {
+        setMobileOpenEntrySignal((n) => n + 1);
       } else {
         setShowAddTxModal(true);
       }
@@ -284,12 +346,14 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
   // ==================== MOBILE LAYOUT ====================
   if (isMobile) {
     return (
-      <>
+      <div ref={rootRef} className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-transparent">
         <MobileLedgerView
           ctx={ctx}
           books={state.books}
           activeBook={activeBook}
           month={activeMonth}
+          openEntrySignal={mobileOpenEntrySignal}
+          hasParentModalOpen={Boolean(batchReceiptModal.open || showCreateBookModal)}
           onSelectBook={(id) => ledgerStore.setActiveBookId(id)}
           onChangeMonth={(m) => ledgerStore.setActiveMonth(m)}
           onQuickCreateTemplate={handleQuickCreateTemplate}
@@ -314,14 +378,14 @@ export const LedgerView: React.FC<PluginViewProps> = ({ ctx, layoutMode }) => {
             onClose={() => setBatchReceiptModal({ open: false })}
           />
         )}
-      </>
+      </div>
     );
   }
 
   // ==================== DESKTOP EMPTY ONBOARDING ====================
   if (!activeBook || !monthStats) {
     return (
-      <div className="flex-1 min-w-0 h-full flex overflow-hidden bg-[var(--uo-bg-app)]">
+      <div ref={rootRef} className="flex-1 min-w-0 h-full flex overflow-hidden bg-[var(--uo-bg-app)]">
         <EmptyOnboardingView
           ctx={ctx}
           onQuickCreateTemplate={handleQuickCreateTemplate}

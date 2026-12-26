@@ -995,10 +995,12 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         } else {
           await applyThemeExtension(plugin.id);
           setRecentThemeFeedback({ pluginId: plugin.id, name: displayName });
-          addToast(
-            t("settings.appearance.customThemeActiveHint", { name: displayName }),
-            "success"
-          );
+          if (!isMobile) {
+            addToast(
+              t("settings.appearance.customThemeActiveHint", { name: displayName }),
+              "success"
+            );
+          }
         }
       } else {
         openPluginView(
@@ -1460,7 +1462,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
       }}
       className={`flex-1 min-w-0 flex overflow-hidden relative ${
         isMobile
-          ? "flex-col bg-light-surface dark:bg-dark-surface"
+          ? "flex-col bg-transparent"
           : "flex-col lg:flex-row bg-light-surface dark:bg-dark-surface"
       }`}
     >
@@ -1486,7 +1488,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
 
       {/* Mobile Header Bar (Android / narrow mobile shell) */}
       {isMobile && (
-        <header className="shrink-0 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
+        <header className="shrink-0 bg-[var(--uo-mobile-glass-bg)] backdrop-blur-md border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
           <div className="h-12 px-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
             <button
               type="button"
@@ -1697,9 +1699,21 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
       )}
 
       {/* Right Main Canvas Column */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-light-surface dark:bg-dark-surface">
+      <div
+        className={`flex-1 min-w-0 flex flex-col overflow-hidden ${
+          isMobile
+            ? "bg-transparent"
+            : "bg-light-surface dark:bg-dark-surface"
+        }`}
+      >
         {/* Compact Horizontal Nav & Search Bar (below lg: or mobile) */}
-        <div className="lg:hidden shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex flex-col gap-2 px-3 py-2">
+        <div
+          className={`lg:hidden shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2 px-3 py-2 ${
+            isMobile
+              ? "bg-[var(--uo-mobile-glass-bg)] backdrop-blur-md"
+              : "bg-light-surface dark:bg-dark-surface"
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
               {(
@@ -1790,7 +1804,9 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         {/* Main Scrollable Viewport */}
         <div
           ref={mainScrollRef}
-          className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-7"
+          className={`flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-7 ${
+            isMobile ? "uo-mobile-dock-pad" : ""
+          }`}
         >
           {drawerPlugin ? (
             /* In-Page Full-Canvas Detail View */
@@ -2574,7 +2590,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         <div
           role="status"
           style={{ backgroundColor: "var(--uo-bg-surface)" }}
-          className="absolute bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg z-[19] px-3.5 py-2.5 rounded-2xl border border-office-blue/35 dark:border-dark-primary/40 shadow-lg flex items-center justify-between gap-3"
+          className={`absolute left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg px-3.5 py-2.5 rounded-2xl border border-office-blue/35 dark:border-dark-primary/40 shadow-lg flex items-center justify-between gap-3 ${
+            isMobile
+              ? "bottom-[var(--uo-mobile-dock-clearance)] z-[35]"
+              : "bottom-4 z-[19]"
+          }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-5 h-5 rounded-full bg-office-blue/12 dark:bg-dark-primary/20 text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0">

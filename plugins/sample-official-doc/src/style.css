@@ -3742,3 +3742,358 @@ html.dark .od-float-bar {
   height: 13px;
   stroke-width: 1.8;
 }
+
+/* ==========================================================================
+   Scheme A Mobile Overhaul (strictly scoped to .od-root.od-is-mobile)
+   Desktop .od-page.od-page-a4 & @container rules remain 100% untouched.
+   ========================================================================== */
+
+.od-root.od-is-mobile {
+  background: transparent;
+}
+
+/* Mobile Home Header */
+.od-root.od-is-mobile .od-mobile-home-header {
+  background: transparent;
+  border-bottom: none;
+  justify-content: space-between;
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: max(10px, env(safe-area-inset-top, 0px)) 14px 6px;
+}
+
+.od-root.od-is-mobile .od-mobile-home-title {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.od-root.od-is-mobile .od-mobile-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: 999px;
+}
+
+.od-root.od-is-mobile .od-mobile-header-pill button {
+  min-height: 30px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  gap: 4px;
+}
+
+.od-root.od-is-mobile .od-mobile-pill-ai {
+  color: var(--blue);
+}
+
+.od-root.od-is-mobile .od-mobile-pill-divider {
+  width: 0.5px;
+  height: 14px;
+  background: var(--edge);
+  flex: none;
+}
+
+/* Mobile Home Tonal Canvas & Inset Cards */
+.od-root.od-is-mobile .od-scroll {
+  background: transparent;
+  padding: 4px 14px var(--uo-mobile-dock-clearance, calc(84px + env(safe-area-inset-bottom, 0px)));
+}
+
+.od-root.od-is-mobile .od-home {
+  padding-top: 2px;
+}
+
+.od-root.od-is-mobile .od-hero {
+  padding: 6px 4px 14px;
+}
+
+.od-root.od-is-mobile .od-hero h1 {
+  display: none;
+}
+
+.od-root.od-is-mobile .od-hero div {
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+
+.od-root.od-is-mobile .od-hero .od-mountains {
+  bottom: -18%;
+  width: 62%;
+  right: -4%;
+  opacity: calc(var(--od-mountains-opacity) * 0.72);
+}
+
+.od-root.od-is-mobile .od-composer {
+  background: var(--uo-mobile-surface, var(--paper));
+  border: 0.5px solid var(--edge);
+  border-radius: 16px;
+  padding: 0 14px 14px;
+  box-shadow: var(--uo-mobile-card-shadow, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.od-root.od-is-mobile .od-tools {
+  margin-top: 10px;
+  gap: 8px;
+}
+
+.od-root.od-is-mobile .od-tools button {
+  background: var(--uo-mobile-surface, var(--paper));
+  border: 0.5px solid var(--edge);
+  border-radius: 12px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  color: var(--ink);
+  box-shadow: var(--uo-mobile-card-shadow, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.od-root.od-is-mobile .od-recent {
+  margin: 18px 0 0;
+}
+
+.od-root.od-is-mobile .od-heading {
+  padding: 0 4px 8px;
+  border-bottom: none;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.od-root.od-is-mobile .od-recent-list {
+  background: var(--uo-mobile-surface, var(--paper));
+  border: 0.5px solid var(--edge);
+  border-radius: 16px;
+  box-shadow: var(--uo-mobile-card-shadow, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.od-root.od-is-mobile .od-recent-list .od-file {
+  padding: 6px 10px;
+}
+
+.od-root.od-is-mobile .od-recent-list .od-file:last-child {
+  border-bottom: none;
+}
+
+.od-root.od-is-mobile .od-empty {
+  background: var(--uo-mobile-surface, var(--paper));
+  border: 0.5px solid var(--edge);
+  border-radius: 16px;
+  padding: 24px 16px;
+  text-align: center;
+  box-shadow: var(--uo-mobile-card-shadow, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+/* Mobile Immersive Editor Top Bar */
+.od-root.od-is-mobile .od-bar.od-mobile-header {
+  background: var(--uo-mobile-surface, var(--paper));
+  border-bottom: 1px solid var(--edge);
+  min-height: calc(48px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 8px 0;
+  gap: 2px;
+}
+
+.od-root.od-is-mobile .od-bar.od-mobile-header button {
+  min-height: 34px;
+  min-width: 32px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.od-root.od-is-mobile .od-bar .od-format-caret {
+  min-width: 22px;
+  padding: 4px 3px;
+}
+
+.od-root.od-is-mobile .od-format-popup {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  width: auto;
+  max-width: none;
+  max-height: calc(100dvh - 80px - env(safe-area-inset-top, 0px));
+  overflow-y: auto;
+}
+
+.od-root.od-is-mobile .od-mobile-panel-trigger {
+  color: var(--blue);
+  gap: 4px;
+}
+
+.od-root.od-is-mobile .od-mobile-issue-dot {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--blue);
+}
+
+/* Mobile Full-Height Document Canvas (replaces cramped 40% bottom split) */
+.od-root.od-is-mobile .od-editor {
+  grid-template-columns: 100%;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.od-root.od-is-mobile .od-canvas-shell {
+  position: relative;
+}
+
+.od-root.od-is-mobile .od-canvas {
+  background: transparent;
+  padding: 10px 10px calc(76px + env(safe-area-inset-bottom, 0px));
+}
+
+.od-root.od-is-mobile .od-page:not(.od-page-a4) {
+  background: var(--uo-mobile-surface, var(--paper));
+  border: 0.5px solid var(--edge);
+  border-radius: 16px;
+  box-shadow: var(--uo-mobile-card-shadow, 0 1px 2px rgba(15, 23, 42, 0.04));
+  padding: 16px 14px 12px;
+}
+
+/* Mobile Formatted Preview Typography & Table Overflow (strictly scoped to mobile) */
+.od-root.od-is-mobile .od-fmt-body-sheet {
+  font-size: 16px;
+  line-height: 1.9;
+  min-height: 240px;
+}
+
+.od-root.od-is-mobile .od-fmt-blank {
+  height: 20px;
+}
+
+.od-root.od-is-mobile .od-fmt-attach {
+  padding-left: 2.5em;
+  text-indent: -2.5em;
+}
+
+.od-root.od-is-mobile .od-fmt-attach-item {
+  padding-left: 2.5em;
+  text-indent: 0;
+}
+
+.od-root.od-is-mobile .od-fmt-table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Mobile Floating Glass Pill in Editor */
+.od-root.od-is-mobile .od-mobile-editor-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.od-root.od-is-mobile .od-mobile-fab-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 42px;
+  padding: 0 6px;
+  border-radius: 999px;
+}
+
+.od-root.od-is-mobile .od-mobile-fab-mode,
+.od-root.od-is-mobile .od-mobile-fab-ai {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.od-root.od-is-mobile .od-mobile-fab-mode svg,
+.od-root.od-is-mobile .od-mobile-fab-ai svg {
+  width: 15px;
+  height: 15px;
+}
+
+.od-root.od-is-mobile .od-mobile-fab-mode[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--blue);
+}
+
+.od-root.od-is-mobile .od-mobile-fab-ai {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.od-root.od-is-mobile .od-mobile-fab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--blue);
+  color: var(--od-action-fg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* Mobile Toggleable AI Writing / Proofreading Bottom Sheet (Portaled to document.body) */
+.od-root.od-is-mobile.od-mobile-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: center;
+  flex: none;
+}
+
+.od-root.od-is-mobile .od-panel.od-mobile-panel-sheet {
+  width: 100%;
+  max-width: 560px;
+  height: 76vh;
+  max-height: 78vh;
+  background: var(--uo-mobile-surface, var(--paper));
+  border-top: 0.5px solid var(--edge);
+  border-left: none;
+  border-radius: 24px 24px 0 0;
+  box-shadow: var(--od-shadow);
+  padding-top: 8px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.od-root.od-is-mobile .od-mobile-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--edge);
+  margin: 0 auto 4px;
+  flex: none;
+}
+
+.od-root.od-is-mobile .od-mobile-sheet-close {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  border-radius: 999px;
+  color: var(--muted);
+}

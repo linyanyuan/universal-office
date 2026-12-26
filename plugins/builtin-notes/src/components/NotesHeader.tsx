@@ -21,7 +21,6 @@ import {
   Lock,
   LockOpen,
   Maximize2,
-  MessageSquare,
   Minimize2,
   MoreHorizontal,
   PanelLeftOpen,
@@ -29,6 +28,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Star,
   Trash2,
   X,
@@ -352,6 +352,24 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
     setOverflowTabsOpen(false);
   }, [activeNote?.id, isLocked]);
 
+  // Close transient document.body portals when plugin becomes inactive in keep-alive host
+  useEffect(() => {
+    const sub = ctx.events.on("host:active-view-changed", (payload) => {
+      const p = payload as
+        | { activeView?: string; activePluginId?: string | null }
+        | undefined;
+      if (p?.activeView !== "plugin" || p?.activePluginId !== ctx.pluginId) {
+        setMobileMenuOpen(false);
+        setMobileMoveOpen(false);
+        setDesktopMenuOpen(false);
+        setDesktopMoveOpen(false);
+        setFolderMenuOpen(false);
+        setOverflowTabsOpen(false);
+      }
+    });
+    return () => sub.dispose();
+  }, [ctx]);
+
   useLayoutEffect(() => {
     if (!overflowTabsOpen || !overflowBtnRef.current) return;
     const rect = overflowBtnRef.current.getBoundingClientRect();
@@ -504,17 +522,17 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
       "w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-left text-[14.5px] flex items-center gap-2.5 text-light-error dark:text-dark-error active:bg-light-error-container/40 dark:active:bg-dark-error-container/30 transition-colors select-none";
 
     return (
-      <header className="shrink-0 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-background/95 dark:bg-dark-background/95 backdrop-blur-md pt-[env(safe-area-inset-top,0px)] min-w-0">
-        <div className="h-12 px-3 flex items-center justify-between gap-2 min-w-0">
-          {/* Left: ← 笔记 returning to Library List + subtle save state */}
-          <div className="flex items-center gap-1.5 min-w-0">
+      <header className="shrink-0 border-b border-light-outline-variant/50 dark:border-dark-outline-variant/50 bg-[var(--uo-mobile-glass-bg)] backdrop-blur-md pt-[env(safe-area-inset-top,0px)] min-w-0">
+        <div className="h-[52px] px-3.5 flex items-center justify-between gap-2 min-w-0">
+          {/* Left: Rounded Glass Back Pill + Subtle Save State */}
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBackToList ?? onToggleSidebar}
               aria-label={t("mobile.backToList")}
-              className="h-9 -ml-1.5 px-1.5 pr-2.5 rounded-lg inline-flex items-center gap-0.5 text-[15px] font-medium text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors shrink-0 select-none"
+              className="uo-mobile-glass-pill h-9 pl-2 pr-3 rounded-full inline-flex items-center gap-0.5 text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface active:scale-95 transition-transform shrink-0 select-none"
             >
-              <ChevronLeft className="w-5 h-5" strokeWidth={1.85} />
+              <ChevronLeft className="w-[18px] h-[18px]" strokeWidth={2} />
               <span>{t("mobile.notesTitle")}</span>
             </button>
 
@@ -525,26 +543,49 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             )}
           </div>
 
-          {/* Right: Clean Editing Done CTA or Reading Action Icons */}
-          <div className="flex items-center gap-1 shrink-0">
+          {/* Right: Accent Done Pill + More (Editing) OR Glass 3-Icon Capsule (Reading) */}
+          <div className="flex items-center gap-1.5 shrink-0">
             {mobileEditing && onDoneEditing ? (
-              <button
-                type="button"
-                onClick={onDoneEditing}
-                className="h-8 px-3.5 rounded-full bg-office-blue text-white text-[13.5px] font-semibold active:opacity-90 transition-opacity shrink-0 select-none"
-              >
-                {t("mobile.done")}
-              </button>
-            ) : (
               <>
+                <button
+                  type="button"
+                  onClick={onDoneEditing}
+                  className="h-9 px-4 rounded-full bg-office-blue text-white text-[13.5px] font-semibold active:opacity-90 transition-opacity shrink-0 select-none"
+                >
+                  {t("mobile.done")}
+                </button>
+
+                <button
+                  ref={mobileMenuTriggerRef}
+                  type="button"
+                  disabled={!activeNote}
+                  onClick={() => {
+                    setMobileMenuOpen((v) => !v);
+                    setMobileMoveOpen(false);
+                  }}
+                  aria-haspopup="dialog"
+                  aria-expanded={mobileMenuOpen}
+                  title={t("sidebar.moreActions")}
+                  aria-label={t("sidebar.moreActions")}
+                  className={`uo-mobile-glass-pill w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95 ${
+                    mobileMenuOpen
+                      ? "text-office-blue dark:text-dark-primary"
+                      : "text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <MoreHorizontal className="w-[18px] h-[18px]" strokeWidth={1.8} />
+                </button>
+              </>
+            ) : (
+              <div className="uo-mobile-glass-pill h-9 px-1 rounded-full inline-flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => ctx.ui.openAiSidebar()}
                   title={t("mobile.aiAssistantAria")}
                   aria-label={t("mobile.aiAssistantAria")}
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors"
+                  className="w-[30px] h-[30px] rounded-full flex items-center justify-center text-office-blue dark:text-dark-primary active:scale-95 transition-transform"
                 >
-                  <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.65} />
+                  <Sparkles className="w-[15px] h-[15px]" strokeWidth={1.9} />
                 </button>
 
                 <button
@@ -553,33 +594,33 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
                   onClick={() => onOpenFind?.()}
                   title={t("mobile.findInNoteAria")}
                   aria-label={t("mobile.findInNoteAria")}
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high disabled:opacity-35 transition-colors"
+                  className="w-[30px] h-[30px] rounded-full flex items-center justify-center text-light-on-surface dark:text-dark-on-surface active:scale-95 disabled:opacity-35 transition-transform"
                 >
-                  <Search className="w-[18px] h-[18px]" strokeWidth={1.65} />
+                  <Search className="w-[15px] h-[15px]" strokeWidth={1.9} />
                 </button>
-              </>
-            )}
 
-            <button
-              ref={mobileMenuTriggerRef}
-              type="button"
-              disabled={!activeNote}
-              onClick={() => {
-                setMobileMenuOpen((v) => !v);
-                setMobileMoveOpen(false);
-              }}
-              aria-haspopup="dialog"
-              aria-expanded={mobileMenuOpen}
-              title={t("sidebar.moreActions")}
-              aria-label={t("sidebar.moreActions")}
-              className={`w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-35 transition-colors ${
-                mobileMenuOpen
-                  ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-office-blue dark:text-dark-primary"
-                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high"
-              }`}
-            >
-              <MoreHorizontal className="w-[20px] h-[20px]" strokeWidth={1.65} />
-            </button>
+                <button
+                  ref={mobileMenuTriggerRef}
+                  type="button"
+                  disabled={!activeNote}
+                  onClick={() => {
+                    setMobileMenuOpen((v) => !v);
+                    setMobileMoveOpen(false);
+                  }}
+                  aria-haspopup="dialog"
+                  aria-expanded={mobileMenuOpen}
+                  title={t("sidebar.moreActions")}
+                  aria-label={t("sidebar.moreActions")}
+                  className={`w-[30px] h-[30px] rounded-full flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95 ${
+                    mobileMenuOpen
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      : "text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <MoreHorizontal className="w-[17px] h-[17px]" strokeWidth={1.85} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -602,7 +643,7 @@ export const NotesHeader: React.FC<NotesHeaderProps> = ({
             >
               <div
                 ref={mobileMenuRef}
-                className="w-full max-w-[520px] max-h-[84dvh] rounded-t-[22px] bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.56)] flex flex-col overflow-hidden animate-fade-slide"
+                className="w-full max-w-[520px] max-h-[84dvh] rounded-t-[24px] bg-[var(--uo-mobile-surface)] border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.56)] flex flex-col overflow-hidden animate-fade-slide"
               >
                 {/* Handle */}
                 <div className="pt-2.5 pb-1 flex justify-center shrink-0">

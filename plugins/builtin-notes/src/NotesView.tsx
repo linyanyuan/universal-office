@@ -7,11 +7,13 @@ import {
   FileUp,
   Hash,
   LayoutTemplate,
+  ListTree,
   Lock,
   Pencil,
   Pin,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -300,6 +302,7 @@ export const NotesView: React.FC<PluginViewProps> = ({
   );
   const [mobileEditing, setMobileEditing] = useState(false);
   const [externalConflicts, setExternalConflicts] = useState<ExternalConflictItem[]>([]);
+  const [isPluginActive, setIsPluginActive] = useState(true);
 
   const isMobile = layoutMode === "mobile";
   const isSplitMode = !isMobile && state.panes.right !== null;
@@ -355,7 +358,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
     []
   );
 
-  // Refs for stable host event subscriptions (host:mobile-back / notes:open / notes:create)
+  // Refs for stable host event subscriptions (host:active-view-changed / host:mobile-back / notes:open / notes:create)
+  const isPluginActiveRef = useRef(isPluginActive);
+  isPluginActiveRef.current = isPluginActive;
   const isMobileRef = useRef(isMobile);
   isMobileRef.current = isMobile;
   const mobileScreenRef = useRef(mobileScreen);
@@ -389,8 +394,38 @@ export const NotesView: React.FC<PluginViewProps> = ({
     setMobileEditing(false);
   }, [isMobile]);
 
-  // Emit host:mobile-immersive cleanly whenever entering/leaving mobile doc screen or unmounting
-  const shouldBeMobileImmersive = isMobile && mobileScreen === "doc";
+  // Defensive mount check: if mounted inside a hidden restored keep-alive tab, start inactive
+  useEffect(() => {
+    if (notesRootRef.current?.closest('[data-tab-inactive="true"]')) {
+      isPluginActiveRef.current = false;
+      setIsPluginActive(false);
+    }
+  }, []);
+
+  // Track keep-alive plugin activation state & close transient document.body portals when inactive
+  useEffect(() => {
+    const subActiveView = ctx.events.on("host:active-view-changed", (payload) => {
+      const p = payload as
+        | { activeView?: string; activePluginId?: string | null; activeTabId?: string }
+        | undefined;
+      const nextActive =
+        p?.activeView === "plugin" && p?.activePluginId === ctx.pluginId;
+      isPluginActiveRef.current = nextActive;
+      setIsPluginActive(nextActive);
+      if (!nextActive) {
+        setContextMenu(null);
+        setTabContextMenu(null);
+        setTemplateModalOpen(false);
+        setLockModal(null);
+      }
+    });
+    return () => {
+      subActiveView.dispose();
+    };
+  }, [ctx]);
+
+  // Emit host:mobile-immersive cleanly whenever entering/leaving mobile doc screen, switching keep-alive view, or unmounting
+  const shouldBeMobileImmersive = isPluginActive && isMobile && mobileScreen === "doc";
   const mobileImmersiveEmittedRef = useRef(false);
 
   useEffect(() => {
@@ -415,6 +450,12 @@ export const NotesView: React.FC<PluginViewProps> = ({
   // Subscribe to host:mobile-back & external notes:open / notes:create events
   useEffect(() => {
     const subBack = ctx.events.on("host:mobile-back", (payload) => {
+      const p = payload as
+        | { handled?: boolean; activePluginId?: string | null }
+        | undefined;
+      if (p?.handled) return;
+      if (p?.activePluginId && p.activePluginId !== ctx.pluginId) return;
+      if (!isPluginActiveRef.current) return;
       if (!isMobileRef.current) return;
       const markHandled = () => {
         if (payload && typeof payload === "object") {
@@ -422,10 +463,6 @@ export const NotesView: React.FC<PluginViewProps> = ({
         }
       };
 
-      if (mobileChildSheetCloserRef.current?.()) {
-        markHandled();
-        return;
-      }
       if (contextMenuRef.current) {
         setContextMenu(null);
         markHandled();
@@ -438,6 +475,10 @@ export const NotesView: React.FC<PluginViewProps> = ({
       }
       if (templateModalOpenRef.current) {
         setTemplateModalOpen(false);
+        markHandled();
+        return;
+      }
+      if (mobileChildSheetCloserRef.current?.()) {
         markHandled();
         return;
       }
@@ -3068,15 +3109,47 @@ export const NotesView: React.FC<PluginViewProps> = ({
             />
 
             {isMobile && !mobileEditing && !paneNote.trashed && (
-              <button
-                type="button"
-                onClick={handleEnterMobileEdit}
-                style={{ bottom: "max(20px, env(safe-area-inset-bottom))" }}
-                className="absolute right-5 z-20 h-11 px-4 rounded-full bg-office-blue text-white shadow-[0_8px_22px_rgba(15,23,42,0.22)] active:scale-95 transition-transform inline-flex items-center gap-1.5 text-[14px] font-medium select-none"
+              <div
+                role="toolbar"
+                aria-label={t("mobile.moreActionsTitle")}
+                style={{ bottom: "max(18px, env(safe-area-inset-bottom, 0px))" }}
+                className="uo-mobile-glass-pill absolute left-1/2 -translate-x-1/2 z-20 h-[46px] px-1.5 rounded-full inline-flex items-center gap-1 select-none"
               >
-                <Pencil className="w-4 h-4" strokeWidth={1.75} />
-                <span>{t("mobile.edit")}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => ctx.ui.openAiSidebar()}
+                  title={t("mobile.aiAssistantAria")}
+                  aria-label={t("mobile.aiAssistantAria")}
+                  className="h-[34px] px-3 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
+                  <span>{t("mobile.aiShort")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleEnterMobileEdit}
+                  className="h-[34px] px-4 rounded-full bg-office-blue text-white active:scale-95 transition-transform inline-flex items-center gap-1.5 text-[13px] font-semibold whitespace-nowrap"
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
+                  <span>{t("mobile.edit")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleOutline}
+                  title={t("mobile.outlineShort")}
+                  aria-label={t("mobile.outlineShort")}
+                  className={`h-[34px] px-3 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
+                    mobileOutlineOpen
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      : "text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                  }`}
+                >
+                  <ListTree className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                  <span>{t("mobile.outlineShort")}</span>
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -3096,7 +3169,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
       onDrop={handleRootDrop}
       className={`flex-1 min-w-0 h-full flex overflow-hidden relative ${
         isMobile
-          ? "bg-light-background dark:bg-dark-background"
+          ? showMobileLibrary
+            ? "bg-transparent"
+            : "bg-[var(--uo-mobile-surface)]"
           : "bg-light-surface dark:bg-dark-surface"
       }`}
     >

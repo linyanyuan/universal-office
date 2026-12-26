@@ -4,21 +4,25 @@ import type { HostContext } from "@uoffice/plugin-sdk";
 import {
   ArrowUpDown,
   Check,
+  ChevronDown,
   FileText,
   FileUp,
   Folder,
   FolderOpen,
   FolderPlus,
+  LayoutGrid,
   LayoutTemplate,
+  List,
   Lock,
   LockOpen,
-  MessageSquare,
   MoreHorizontal,
   Pencil,
   Pin,
   Plus,
   Search,
   SlidersHorizontal,
+  Sparkles,
+  SquarePen,
   Star,
   Trash2,
   X,
@@ -50,6 +54,33 @@ export interface MobileNotesListProps {
 }
 
 const SORT_ORDER: NoteSortBy[] = ["updatedAt", "createdAt", "title"];
+const MD_IMAGE_GLOBAL_RE =
+  /!\[[^\]]*\]\((?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+["'][^"']*["'])?\)/g;
+
+function isSafeThumbnailUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  if (lower.startsWith("data:image/")) {
+    return !lower.startsWith("data:image/svg+xml");
+  }
+  return (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("uplugin://") ||
+    lower.startsWith("blob:")
+  );
+}
+
+function extractSafeThumbnailUrl(markdown: string, isLocked: boolean): string | null {
+  if (isLocked || !markdown) return null;
+  for (const match of markdown.matchAll(MD_IMAGE_GLOBAL_RE)) {
+    const raw = (match[1] ?? match[2] ?? "").trim();
+    if (!raw) continue;
+    if (isSafeThumbnailUrl(raw)) {
+      return raw;
+    }
+  }
+  return null;
+}
 
 export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   ctx,
@@ -66,6 +97,11 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   const { locale, t } = useNotesI18n(ctx);
   const state = useNotesState();
 
+  const [viewMode, setViewMode] = useState<"list" | "gallery">("list");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, true>>({});
+
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameCancelledRef = useRef(false);
@@ -81,26 +117,44 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
   const folderRenameInputRef = useRef<HTMLInputElement | null>(null);
   const folderRenameCancelledRef = useRef(false);
 
+  const hasSearchQuery = Boolean(state.searchQuery.trim());
+  const isSearchVisible = searchOpen || hasSearchQuery;
+
   useEffect(() => {
     if (!onRegisterMobileBackCloser) return;
-    if (!folderManagerOpen) {
+    if (!folderManagerOpen && !renamingNoteId && !isSearchVisible) {
       onRegisterMobileBackCloser(null);
       return;
     }
     onRegisterMobileBackCloser(() => {
-      if (renamingFolderId) {
-        folderRenameCancelledRef.current = true;
-        setRenamingFolderId(null);
-        setFolderRenameDraft("");
+      if (folderManagerOpen) {
+        if (renamingFolderId) {
+          folderRenameCancelledRef.current = true;
+          setRenamingFolderId(null);
+          setFolderRenameDraft("");
+          return true;
+        }
+        if (creatingSubfolderParentId) {
+          setCreatingSubfolderParentId(null);
+          setSubfolderNameDraft("");
+          return true;
+        }
+        setFolderManagerOpen(false);
         return true;
       }
-      if (creatingSubfolderParentId) {
-        setCreatingSubfolderParentId(null);
-        setSubfolderNameDraft("");
+      if (renamingNoteId) {
+        renameCancelledRef.current = true;
+        onFinishRenameNote?.();
         return true;
       }
-      setFolderManagerOpen(false);
-      return true;
+      if (isSearchVisible) {
+        if (state.searchQuery) {
+          notesStore.setSearchQuery("");
+        }
+        setSearchOpen(false);
+        return true;
+      }
+      return false;
     });
     return () => onRegisterMobileBackCloser(null);
   }, [
@@ -108,6 +162,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     folderManagerOpen,
     renamingFolderId,
     creatingSubfolderParentId,
+    renamingNoteId,
+    onFinishRenameNote,
+    isSearchVisible,
+    state.searchQuery,
   ]);
 
   useEffect(() => {
@@ -138,6 +196,19 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [folderManagerOpen, renamingFolderId, creatingSubfolderParentId]);
+
+  // Close folder manager portal when plugin becomes inactive in keep-alive host
+  useEffect(() => {
+    const sub = ctx.events.on("host:active-view-changed", (payload) => {
+      const p = payload as
+        | { activeView?: string; activePluginId?: string | null }
+        | undefined;
+      if (p?.activeView !== "plugin" || p?.activePluginId !== ctx.pluginId) {
+        setFolderManagerOpen(false);
+      }
+    });
+    return () => sub.dispose();
+  }, [ctx]);
 
   useEffect(() => {
     if (!renamingNoteId) {
@@ -255,6 +326,19 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     ]
   );
 
+  const notePreviews = useMemo(() => {
+    const map = new Map<string, { excerpt: string; thumbUrl: string | null }>();
+    for (const note of visibleNotes) {
+      const isLocked = notesStore.isNoteLocked(note);
+      const excerpt = isLocked
+        ? t("mobile.lockedExcerpt")
+        : extractSnippet(note.content, 110) || t("sidebar.blankNote");
+      const thumbUrl = extractSafeThumbnailUrl(note.content, isLocked);
+      map.set(note.id, { excerpt, thumbUrl });
+    }
+    return map;
+  }, [visibleNotes, state.unlockedNoteIds, t]);
+
   // Split visible notes into pinned vs regular when not in Trash
   const { pinnedNotes, regularNotes } = useMemo(() => {
     if (state.quickFilter === "trash") {
@@ -268,6 +352,76 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     }
     return { pinnedNotes: pinned, regularNotes: regular };
   }, [visibleNotes, state.quickFilter]);
+
+  // Bear 2-style relative time grouping for regularNotes in list mode
+  const groupedRegularNotes = useMemo(() => {
+    if (regularNotes.length === 0) return [] as Array<{ key: string; label: string; notes: NoteRecord[] }>;
+
+    if (state.sortBy === "title" || state.quickFilter === "trash") {
+      return [
+        {
+          key: "all",
+          label:
+            pinnedNotes.length === 0
+              ? ""
+              : state.quickFilter === "trash"
+                ? t("mobile.tabTrash")
+                : t("mobile.otherNotesSection"),
+          notes: regularNotes,
+        },
+      ];
+    }
+
+    const now = new Date();
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate()
+    ).getTime();
+    const startOfLast7Days = startOfToday - 7 * 86_400_000;
+
+    const today: NoteRecord[] = [];
+    const last7Days: NoteRecord[] = [];
+    const earlier: NoteRecord[] = [];
+
+    for (const note of regularNotes) {
+      const ts = state.sortBy === "createdAt" ? note.createdAt : note.updatedAt;
+      if (ts >= startOfToday) {
+        today.push(note);
+      } else if (ts >= startOfLast7Days) {
+        last7Days.push(note);
+      } else {
+        earlier.push(note);
+      }
+    }
+
+    const groups: Array<{ key: string; label: string; notes: NoteRecord[] }> = [];
+    if (today.length > 0) {
+      groups.push({ key: "today", label: t("mobile.groupToday"), notes: today });
+    }
+    if (last7Days.length > 0) {
+      groups.push({
+        key: "last7Days",
+        label: t("mobile.groupLast7Days"),
+        notes: last7Days,
+      });
+    }
+    if (earlier.length > 0) {
+      groups.push({ key: "earlier", label: t("mobile.groupEarlier"), notes: earlier });
+    }
+    return groups;
+  }, [regularNotes, pinnedNotes.length, state.sortBy, state.quickFilter, t]);
+
+  // Balanced 2-column masonry split for gallery mode
+  const masonryColumns = useMemo(() => {
+    const left: NoteRecord[] = [];
+    const right: NoteRecord[] = [];
+    visibleNotes.forEach((note, idx) => {
+      if (idx % 2 === 0) left.push(note);
+      else right.push(note);
+    });
+    return { left, right };
+  }, [visibleNotes]);
 
   const primaryTabs = useMemo(
     () => [
@@ -302,8 +456,28 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
         onSelect: () => notesStore.setQuickFilter("trash"),
       },
     ],
-    [liveNotes.length, privateCount, starredCount, state.activeTag, state.quickFilter, t, trashedCount]
+    [
+      liveNotes.length,
+      privateCount,
+      starredCount,
+      state.activeTag,
+      state.quickFilter,
+      t,
+      trashedCount,
+    ]
   );
+
+  const headerScopeLabel = useMemo(() => {
+    if (state.activeTag) return `#${state.activeTag}`;
+    if (state.quickFilter === "starred") return t("sidebar.filterStarred");
+    if (state.quickFilter === "private") return t("sidebar.filterPrivate");
+    if (state.quickFilter === "trash") return t("sidebar.filterTrash");
+    if (state.activeFolderId) {
+      const folder = state.folders.find((f) => f.id === state.activeFolderId);
+      if (folder?.name) return folder.name;
+    }
+    return t("mobile.allNotesScope");
+  }, [state.activeFolderId, state.activeTag, state.folders, state.quickFilter, t]);
 
   const sortLabel =
     state.sortBy === "createdAt"
@@ -316,6 +490,20 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     const idx = SORT_ORDER.indexOf(state.sortBy);
     const next = SORT_ORDER[(idx + 1) % SORT_ORDER.length];
     notesStore.setSortBy(next);
+  };
+
+  const handleToggleSearch = () => {
+    if (isSearchVisible) {
+      if (state.searchQuery) {
+        notesStore.setSearchQuery("");
+      }
+      setSearchOpen(false);
+    } else {
+      setSearchOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
   };
 
   const handleCommitRename = (noteId: string) => {
@@ -347,7 +535,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     ctx.ui.toast(nt("toast.lockedAllPrivate"), "info");
   };
 
-  const handleFabClick = () => {
+  const handleCreateAction = () => {
     if (state.quickFilter === "private") {
       onCreatePrivateNote();
       return;
@@ -456,16 +644,84 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
     }
   };
 
-  const renderNoteCard = (note: NoteRecord) => {
+  const renderInlineRenameInput = (note: NoteRecord, compact = false) => (
+    <form
+      className="flex-1 min-w-0"
+      onClick={(e) => e.stopPropagation()}
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleCommitRename(note.id);
+      }}
+    >
+      <input
+        ref={renameInputRef}
+        type="text"
+        value={renameDraft}
+        onChange={(e) => setRenameDraft(e.target.value)}
+        onBlur={() => handleCommitRename(note.id)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            renameCancelledRef.current = true;
+            onFinishRenameNote?.();
+          }
+        }}
+        aria-label={t("sidebar.renameNoteAria")}
+        className={`w-full px-2 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-office-blue dark:border-dark-primary font-semibold text-light-on-surface dark:text-dark-on-surface focus:outline-none ${
+          compact ? "h-6 text-[13.5px]" : "h-7 text-[15px]"
+        }`}
+      />
+    </form>
+  );
+
+  const renderLockBadge = (note: NoteRecord, isLocked: boolean) => {
+    if (!note.isPrivate) return null;
+    return isLocked ? (
+      <Lock
+        className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary"
+        strokeWidth={1.9}
+        aria-label={t("sidebar.lockedAria")}
+      />
+    ) : (
+      <LockOpen
+        className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary"
+        strokeWidth={1.9}
+        aria-label={t("sidebar.unlockedPrivateAria")}
+      />
+    );
+  };
+
+  const renderContextMenuBtn = (note: NoteRecord, compact = false) => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        onOpenNoteContextMenu(note, {
+          x: rect.right,
+          y: rect.bottom + 4,
+        });
+      }}
+      title={t("sidebar.moreActions")}
+      aria-label={t("sidebar.moreActions")}
+      className={`rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high shrink-0 transition-colors ${
+        compact ? "w-6 h-6 -mr-1" : "w-7 h-7 -mr-1.5"
+      }`}
+    >
+      <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.8} />
+    </button>
+  );
+
+  const getDisplayTimestamp = (note: NoteRecord) =>
+    state.sortBy === "createdAt" ? note.createdAt : note.updatedAt;
+
+  const renderPinnedCard = (note: NoteRecord) => {
     const isLocked = notesStore.isNoteLocked(note);
     const isRenamingThis = renamingNoteId === note.id;
-    const folderLabel =
-      note.trashed && note.trashedFromPath
-        ? note.trashedFromPath
-        : notesStore.getFolderName(note.folderId);
-    const excerpt = isLocked
-      ? t("mobile.lockedExcerpt")
-      : extractSnippet(note.content, 110) || t("sidebar.blankNote");
+    const folderLabel = notesStore.getFolderName(note.folderId);
+    const preview = notePreviews.get(note.id);
+    const excerpt = preview?.excerpt ?? t("sidebar.blankNote");
+    const firstTag = !isLocked ? note.tags[0] : undefined;
 
     return (
       <div
@@ -475,265 +731,456 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
           if (isRenamingThis) return;
           onOpenNote(note.id);
         }}
-        className="rounded-2xl border border-light-outline-variant/80 dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-none active:bg-light-surface-container-low dark:active:bg-dark-surface-container-low transition-colors cursor-pointer select-none"
+        className="uo-mobile-inset-card p-3 min-h-[112px] flex flex-col justify-between active:scale-[0.985] transition-transform cursor-pointer select-none"
       >
-        {/* Top Row: Icons + Title + Relative Time */}
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            {note.isPrivate &&
-              (isLocked ? (
-                <Lock
-                  className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary"
-                  strokeWidth={1.85}
-                  aria-label={t("sidebar.lockedAria")}
-                />
-              ) : (
-                <LockOpen
-                  className="w-3.5 h-3.5 shrink-0 text-office-blue dark:text-dark-primary"
-                  strokeWidth={1.85}
-                  aria-label={t("sidebar.unlockedPrivateAria")}
-                />
-              ))}
-
+        <div className="min-w-0">
+          <div className="flex items-start gap-1.5">
+            {renderLockBadge(note, isLocked)}
             {isRenamingThis ? (
-              <form
-                className="flex-1 min-w-0"
-                onClick={(e) => e.stopPropagation()}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleCommitRename(note.id);
-                }}
-              >
-                <input
-                  ref={renameInputRef}
-                  type="text"
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onBlur={() => handleCommitRename(note.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.stopPropagation();
-                      renameCancelledRef.current = true;
-                      onFinishRenameNote?.();
-                    }
-                  }}
-                  aria-label={t("sidebar.renameNoteAria")}
-                  className="w-full h-7 px-2 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-office-blue dark:border-dark-primary text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface focus:outline-none"
-                />
-              </form>
+              renderInlineRenameInput(note, true)
             ) : (
-              <span className="text-[15.5px] leading-[22px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+              <span className="text-[14px] leading-[19px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface line-clamp-2 flex-1 min-w-0">
                 {note.title || t("common.untitledNote")}
-              </span>
-            )}
-          </div>
-
-          <span className="text-[11.5px] leading-[22px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
-            {formatRelativeTime(note.updatedAt, locale)}
-          </span>
-        </div>
-
-        {/* 2-Line Excerpt */}
-        <p className="mt-1.5 mb-0 text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-2 uo-mobile-reading-font">
-          {excerpt}
-        </p>
-
-        {/* Bottom Meta Footer: Folder + Tags + Status + More Button */}
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-            {note.pinned && !note.trashed && (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10.5px] font-medium shrink-0">
-                <Pin className="w-2.5 h-2.5 shrink-0" fill="currentColor" />
-                <span>{t("mobile.pinnedBadge")}</span>
               </span>
             )}
             {note.starred && !note.trashed && (
               <Star
-                className="w-3.5 h-3.5 shrink-0 text-amber-500"
+                className="w-3 h-3 mt-0.5 shrink-0 text-light-warning dark:text-dark-warning"
                 fill="currentColor"
               />
             )}
-            {folderLabel && (
-              <span className="inline-flex items-center gap-1 text-[11.5px] leading-[16px] text-light-outline dark:text-dark-outline truncate max-w-[130px]">
-                <Folder className="w-3 h-3 shrink-0 opacity-75" strokeWidth={1.6} />
-                <span className="truncate">{folderLabel}</span>
-              </span>
-            )}
-            {!isLocked &&
-              note.tags.slice(0, 2).map((tag) => (
-                <span
-                  key={tag}
-                  className="px-1.5 py-0.5 rounded-md bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] leading-none text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[82px]"
-                >
-                  #{tag}
-                </span>
-              ))}
           </div>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              onOpenNoteContextMenu(note, {
-                x: rect.right,
-                y: rect.bottom + 4,
-              });
-            }}
-            title={t("sidebar.moreActions")}
-            aria-label={t("sidebar.moreActions")}
-            className="w-8 h-8 -mr-1.5 -my-1 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high shrink-0 transition-colors"
+          <p
+            className={`mt-1.5 mb-0 text-[12px] leading-[17px] line-clamp-2 uo-mobile-reading-font ${
+              isLocked
+                ? "text-light-outline dark:text-dark-outline italic"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+            }`}
           >
-            <MoreHorizontal className="w-4 h-4" strokeWidth={1.7} />
-          </button>
+            {excerpt}
+          </p>
+        </div>
+
+        <div className="mt-2.5 flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
+            {firstTag ? (
+              <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10.5px] font-medium truncate max-w-[82px]">
+                #{firstTag}
+              </span>
+            ) : folderLabel ? (
+              <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10.5px] truncate max-w-[82px]">
+                {folderLabel}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <span className="text-[10.5px] tabular-nums text-light-outline dark:text-dark-outline">
+              {formatRelativeTime(getDisplayTimestamp(note), locale)}
+            </span>
+            {renderContextMenuBtn(note, true)}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderInsetNoteRow = (note: NoteRecord) => {
+    const isLocked = notesStore.isNoteLocked(note);
+    const isRenamingThis = renamingNoteId === note.id;
+    const folderLabel =
+      note.trashed && note.trashedFromPath
+        ? note.trashedFromPath
+        : notesStore.getFolderName(note.folderId);
+    const preview = notePreviews.get(note.id);
+    const excerpt = preview?.excerpt ?? t("sidebar.blankNote");
+    const rawThumbUrl = preview?.thumbUrl ?? null;
+    const thumbUrl =
+      rawThumbUrl && !failedThumbIds[`${note.id}:${rawThumbUrl}`]
+        ? rawThumbUrl
+        : null;
+
+    return (
+      <div
+        key={note.id}
+        role="listitem"
+        onClick={() => {
+          if (isRenamingThis) return;
+          onOpenNote(note.id);
+        }}
+        className="px-4 py-3 active:bg-light-surface-container-low dark:active:bg-dark-surface-container-low transition-colors cursor-pointer select-none"
+      >
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            {/* Title Line */}
+            <div className="flex items-center gap-1.5 min-w-0">
+              {renderLockBadge(note, isLocked)}
+              {isRenamingThis ? (
+                renderInlineRenameInput(note)
+              ) : (
+                <span className="text-[15px] leading-[21px] font-semibold tracking-[-0.012em] text-light-on-surface dark:text-dark-on-surface truncate flex-1 min-w-0">
+                  {note.title || t("common.untitledNote")}
+                </span>
+              )}
+              {note.starred && !note.trashed && (
+                <Star
+                  className="w-3.5 h-3.5 shrink-0 text-light-warning dark:text-dark-warning"
+                  fill="currentColor"
+                />
+              )}
+            </div>
+
+            {/* 2-Line Excerpt */}
+            <p
+              className={`mt-1 mb-0 text-[13px] leading-[19.5px] line-clamp-2 uo-mobile-reading-font ${
+                isLocked
+                  ? "text-light-outline dark:text-dark-outline italic"
+                  : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              }`}
+            >
+              {excerpt}
+            </p>
+
+            {/* Compact Meta Footer */}
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                <span className="text-[11px] leading-[16px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                  {formatRelativeTime(getDisplayTimestamp(note), locale)}
+                </span>
+
+                {!isLocked &&
+                  note.tags.slice(0, 2).map((tag, idx) => (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center h-[19px] px-1.5 rounded-full text-[10.5px] font-medium truncate max-w-[82px] ${
+                        idx === 0
+                          ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                          : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      }`}
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+
+                {folderLabel && (
+                  <span className="inline-flex items-center gap-1 h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[104px]">
+                    <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" strokeWidth={1.7} />
+                    <span className="truncate">{folderLabel}</span>
+                  </span>
+                )}
+              </div>
+
+              {renderContextMenuBtn(note)}
+            </div>
+          </div>
+
+          {thumbUrl && (
+            <img
+              src={thumbUrl}
+              alt=""
+              loading="lazy"
+              onError={() =>
+                setFailedThumbIds((prev) => ({
+                  ...prev,
+                  [`${note.id}:${thumbUrl}`]: true,
+                }))
+              }
+              className="w-[58px] h-[58px] rounded-[11px] object-cover shrink-0 mt-0.5 border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
+            />
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderMasonryCard = (note: NoteRecord) => {
+    const isLocked = notesStore.isNoteLocked(note);
+    const isRenamingThis = renamingNoteId === note.id;
+    const folderLabel =
+      note.trashed && note.trashedFromPath
+        ? note.trashedFromPath
+        : notesStore.getFolderName(note.folderId);
+    const preview = notePreviews.get(note.id);
+    const excerpt = preview?.excerpt ?? t("sidebar.blankNote");
+    const rawThumbUrl = preview?.thumbUrl ?? null;
+    const thumbUrl =
+      rawThumbUrl && !failedThumbIds[`${note.id}:${rawThumbUrl}`]
+        ? rawThumbUrl
+        : null;
+    const firstTag = !isLocked ? note.tags[0] : undefined;
+
+    return (
+      <div
+        key={note.id}
+        role="listitem"
+        onClick={() => {
+          if (isRenamingThis) return;
+          onOpenNote(note.id);
+        }}
+        className="uo-mobile-inset-card overflow-hidden active:scale-[0.985] transition-transform cursor-pointer select-none"
+      >
+        {thumbUrl && (
+          <img
+            src={thumbUrl}
+            alt=""
+            loading="lazy"
+            onError={() =>
+              setFailedThumbIds((prev) => ({
+                ...prev,
+                [`${note.id}:${thumbUrl}`]: true,
+              }))
+            }
+            className="w-full h-24 object-cover border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low"
+          />
+        )}
+
+        <div className="p-3">
+          <div className="flex items-start gap-1">
+            {note.pinned && !note.trashed && (
+              <Pin
+                className="w-3 h-3 mt-0.5 shrink-0 text-office-blue dark:text-dark-primary"
+                fill="currentColor"
+              />
+            )}
+            {renderLockBadge(note, isLocked)}
+            {isRenamingThis ? (
+              renderInlineRenameInput(note, true)
+            ) : (
+              <span className="text-[14px] leading-[19.5px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface line-clamp-2 flex-1 min-w-0">
+                {note.title || t("common.untitledNote")}
+              </span>
+            )}
+            {note.starred && !note.trashed && (
+              <Star
+                className="w-3 h-3 mt-0.5 shrink-0 text-light-warning dark:text-dark-warning"
+                fill="currentColor"
+              />
+            )}
+          </div>
+
+          <p
+            className={`mt-1.5 mb-0 text-[12px] leading-[18px] line-clamp-3 uo-mobile-reading-font ${
+              isLocked
+                ? "text-light-outline dark:text-dark-outline italic"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+            }`}
+          >
+            {excerpt}
+          </p>
+
+          <div className="mt-2.5 flex items-center justify-between gap-1.5 min-w-0">
+            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
+              {firstTag ? (
+                <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10.5px] font-medium truncate max-w-[78px]">
+                  #{firstTag}
+                </span>
+              ) : folderLabel ? (
+                <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10.5px] truncate max-w-[78px]">
+                  {folderLabel}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <span className="text-[10.5px] tabular-nums text-light-outline dark:text-dark-outline">
+                {formatRelativeTime(getDisplayTimestamp(note), locale)}
+              </span>
+              {renderContextMenuBtn(note, true)}
+            </div>
+          </div>
         </div>
       </div>
     );
   };
 
   const showFolderStrip = state.quickFilter === "all" && !state.activeTag;
-  const showPinnedSection = pinnedNotes.length > 0 && regularNotes.length > 0;
+  const showQuickCapture = state.quickFilter !== "trash" && !hasSearchQuery;
+  const isPrivateFilter = state.quickFilter === "private";
 
   return (
-    <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-light-surface-container-low/55 dark:bg-dark-background relative">
-      {/* Safe-Area Top Shell Header + Search + Primary Tabs */}
-      <div className="shrink-0 bg-light-background dark:bg-dark-background border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)]">
-        {/* Top Row: Editorial Title + Compact Actions */}
-        <header className="px-4 pt-3 pb-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2 min-w-0">
-            <h1 className="m-0 text-[24px] leading-[30px] font-bold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface select-none truncate">
-              {t("mobile.notesTitle")}
+    <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-transparent relative">
+      {/* Open Editorial Tonal Header (No heavy full-width bottom border) */}
+      <div className="shrink-0 pt-[env(safe-area-inset-top,0px)]">
+        <header className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2">
+          {/* Left: Clickable Folder/Scope Title */}
+          <button
+            type="button"
+            onClick={() => setFolderManagerOpen(true)}
+            aria-label={t("mobile.manageFolders")}
+            className="flex items-center gap-1.5 min-w-0 max-w-[58%] active:opacity-75 transition-opacity select-none"
+          >
+            <h1 className="m-0 text-[23px] leading-[29px] font-bold tracking-[-0.025em] text-light-on-surface dark:text-dark-on-surface truncate">
+              {headerScopeLabel}
             </h1>
-            <span className="text-[12px] font-medium tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+            <ChevronDown
+              className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0 mt-0.5"
+              strokeWidth={2.1}
+            />
+            <span className="text-[12px] font-medium tabular-nums text-light-outline dark:text-dark-outline shrink-0 mt-0.5">
               {visibleNotes.length}
             </span>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {onOpenTemplates && (
+          {/* Right: 3-Icon Liquid-Glass Capsule + Scheme A Compose Circle Button */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="uo-mobile-glass-pill h-9 px-1 rounded-full inline-flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={onOpenTemplates}
-                title={t("mobile.templates")}
-                aria-label={t("mobile.templates")}
-                className="h-8 px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[12.5px] font-medium shrink-0"
+                onClick={() =>
+                  setViewMode((prev) => (prev === "list" ? "gallery" : "list"))
+                }
+                title={
+                  viewMode === "list"
+                    ? t("mobile.galleryViewAria")
+                    : t("mobile.listViewAria")
+                }
+                aria-label={
+                  viewMode === "list"
+                    ? t("mobile.galleryViewAria")
+                    : t("mobile.listViewAria")
+                }
+                className={`w-[30px] h-[30px] rounded-full flex items-center justify-center transition-colors active:scale-95 ${
+                  viewMode === "gallery"
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    : "text-light-on-surface dark:text-dark-on-surface"
+                }`}
               >
-                <LayoutTemplate className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
-                <span>{t("mobile.templates")}</span>
+                {viewMode === "list" ? (
+                  <LayoutGrid className="w-[15px] h-[15px]" strokeWidth={1.85} />
+                ) : (
+                  <List className="w-[15px] h-[15px]" strokeWidth={1.9} />
+                )}
               </button>
-            )}
 
-            {onImportMarkdown && (
               <button
                 type="button"
-                onClick={onImportMarkdown}
-                title={t("sidebar.importTitle")}
-                aria-label={t("sidebar.importAria")}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors shrink-0"
+                onClick={handleToggleSearch}
+                title={t("mobile.toggleSearchAria")}
+                aria-label={t("mobile.toggleSearchAria")}
+                aria-expanded={isSearchVisible}
+                className={`w-[30px] h-[30px] rounded-full flex items-center justify-center transition-colors active:scale-95 ${
+                  isSearchVisible
+                    ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                    : "text-light-on-surface dark:text-dark-on-surface"
+                }`}
               >
-                <FileUp className="w-[18px] h-[18px]" strokeWidth={1.65} />
+                <Search className="w-[15px] h-[15px]" strokeWidth={1.9} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => ctx.ui.openAiSidebar()}
+                title={t("mobile.aiAssistantAria")}
+                aria-label={t("mobile.aiAssistantAria")}
+                className="w-[30px] h-[30px] rounded-full flex items-center justify-center text-office-blue dark:text-dark-primary transition-transform active:scale-95"
+              >
+                <Sparkles className="w-[15px] h-[15px]" strokeWidth={1.9} />
+              </button>
+            </div>
+
+            {state.quickFilter !== "trash" && (
+              <button
+                type="button"
+                onClick={handleCreateAction}
+                title={
+                  isPrivateFilter
+                    ? t("mobile.newPrivateComposeAria")
+                    : t("mobile.newNoteComposeAria")
+                }
+                aria-label={
+                  isPrivateFilter
+                    ? t("mobile.newPrivateComposeAria")
+                    : t("mobile.newNoteComposeAria")
+                }
+                className="w-9 h-9 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/20 dark:border-dark-primary/25 active:scale-95 transition-transform flex items-center justify-center shrink-0"
+              >
+                {isPrivateFilter ? (
+                  <Lock className="w-[16px] h-[16px]" strokeWidth={1.95} />
+                ) : (
+                  <SquarePen className="w-[17px] h-[17px]" strokeWidth={1.9} />
+                )}
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => ctx.ui.openAiSidebar()}
-              title={t("mobile.aiAssistantAria")}
-              aria-label={t("mobile.aiAssistantAria")}
-              className="w-8 h-8 -mr-0.5 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors shrink-0"
-            >
-              <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.65} />
-            </button>
           </div>
         </header>
 
-        {/* Search Input + Quick Sort Toggle */}
-        <div className="px-4 pb-2.5 flex items-center gap-2">
-          <div className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container flex items-center gap-2">
-            <Search
-              className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0"
-              strokeWidth={1.65}
-            />
-            <input
-              type="text"
-              value={state.searchQuery}
-              onChange={(e) => notesStore.setSearchQuery(e.target.value)}
-              placeholder={t("mobile.searchPlaceholder")}
-              aria-label={t("sidebar.searchAria")}
-              className="flex-1 min-w-0 bg-transparent border-0 p-0 text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none"
-            />
-            {state.searchQuery && (
-              <button
-                type="button"
-                onClick={() => notesStore.setSearchQuery("")}
-                title={t("sidebar.clearSearch")}
-                aria-label={t("sidebar.clearSearch")}
-                className="w-6 h-6 -mr-1 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high shrink-0"
-              >
-                <X className="w-3.5 h-3.5" strokeWidth={1.8} />
-              </button>
-            )}
+        {/* Collapsible Search & Sort Row */}
+        {isSearchVisible && (
+          <div className="px-4 pb-2 flex items-center gap-2 animate-fade-slide">
+            <div className="flex-1 min-w-0 h-9 px-3 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-2">
+              <Search
+                className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0"
+                strokeWidth={1.7}
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={state.searchQuery}
+                onChange={(e) => notesStore.setSearchQuery(e.target.value)}
+                placeholder={t("mobile.searchPlaceholder")}
+                aria-label={t("sidebar.searchAria")}
+                className="flex-1 min-w-0 bg-transparent border-0 p-0 text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none"
+              />
+              {state.searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => notesStore.setSearchQuery("")}
+                  title={t("sidebar.clearSearch")}
+                  aria-label={t("sidebar.clearSearch")}
+                  className="w-6 h-6 -mr-1 rounded-full flex items-center justify-center text-light-outline dark:text-dark-outline active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={1.85} />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCycleSort}
+              title={t("sidebar.sortTooltip", { label: sortLabel })}
+              aria-label={t("sidebar.sortTooltip", { label: sortLabel })}
+              className="h-9 px-3 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[12px] font-medium shrink-0 whitespace-nowrap"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.75} />
+              <span>{sortLabel}</span>
+            </button>
           </div>
+        )}
 
-          <button
-            type="button"
-            onClick={handleCycleSort}
-            title={t("sidebar.sortTooltip", { label: sortLabel })}
-            aria-label={t("sidebar.sortTooltip", { label: sortLabel })}
-            className="h-9 px-2.5 rounded-xl bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[12px] font-medium shrink-0 whitespace-nowrap"
-          >
-            <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.7} />
-            <span>{sortLabel}</span>
-          </button>
-        </div>
-
-        {/* Layer 1: Primary System Filter Tabs (Never pushed off-screen by folders) */}
-        <nav aria-label={t("sidebar.navAria")} className="px-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-5 overflow-x-auto uo-mobile-tabs-scroll flex-1 min-w-0">
+        {/* Primary System Filter Pill Strip */}
+        <nav aria-label={t("sidebar.navAria")} className="px-4 pt-0.5 pb-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto uo-mobile-tabs-scroll">
             {primaryTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={tab.onSelect}
-                className={`relative shrink-0 py-2 text-[13.5px] leading-[20px] whitespace-nowrap transition-colors select-none inline-flex items-baseline gap-1 ${
+                className={`h-[30px] px-3 rounded-full text-[12.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors select-none border ${
                   tab.active
-                    ? "text-light-on-surface dark:text-dark-on-surface font-semibold"
-                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-normal"
+                    ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent font-semibold"
+                    : "bg-[var(--uo-mobile-surface)]/80 text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant font-medium"
                 }`}
               >
                 <span>{tab.label}</span>
-                <span
-                  className={`text-[11.5px] tabular-nums ${
-                    tab.active
-                      ? "text-office-blue dark:text-dark-primary font-medium"
-                      : "text-light-outline dark:text-dark-outline"
-                  }`}
-                >
+                <span className="text-[11px] tabular-nums opacity-65">
                   {tab.count}
                 </span>
-                {tab.active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-office-blue dark:bg-dark-primary"
-                  />
-                )}
               </button>
             ))}
           </div>
         </nav>
-      </div>
 
-      {/* Layer 2: Dedicated Folder Chip Strip (Only in All view) */}
-      {showFolderStrip && (
-        <div className="shrink-0 bg-light-background/85 dark:bg-dark-background/85 border-b border-light-outline-variant/75 dark:border-dark-outline-variant/75">
-          <div className="uo-mobile-tabs-scroll flex items-center gap-1.5 px-4 py-2 overflow-x-auto">
+        {/* Subtle Folder Chip Strip (Only in All view) */}
+        {showFolderStrip && (
+          <div className="uo-mobile-tabs-scroll flex items-center gap-1.5 px-4 pb-2 overflow-x-auto">
             <button
               type="button"
               onClick={() => notesStore.setActiveFolderId(null)}
-              className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
+              className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
                 !state.activeFolderId
                   ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
-                  : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                  : "bg-[var(--uo-mobile-surface)]/75 border border-light-outline-variant/80 dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
               }`}
             >
               <span>{t("mobile.allFolders")}</span>
@@ -747,10 +1194,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   key={folder.id}
                   type="button"
                   onClick={() => notesStore.setActiveFolderId(folder.id)}
-                  className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
+                  className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
                     isSelected
                       ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
-                      : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      : "bg-[var(--uo-mobile-surface)]/75 border border-light-outline-variant/80 dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
                   }`}
                 >
                   {isSelected ? (
@@ -761,7 +1208,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   <span className="max-w-[110px] truncate">
                     {depth > 0 ? `↳ ${folder.name}` : folder.name}
                   </span>
-                  <span className="text-[11px] tabular-nums opacity-70">{count}</span>
+                  <span className="text-[10.5px] tabular-nums opacity-70">{count}</span>
                 </button>
               );
             })}
@@ -770,25 +1217,25 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               type="button"
               onClick={() => setFolderManagerOpen(true)}
               aria-label={t("mobile.manageFolders")}
-              className="h-7 px-2.5 rounded-full border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none"
+              className="h-7 px-2.5 rounded-full border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none"
             >
               <SlidersHorizontal className="w-3 h-3 shrink-0" strokeWidth={1.7} />
               <span>{t("mobile.manageChip")}</span>
             </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Active Tag Filter Strip */}
       {state.activeTag && (
-        <div className="shrink-0 px-4 py-2 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 bg-light-surface dark:bg-dark-surface">
-          <span className="text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+        <div className="shrink-0 mx-3.5 mb-2 px-3.5 py-2 rounded-[14px] bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
+          <span className="text-[12.5px] font-semibold text-office-blue dark:text-dark-primary truncate">
             #{state.activeTag}
           </span>
           <button
             type="button"
             onClick={() => notesStore.setActiveTag(null)}
-            className="text-[12.5px] font-medium text-office-blue dark:text-dark-primary inline-flex items-center gap-1 shrink-0"
+            className="text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1 shrink-0"
           >
             <span>{t("sidebar.resetFilter")}</span>
             <X className="w-3.5 h-3.5" />
@@ -798,16 +1245,16 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
 
       {/* Contextual Utility Strip for Trash */}
       {state.quickFilter === "trash" && trashedCount > 0 && (
-        <div className="shrink-0 px-4 py-2 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 bg-light-error-container/25 dark:bg-dark-error-container/20">
-          <span className="text-[12px] text-light-on-error-container/85 dark:text-dark-on-error-container/85 tabular-nums truncate">
+        <div className="shrink-0 mx-3.5 mb-2 px-3.5 py-2.5 rounded-[14px] border border-light-error/25 dark:border-dark-error/30 bg-light-error-container/30 dark:bg-dark-error-container/25 flex items-center justify-between gap-2">
+          <span className="text-[12.5px] font-medium text-light-error dark:text-dark-error tabular-nums truncate">
             {t("sidebar.trashBannerCount", { count: trashedCount })}
           </span>
           <button
             type="button"
             onClick={() => void handleEmptyTrash()}
-            className="h-7 px-2.5 rounded-md shrink-0 whitespace-nowrap text-[12px] font-medium text-light-error dark:text-dark-error bg-light-surface dark:bg-dark-surface border border-light-error/35 dark:border-dark-error/40 active:opacity-80 inline-flex items-center gap-1"
+            className="h-7 px-3 rounded-full shrink-0 whitespace-nowrap text-[11.5px] font-semibold text-light-error dark:text-dark-error bg-[var(--uo-mobile-surface)] border border-light-error/25 dark:border-dark-error/30 active:opacity-80 inline-flex items-center gap-1"
           >
-            <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+            <Trash2 className="w-3 h-3 shrink-0" strokeWidth={1.8} />
             <span>{t("sidebar.emptyTrashBtn")}</span>
           </button>
         </div>
@@ -815,26 +1262,81 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
 
       {/* Contextual Utility Strip for Unlocked Private Notes */}
       {state.quickFilter === "private" && state.unlockedNoteIds.length > 0 && (
-        <div className="shrink-0 px-4 py-2 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 bg-light-surface dark:bg-dark-surface">
+        <div className="shrink-0 mx-3.5 mb-2 px-3.5 py-2 rounded-[14px] bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
           <span className="text-[12px] text-light-outline dark:text-dark-outline tabular-nums">
             {t("mobile.tabPrivate")} · {privateCount}
           </span>
           <button
             type="button"
             onClick={handleLockAllPrivate}
-            className="text-[12.5px] font-medium text-office-blue dark:text-dark-primary inline-flex items-center gap-1"
+            className="text-[12px] font-semibold text-office-blue dark:text-dark-primary inline-flex items-center gap-1"
           >
-            <Lock className="w-3.5 h-3.5" strokeWidth={1.7} />
+            <Lock className="w-3.5 h-3.5" strokeWidth={1.8} />
             <span>{t("sidebar.lockAll")}</span>
           </button>
         </div>
       )}
 
-      {/* Scrollable Editorial Card List */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-24">
+      {/* Scrollable Tonal Paper List / Gallery (Dock-Cleared) */}
+      <div className="flex-1 min-h-0 overflow-y-auto pt-0.5 uo-mobile-dock-pad">
+        {/* Scheme A Inline Quick-Capture Bar */}
+        {showQuickCapture && (
+          <div className="uo-mobile-inset-card mx-3.5 mb-2.5 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleCreateAction}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-75 transition-opacity select-none"
+            >
+              {isPrivateFilter ? (
+                <Lock
+                  className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
+                  strokeWidth={1.9}
+                />
+              ) : (
+                <SquarePen
+                  className="w-4 h-4 shrink-0 text-office-blue dark:text-dark-primary"
+                  strokeWidth={1.85}
+                />
+              )}
+              <span className="text-[13px] text-light-outline dark:text-dark-outline truncate">
+                {isPrivateFilter
+                  ? t("mobile.quickCapturePrivatePlaceholder")
+                  : t("mobile.quickCapturePlaceholder")}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenTemplates && !isPrivateFilter && (
+                <button
+                  type="button"
+                  onClick={onOpenTemplates}
+                  title={t("mobile.templates")}
+                  aria-label={t("mobile.templates")}
+                  className="h-7 px-2.5 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[11.5px] font-medium shrink-0"
+                >
+                  <LayoutTemplate className="w-3 h-3 shrink-0" strokeWidth={1.8} />
+                  <span>{t("mobile.templates")}</span>
+                </button>
+              )}
+
+              {onImportMarkdown && !isPrivateFilter && (
+                <button
+                  type="button"
+                  onClick={onImportMarkdown}
+                  title={t("sidebar.importTitle")}
+                  aria-label={t("sidebar.importAria")}
+                  className="w-7 h-7 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center justify-center shrink-0"
+                >
+                  <FileUp className="w-3.5 h-3.5" strokeWidth={1.75} />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {visibleNotes.length === 0 ? (
-          <div className="h-full min-h-[280px] flex flex-col items-center justify-center px-6 py-10 text-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant/80 dark:border-dark-outline-variant flex items-center justify-center text-light-outline dark:text-dark-outline shadow-[0_2px_8px_rgba(15,23,42,0.04)]">
+          <div className="min-h-[260px] flex flex-col items-center justify-center px-6 py-10 text-center gap-3">
+            <div className="uo-mobile-inset-card w-12 h-12 flex items-center justify-center text-light-outline dark:text-dark-outline">
               {state.quickFilter === "private" ? (
                 <Lock className="w-5 h-5" strokeWidth={1.6} />
               ) : (
@@ -854,7 +1356,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   ? t("view.emptyTrashDesc")
                   : state.quickFilter === "private"
                     ? t("view.emptyPrivateDesc")
-                    : state.searchQuery.trim()
+                    : hasSearchQuery
                       ? t("view.emptySearchDesc", {
                           query: state.searchQuery.trim(),
                         })
@@ -862,7 +1364,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               </p>
             </div>
             <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-              {state.searchQuery.trim() || state.activeTag || state.activeFolderId ? (
+              {hasSearchQuery || state.activeTag || state.activeFolderId ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -870,8 +1372,9 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     notesStore.setActiveTag(null);
                     notesStore.setActiveFolderId(null);
                     notesStore.setQuickFilter("all");
+                    setSearchOpen(false);
                   }}
-                  className="h-9 px-4 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface"
+                  className="h-9 px-4 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface"
                 >
                   {t("view.viewAllNotes")}
                 </button>
@@ -879,7 +1382,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 <button
                   type="button"
                   onClick={onCreatePrivateNote}
-                  className="h-10 px-4 rounded-xl bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                  className="h-10 px-4 rounded-full bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5"
                 >
                   <Lock className="w-4 h-4" strokeWidth={1.8} />
                   <span>{t("view.newPrivateNote")}</span>
@@ -889,7 +1392,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   <button
                     type="button"
                     onClick={() => onCreateNote(state.activeFolderId ?? undefined)}
-                    className="h-10 px-4 rounded-xl bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                    className="h-10 px-4 rounded-full bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5"
                   >
                     <Plus className="w-4 h-4" strokeWidth={2} />
                     <span>{t("view.newNoteAction")}</span>
@@ -898,7 +1401,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     <button
                       type="button"
                       onClick={onOpenTemplates}
-                      className="h-10 px-3.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1.5"
+                      className="h-10 px-3.5 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1.5"
                     >
                       <LayoutTemplate className="w-4 h-4" strokeWidth={1.7} />
                       <span>{t("mobile.templates")}</span>
@@ -908,42 +1411,70 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               ) : null}
             </div>
           </div>
+        ) : viewMode === "gallery" ? (
+          /* 2-Column Editorial Masonry Gallery Mode */
+          <div
+            role="list"
+            className="grid grid-cols-2 gap-2.5 px-3.5 pt-0.5 items-start"
+          >
+            <div className="flex flex-col gap-2.5 min-w-0">
+              {masonryColumns.left.map(renderMasonryCard)}
+            </div>
+            <div className="flex flex-col gap-2.5 min-w-0">
+              {masonryColumns.right.map(renderMasonryCard)}
+            </div>
+          </div>
         ) : (
-          <div role="list" className="flex flex-col gap-2.5">
-            {showPinnedSection ? (
-              <>
-                <div className="px-1 pt-0.5 text-[11.5px] font-medium text-light-outline dark:text-dark-outline flex items-center gap-1">
-                  <Pin className="w-3 h-3" strokeWidth={1.75} />
-                  <span>
-                    {t("mobile.pinnedSection")} · {pinnedNotes.length}
+          /* Bear 2 × Craft Editorial List Mode */
+          <div role="list" className="flex flex-col">
+            {/* Craft-Style 2-Column Pinned Cards Grid */}
+            {pinnedNotes.length > 0 && (
+              <section aria-label={t("mobile.pinnedFeatured")}>
+                <div className="px-5 pt-1.5 pb-1.5 flex items-center justify-between text-[12px] font-semibold text-light-outline dark:text-dark-outline select-none">
+                  <span className="inline-flex items-center gap-1">
+                    <Pin
+                      className="w-3 h-3 text-office-blue dark:text-dark-primary"
+                      fill="currentColor"
+                    />
+                    <span>{t("mobile.pinnedFeatured")}</span>
+                  </span>
+                  <span className="tabular-nums">
+                    {t("mobile.noteCountSuffix", { count: pinnedNotes.length })}
                   </span>
                 </div>
-                {pinnedNotes.map(renderNoteCard)}
-
-                <div className="px-1 pt-2 text-[11.5px] font-medium text-light-outline dark:text-dark-outline">
-                  {t("mobile.otherNotesSection")} · {regularNotes.length}
+                <div className="grid grid-cols-2 gap-2.5 px-3.5">
+                  {pinnedNotes.map(renderPinnedCard)}
                 </div>
-                {regularNotes.map(renderNoteCard)}
-              </>
-            ) : (
-              visibleNotes.map(renderNoteCard)
+              </section>
             )}
+
+            {/* Bear 2-Style Time-Grouped Inset Lists */}
+            {groupedRegularNotes.map((group, groupIdx) => {
+              const showHeader = Boolean(group.label);
+
+              return (
+                <section key={group.key} aria-label={group.label || undefined}>
+                  {showHeader && (
+                    <div
+                      className={`px-5 pb-1.5 flex items-center justify-between text-[12px] font-semibold text-light-outline dark:text-dark-outline select-none ${
+                        groupIdx === 0 && pinnedNotes.length === 0 ? "pt-1.5" : "pt-3.5"
+                      }`}
+                    >
+                      <span>{group.label}</span>
+                      <span className="tabular-nums">
+                        {t("mobile.noteCountSuffix", { count: group.notes.length })}
+                      </span>
+                    </div>
+                  )}
+                  <div className="uo-mobile-inset-card mx-3.5 overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant">
+                    {group.notes.map(renderInsetNoteRow)}
+                  </div>
+                </section>
+              );
+            })}
           </div>
         )}
       </div>
-
-      {/* Floating Single-Hand New Note FAB */}
-      {state.quickFilter !== "trash" && (
-        <button
-          type="button"
-          onClick={handleFabClick}
-          title={t("mobile.newNoteFabAria")}
-          aria-label={t("mobile.newNoteFabAria")}
-          className="absolute right-5 bottom-5 z-20 w-[52px] h-[52px] rounded-full bg-office-blue text-white shadow-[0_8px_24px_rgba(15,23,42,0.24)] active:scale-95 transition-transform flex items-center justify-center"
-        >
-          <Plus className="w-[23px] h-[23px]" strokeWidth={2.1} />
-        </button>
-      )}
 
       {/* Mobile Folder Manager Bottom Sheet */}
       {folderManagerOpen &&
@@ -960,7 +1491,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             }}
             className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px]"
           >
-            <div className="w-full max-w-[520px] max-h-[80dvh] rounded-t-[22px] bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.52)] flex flex-col overflow-hidden animate-fade-slide">
+            <div className="w-full max-w-[520px] max-h-[80dvh] rounded-t-[24px] bg-[var(--uo-mobile-surface)] border-t border-light-outline-variant dark:border-dark-outline-variant shadow-[0_-14px_40px_rgba(15,23,42,0.18)] dark:shadow-[0_-14px_40px_rgba(0,0,0,0.52)] flex flex-col overflow-hidden animate-fade-slide">
               {/* Sheet Handle */}
               <div className="pt-2.5 pb-1 flex justify-center shrink-0">
                 <span
@@ -1014,6 +1545,31 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 style={{ paddingBottom: "max(24px, env(safe-area-inset-bottom, 0px))" }}
                 className="flex-1 min-h-0 overflow-y-auto px-3 py-2"
               >
+                {/* All Folders quick reset row */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    notesStore.setActiveFolderId(null);
+                    notesStore.setQuickFilter("all");
+                    setFolderManagerOpen(false);
+                  }}
+                  className={`w-full min-h-[44px] px-3 py-1.5 mb-1 rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                    state.quickFilter === "all" && !state.activeFolderId && !state.activeTag
+                      ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
+                      : "text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <FolderOpen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                    <span className="text-[14.5px] font-medium truncate">
+                      {t("mobile.allNotesScope")}
+                    </span>
+                  </span>
+                  <span className="text-[12px] tabular-nums opacity-75">
+                    {liveNotes.length}
+                  </span>
+                </button>
+
                 {orderedFolders.length === 0 ? (
                   <div className="py-10 px-4 text-center flex flex-col items-center gap-2 text-light-outline dark:text-dark-outline">
                     <Folder className="w-7 h-7 opacity-55" strokeWidth={1.5} />
@@ -1034,6 +1590,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                         <div
                           onClick={() => {
                             if (isRenaming) return;
+                            notesStore.setQuickFilter("all");
                             notesStore.setActiveFolderId(folder.id);
                             setFolderManagerOpen(false);
                           }}

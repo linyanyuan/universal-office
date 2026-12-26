@@ -12,7 +12,7 @@ export function ToastHost() {
     <div
       className={`fixed ${
         layoutMode === "mobile"
-          ? "bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]"
+          ? "bottom-[var(--uo-mobile-dock-clearance,calc(84px+env(safe-area-inset-bottom,0px)))]"
           : "bottom-9"
       } left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-none w-max max-w-[calc(100vw-2rem)]`}
     >

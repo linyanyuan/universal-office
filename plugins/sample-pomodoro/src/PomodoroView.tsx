@@ -149,7 +149,7 @@ export function PomodoroView({ ctx, layoutMode }: PluginViewProps) {
     <div className={`uo-pomo-root ${layoutMode === "mobile" ? "is-mobile" : ""}`}>
       <div className="uo-pomo-shell">
         <header className="uo-pomo-header">
-          <div>
+          <div className="uo-pomo-header-copy">
             <h1>番茄专注钟</h1>
             <p>离线极简计时 · 支持 AI 副驾复盘与补录</p>
           </div>

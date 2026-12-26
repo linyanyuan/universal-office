@@ -1530,13 +1530,13 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
     <div
       className={`flex-1 min-w-0 min-h-0 flex ${
         isMobile
-          ? "flex-col bg-light-surface dark:bg-dark-surface"
+          ? "flex-col bg-transparent"
           : "bg-light-surface dark:bg-dark-background"
       } overflow-hidden`}
     >
-      {/* Section Navigation: Pure-White Sticky Sub-Page Bar on Mobile, Minimalist Sidebar on Desktop */}
+      {/* Section Navigation: Frosted Glass Sticky Sub-Page Bar on Mobile, Minimalist Sidebar on Desktop */}
       {isMobile ? (
-        <header className="shrink-0 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
+        <header className="shrink-0 bg-[var(--uo-mobile-glass-bg)] backdrop-blur-md border-b border-light-outline-variant dark:border-dark-outline-variant pt-[env(safe-area-inset-top,0px)] select-none">
           <div className="h-12 px-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
             <button
               type="button"
@@ -1653,9 +1653,9 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
             <div
               className={`${
                 isMobile
-                  ? "w-full flex-1"
-                  : "w-[224px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant"
-              } bg-light-surface dark:bg-dark-background flex flex-col min-h-0`}
+                  ? "w-full flex-1 bg-transparent"
+                  : "w-[224px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-background"
+              } flex flex-col min-h-0`}
             >
               <div className="px-4 py-3.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
                 <div className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
@@ -1900,7 +1900,11 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                 )}
               </div>
 
-              <div className="p-3 border-t border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+              <div
+                className={`p-3 border-t border-light-outline-variant dark:border-dark-outline-variant shrink-0 ${
+                  isMobile ? "uo-mobile-dock-pad bg-[var(--uo-mobile-surface)]" : ""
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setAddModalOpen(true)}
@@ -1918,10 +1922,20 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
             (draft ? (
               <form
                 onSubmit={(e) => void handleSaveDraft(e)}
-                className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-light-surface dark:bg-dark-background"
+                className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden ${
+                  isMobile
+                    ? "bg-transparent"
+                    : "bg-light-surface dark:bg-dark-background"
+                }`}
               >
                 {/* Sticky Detail Header */}
-                <div className="px-5 sm:px-8 py-4 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-background flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div
+                  className={`px-5 sm:px-8 py-4 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+                    isMobile
+                      ? "bg-[var(--uo-mobile-surface)]"
+                      : "bg-light-surface dark:bg-dark-background"
+                  }`}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <h2 className="text-[20px] leading-[26px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
                       {draft.name.trim() || draft.id}
@@ -1985,7 +1999,11 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                 {/* Smoothly Scrollable Form Body */}
                 <div
                   ref={detailScrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto px-5 py-6 sm:px-8 lg:px-12 bg-light-surface dark:bg-dark-background"
+                  className={`flex-1 min-h-0 overflow-y-auto px-5 py-6 sm:px-8 lg:px-12 ${
+                    isMobile
+                      ? "bg-transparent"
+                      : "bg-light-surface dark:bg-dark-background"
+                  }`}
                 >
                   <div className="w-full max-w-[780px] mx-auto flex flex-col pb-8">
                     {/* 0. Basic Info · Provider Display Name */}
@@ -2944,7 +2962,13 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                 </div>
 
                 {/* Sticky Footer Action Bar */}
-                <div className="px-5 sm:px-8 py-3.5 border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-background flex items-center justify-between gap-3 shrink-0">
+                <div
+                  className={`px-5 sm:px-8 border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3 shrink-0 ${
+                    isMobile
+                      ? "pt-3.5 uo-mobile-dock-pad bg-[var(--uo-mobile-surface)]"
+                      : "py-3.5 bg-light-surface dark:bg-dark-background"
+                  }`}
+                >
                   <span className="text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     {dirty ? t("settings.ai.unsavedChanges") : t("settings.ai.configSynced")}
                   </span>
@@ -2970,7 +2994,13 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
             ))}
         </div>
       ) : (
-        <div className="flex-1 min-w-0 overflow-y-auto px-5 sm:px-8 lg:px-14 py-6 sm:py-9 bg-light-surface dark:bg-dark-background">
+        <div
+          className={`flex-1 min-w-0 overflow-y-auto px-5 sm:px-8 lg:px-14 py-6 sm:py-9 ${
+            isMobile
+              ? "bg-transparent uo-mobile-dock-pad"
+              : "bg-light-surface dark:bg-dark-background"
+          }`}
+        >
           <div className="w-full max-w-[780px] mx-auto pb-12">
             {section === "general" && <GeneralSettingsSection />}
 
