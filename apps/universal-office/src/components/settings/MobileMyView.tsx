@@ -257,7 +257,7 @@ export function MobileMyView() {
   };
 
   const localeShortLabel = locale === "en-US" ? "English" : "简体中文";
-  const appVersion = systemInfo.appVersion || "0.3.2";
+  const appVersion = systemInfo.appVersion || "0.3.4";
   const hasUpdateBadge =
     updaterStatus === "ready" ||
     isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);

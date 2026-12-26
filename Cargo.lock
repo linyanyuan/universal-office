@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "office-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "universal-office"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "office-core",
  "rfd",

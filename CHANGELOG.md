@@ -5,6 +5,24 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-26
+
+### Added
+- **Full Mobile UI/UX Redesign (Tonal Paper Surfaces & Symmetrical Liquid-Glass Dock)**:
+  - Replaced the flat full-width mobile bottom bar with a symmetrical floating frosted-glass dock across all views, unifying theme token parity for Pure White, Warm Eye-Care, Dark, all 5 accent presets, and declarative theme packs (`MobileShell`, `MobileMyView`, `SettingsView`, `PluginCenter`, `AiSidebar`).
+  - Re-architected Built-in Notes mobile experience with Scheme A compose placement (restrained top-right compose button + scrollable inline quick-capture bar with templates/import, removing the abrupt bottom FAB), Craft-style 2-column pinned cards, Bear-style time-grouped inset lists with safe inline image thumbnails, 2-column masonry gallery toggle, borderless glass reading bar (`AI | Edit | Outline`), and frosted keyboard formatting capsule.
+  - Aligned Ledger mobile (`MobileLedgerView`) with Scheme A top-right `+` & inline quick-record/receipt strip, upgraded Official Doc mobile with `host:mobile-immersive` editor mode, GB/T 9704 mobile preview typography, and portaled AI/Proofread Bottom Sheet, and polished Pomodoro L1 mobile layout.
+  - Hardened keep-alive multi-plugin `host:mobile-back` routing (`{ handled, activePluginId }`), `host:mobile-immersive` resync, and `host:active-view-changed` portal cleanup.
+- **Android In-App APK Updater & External URL Opener**:
+  - Enabled in-app APK download, SHA-256 + ZIP `PK\x03\x04` verification, `FileProvider` cache staging, and native `ACTION_VIEW` installer launch with `REQUEST_INSTALL_PACKAGES` auto-resume (`AndroidSystemPlugin.kt` + `android_bridge.rs`), alongside Android external browser URL opening (`system_open_external_url`).
+- **Built-in Notes One-Click Empty Trash & Desktop Polish**:
+  - Added one-click **Empty Trash** (`notes.emptyTrash`) across desktop sidebar, trashed note banner, and mobile trash strip.
+  - Added desktop single-instance focus restoration without breaking maximized windows (`tauri-plugin-single-instance`), soft-break heading split, text-color persistence across line breaks, format painter, and floating centered pill editor toolbar.
+
+### Fixed
+- **Built-in Notes Inline AI & Selection Floating Popovers**: Eliminated top-left `(12, 8)` teleportation on keep-alive app switch, close-open flicker on blank margin clicks, viewport clipping, and `Escape` hierarchy conflicts (`floatingVisibility.ts`).
+- **AI Draft Prefill & Session Lifecycle**: Draft-prefill `"Send to AI Assistant"` now focuses cleanly inside `requestAnimationFrame` without auto-sending, and `hydrateSessions` preserves active empty sessions.
+
 ## [0.3.3] - 2026-12-25
 
 ### Security & Networking
