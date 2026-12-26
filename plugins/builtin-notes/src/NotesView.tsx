@@ -615,6 +615,11 @@ export const NotesView: React.FC<PluginViewProps> = ({
     [state.notes]
   );
 
+  const trashedCount = useMemo(
+    () => state.notes.filter((n) => n.trashed).length,
+    [state.notes]
+  );
+
   // Single-pane fallback note resolution (preserves existing tree/filter behavior)
   const singlePaneNote: NoteRecord | null = useMemo(() => {
     if (isTreeMode) {
@@ -1640,6 +1645,31 @@ export const NotesView: React.FC<PluginViewProps> = ({
     [ctx, isMobile, mobileScreen]
   );
 
+  const handleEmptyTrash = useCallback(async () => {
+    const count = notesStore.getState().notes.filter((n) => n.trashed).length;
+    if (count <= 0) {
+      ctx.ui.toast(nt("toast.trashAlreadyEmpty"), "info");
+      return;
+    }
+    const confirmed = await ctx.ui.confirm({
+      title: nt("confirm.emptyTrashTitle"),
+      description: nt("confirm.emptyTrashDesc", { count }),
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const removed = notesStore.emptyTrash();
+    if (isMobile && mobileScreen === "doc") {
+      setMobileEditing(false);
+      setMobileOutlineOpen(false);
+      setHistoryOpen(false);
+      setMobileScreen("list");
+    }
+    ctx.ui.toast(nt("toast.trashEmptied", { count: removed }), "info");
+  }, [ctx, isMobile, mobileScreen]);
+
+  const handleEmptyTrashRef = useRef(handleEmptyTrash);
+  handleEmptyTrashRef.current = handleEmptyTrash;
+
   const handleLockNote = useCallback(
     (note: NoteRecord) => {
       if (!note.isPrivate) return;
@@ -2066,6 +2096,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
           }
           notesStore.setQuickFilter("trash");
           break;
+        case "notes.emptyTrash":
+          void handleEmptyTrashRef.current();
+          break;
         case "notes.toggleSidebar":
           handleToggleSidebarRef.current();
           break;
@@ -2410,11 +2443,25 @@ export const NotesView: React.FC<PluginViewProps> = ({
             onClick={() => void handleDeleteNotePermanently(note)}
             className={`${
               isMobile ? "flex-1 h-9 rounded-lg justify-center" : "h-7 rounded-sm"
-            } px-2.5 bg-light-error text-white text-label-sm font-medium hover:opacity-90 inline-flex items-center gap-1 transition-opacity duration-150`}
+            } px-2.5 bg-light-error text-white text-label-sm font-medium hover:opacity-90 inline-flex items-center gap-1 whitespace-nowrap transition-opacity duration-150`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
             <span>{t("view.deletePermanently")}</span>
           </button>
+          {!isMobile && trashedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleEmptyTrash()}
+              title={t("sidebar.emptyTrashTitle")}
+              className="h-7 px-2.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-error/45 dark:border-dark-error/45 text-label-sm font-medium text-light-error dark:text-dark-error hover:bg-light-error hover:text-white hover:border-light-error dark:hover:bg-dark-error dark:hover:text-white dark:hover:border-dark-error inline-flex items-center gap-1 whitespace-nowrap transition-colors duration-150"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {t("view.emptyTrashAction")}
+                {trashedCount > 1 ? ` (${trashedCount})` : ""}
+              </span>
+            </button>
+          )}
         </div>
       </div>
     ) : null;

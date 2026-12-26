@@ -376,16 +376,20 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     };
 
     const handleResize = () => setPopover(null);
+    const viewSub = ctx?.events.on("host:active-view-changed", () => {
+      setPopover(null);
+    });
 
     document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", handleResize);
     return () => {
+      viewSub?.dispose();
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleResize);
     };
-  }, [popover, editor]);
+  }, [popover, editor, ctx]);
 
   useEffect(() => {
     if (popover?.kind === "link") {

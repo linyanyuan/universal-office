@@ -18,11 +18,18 @@ import {
   Table2,
 } from "lucide-react";
 import { nt, useNotesI18n, type NotesMessageKey } from "../i18n";
+import {
+  getScrollClipRect,
+  isEditorActuallyFocused,
+  isEditorDomVisible,
+  isValidViewportRect,
+} from "./floatingVisibility";
 
 export interface SlashMenuProps {
   editor: Editor | null;
   readOnly?: boolean;
   disabled?: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   onRequestInsertImage: () => void;
   onRunAiInstruction?: (instruction: string) => void;
 }
@@ -308,6 +315,7 @@ export const SlashMenu: React.FC<SlashMenuProps> = ({
   editor,
   readOnly = false,
   disabled = false,
+  scrollContainerRef,
   onRequestInsertImage,
   onRunAiInstruction,
 }) => {
@@ -433,7 +441,14 @@ export const SlashMenu: React.FC<SlashMenuProps> = ({
   );
 
   const detectSlashTrigger = useCallback(() => {
-    if (!editor || readOnly || disabled || editor.isDestroyed) {
+    if (
+      !editor ||
+      readOnly ||
+      disabled ||
+      editor.isDestroyed ||
+      !isEditorDomVisible(editor) ||
+      !isEditorActuallyFocused(editor)
+    ) {
       setMenuState(null);
       return;
     }
@@ -476,6 +491,19 @@ export const SlashMenu: React.FC<SlashMenuProps> = ({
 
     try {
       const coords = editor.view.coordsAtPos(slashTo);
+      if (!isValidViewportRect(coords)) {
+        setMenuState(null);
+        return;
+      }
+      const clip = getScrollClipRect(scrollContainerRef?.current ?? null);
+      if (
+        clip.bottom <= clip.top ||
+        coords.bottom <= clip.top ||
+        coords.top >= clip.bottom
+      ) {
+        setMenuState(null);
+        return;
+      }
       const menuWidth = 248;
       const estimatedHeight = 310;
       const left = Math.max(
@@ -498,7 +526,7 @@ export const SlashMenu: React.FC<SlashMenuProps> = ({
     } catch {
       setMenuState(null);
     }
-  }, [editor, readOnly, disabled]);
+  }, [editor, readOnly, disabled, scrollContainerRef]);
 
   useEffect(() => {
     if (!editor || readOnly || disabled) {

@@ -10,6 +10,11 @@ import {
   X,
 } from "lucide-react";
 import { nt, useNotesI18n } from "../i18n";
+import {
+  isEditorActuallyFocused,
+  isEditorDomVisible,
+  isValidViewportRect,
+} from "./floatingVisibility";
 
 export interface LinkBubbleBarProps {
   editor: Editor | null;
@@ -178,8 +183,21 @@ export const LinkBubbleBar: React.FC<LinkBubbleBarProps> = ({
   }, [clearHoverCloseTimer]);
 
   const syncFromCaret = useCallback(() => {
-    if (!editor || editor.isDestroyed || readOnly || disabled) {
+    if (
+      !editor ||
+      editor.isDestroyed ||
+      readOnly ||
+      disabled ||
+      !isEditorDomVisible(editor)
+    ) {
       closeBubble();
+      return;
+    }
+
+    if (!isEditorActuallyFocused(editor) && !editingRef.current) {
+      if (activeLinkRef.current?.source === "caret") {
+        closeBubble();
+      }
       return;
     }
 
@@ -198,7 +216,7 @@ export const LinkBubbleBar: React.FC<LinkBubbleBarProps> = ({
         return;
       }
       const rect = findCaretAnchorRect(editor);
-      if (!rect) return;
+      if (!rect || !isValidViewportRect(rect)) return;
       clearHoverCloseTimer();
       setActiveLink((prev) => {
         if (prev && prev.source === "caret" && prev.href !== href && editingRef.current) {
@@ -257,7 +275,7 @@ export const LinkBubbleBar: React.FC<LinkBubbleBarProps> = ({
     };
 
     const handleMouseOver = (event: MouseEvent) => {
-      if (editingRef.current) return;
+      if (editingRef.current || !isEditorDomVisible(editor)) return;
       if (!editor.state.selection.empty) {
         closeBubble();
         return;
@@ -267,12 +285,14 @@ export const LinkBubbleBar: React.FC<LinkBubbleBarProps> = ({
       if (!anchor || !editor.view.dom.contains(anchor)) return;
       const href = anchor.getAttribute("href")?.trim();
       if (!href) return;
+      const rect = anchor.getBoundingClientRect();
+      if (!isValidViewportRect(rect)) return;
 
       clearHoverCloseTimer();
       setActiveLink({
         href,
         source: "hover",
-        anchorRect: anchor.getBoundingClientRect(),
+        anchorRect: rect,
         hoverEl: anchor,
       });
     };
@@ -291,15 +311,29 @@ export const LinkBubbleBar: React.FC<LinkBubbleBarProps> = ({
       }
     };
 
+    const handleBlur = ({ event }: { event: FocusEvent }) => {
+      const related = event.relatedTarget as HTMLElement | null;
+      if (related && barRef.current?.contains(related)) {
+        return;
+      }
+      if (!editingRef.current && activeLinkRef.current?.source === "caret") {
+        closeBubble();
+      }
+    };
+
     const dom = editor.view.dom;
     editor.on("selectionUpdate", handleSelectionUpdate);
     editor.on("transaction", handleTransaction);
+    editor.on("focus", handleSelectionUpdate);
+    editor.on("blur", handleBlur);
     dom.addEventListener("mouseover", handleMouseOver);
     dom.addEventListener("mouseout", handleMouseOut);
 
     return () => {
       editor.off("selectionUpdate", handleSelectionUpdate);
       editor.off("transaction", handleTransaction);
+      editor.off("focus", handleSelectionUpdate);
+      editor.off("blur", handleBlur);
       dom.removeEventListener("mouseover", handleMouseOver);
       dom.removeEventListener("mouseout", handleMouseOut);
     };
@@ -318,12 +352,21 @@ export const LinkBubbleBar: React.FC<LinkBubbleBarProps> = ({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closeBubble();
-        if (editor && !editor.isDestroyed) {
-          editor.commands.focus();
-        }
+      if (e.key !== "Escape") return;
+      const insideEditor =
+        e.target instanceof Node &&
+        Boolean(editor && !editor.isDestroyed && editor.view.dom.contains(e.target));
+      if (e.defaultPrevented && !insideEditor) return;
+      if (document.body.dataset.shortcutRecording === "true") return;
+      const activeModal = document.querySelector('[aria-modal="true"]');
+      if (activeModal && (!barRef.current || !activeModal.contains(barRef.current))) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      closeBubble();
+      if (editor && !editor.isDestroyed && editingRef.current) {
+        editor.commands.focus();
       }
     };
 

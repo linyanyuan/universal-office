@@ -495,6 +495,8 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
             set({ applying: false });
           }
         }, 5000);
+      } else if (result.mode === "android_permission_required") {
+        set({ applying: false });
       } else {
         set({ applying: false, modalOpen: false });
       }

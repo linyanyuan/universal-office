@@ -1,3 +1,4 @@
+mod android_bridge;
 mod commands;
 mod dev_watcher;
 mod overlay;
@@ -102,6 +103,7 @@ pub fn run() {
     }
 
     builder
+        .plugin(android_bridge::init())
         .register_uri_scheme_protocol("uplugin", protocol::handle_uplugin_request)
         .setup(|app| {
             let default_dir = app

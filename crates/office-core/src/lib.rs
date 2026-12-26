@@ -902,6 +902,10 @@ impl OfficeCore {
         external_files::open_external_url(url)
     }
 
+    pub fn validate_external_url(&self, url: &str) -> AppResult<String> {
+        external_files::validate_external_http_url(url)
+    }
+
     pub fn system_get_info(&self) -> SystemInfo {
         let platform = if cfg!(target_os = "windows") {
             "windows"
@@ -1133,6 +1137,11 @@ impl OfficeCore {
     ) -> AppResult<UpdateApplyResult> {
         self.updater
             .apply_update(&self.storage, file_path, install_kind)
+    }
+
+    pub fn updater_prepare_android_apk(&self, file_path: &str) -> AppResult<PathBuf> {
+        self.updater
+            .prepare_android_apk_update(&self.storage, file_path)
     }
 }
 

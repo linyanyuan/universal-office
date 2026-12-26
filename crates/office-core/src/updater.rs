@@ -961,6 +961,7 @@ fn can_apply_in_app(install_kind: InstallKind, recommended_asset: &Option<Update
                 | InstallKind::MacosDmg
                 | InstallKind::LinuxAppImage
                 | InstallKind::LinuxPackage
+                | InstallKind::AndroidApk
         )
 }
 
@@ -1388,11 +1389,11 @@ fn sanitize_part_token(download_id: &str) -> String {
     }
 }
 
-fn compute_file_digest_and_magic(path: &Path) -> AppResult<(String, u64, [u8; 2], usize)> {
+fn compute_file_digest_and_magic(path: &Path) -> AppResult<(String, u64, [u8; 4], usize)> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
-    let mut magic = [0u8; 2];
+    let mut magic = [0u8; 4];
     let mut magic_len: usize = 0;
     let mut buf = [0u8; 64 * 1024];
 
@@ -1401,8 +1402,8 @@ fn compute_file_digest_and_magic(path: &Path) -> AppResult<(String, u64, [u8; 2]
         if n == 0 {
             break;
         }
-        if magic_len < 2 {
-            let take = (2 - magic_len).min(n);
+        if magic_len < 4 {
+            let take = (4 - magic_len).min(n);
             magic[magic_len..magic_len + take].copy_from_slice(&buf[..take]);
             magic_len += take;
         }
@@ -1981,12 +1982,12 @@ impl AppUpdater {
         })
     }
 
-    pub fn apply_update(
+    fn verify_and_prepare_update_file(
         &self,
         storage: &Storage,
         file_path: &str,
         install_kind: InstallKind,
-    ) -> AppResult<UpdateApplyResult> {
+    ) -> AppResult<(PathBuf, String)> {
         let trimmed = file_path.trim();
         if trimmed.is_empty() {
             return Err(AppError::Validation("更新包路径不能为空".into()));
@@ -2072,7 +2073,7 @@ impl AppUpdater {
                         "Windows 便携版更新包必须为 .exe 文件".into(),
                     ));
                 }
-                if magic_len < 2 || magic != [0x4D, 0x5A] {
+                if magic_len < 2 || &magic[..2] != b"MZ" {
                     return Err(AppError::Validation(
                         "Windows 便携版更新包不是有效的 PE 可执行文件（缺少 MZ 头）".into(),
                     ));
@@ -2080,7 +2081,7 @@ impl AppUpdater {
             }
             InstallKind::WindowsInstaller => match ext.as_str() {
                 "exe" => {
-                    if magic_len < 2 || magic != [0x4D, 0x5A] {
+                    if magic_len < 2 || &magic[..2] != b"MZ" {
                         return Err(AppError::Validation(
                             "Windows 安装程序不是有效的 PE 可执行文件（缺少 MZ 头）".into(),
                         ));
@@ -2100,11 +2101,49 @@ impl AppUpdater {
                     ));
                 }
             }
+            InstallKind::AndroidApk => {
+                if ext != "apk" {
+                    return Err(AppError::Validation(
+                        "Android 更新包必须为 .apk 文件".into(),
+                    ));
+                }
+                if magic_len < 4 || magic != [0x50, 0x4B, 0x03, 0x04] {
+                    return Err(AppError::Validation(
+                        "Android 更新包不是有效的 APK 文件（缺少 ZIP/PK 头）".into(),
+                    ));
+                }
+            }
             _ => {}
         }
 
         // Flush SQLite WAL across all open DBs before replacing or launching installer.
         storage.checkpoint_all()?;
+
+        Ok((canonical_path, ext))
+    }
+
+    /// Validates a downloaded Android APK (path fence, session verification, TOCTOU SHA-256
+    /// re-hash, `.apk` extension, ZIP/PK magic, and SQLite WAL flush) and returns the
+    /// canonical path for the Tauri Android native bridge to hand off to FileProvider.
+    pub fn prepare_android_apk_update(
+        &self,
+        storage: &Storage,
+        file_path: &str,
+    ) -> AppResult<PathBuf> {
+        let (canonical_path, _) =
+            self.verify_and_prepare_update_file(storage, file_path, InstallKind::AndroidApk)?;
+        Ok(canonical_path)
+    }
+
+    pub fn apply_update(
+        &self,
+        storage: &Storage,
+        file_path: &str,
+        install_kind: InstallKind,
+    ) -> AppResult<UpdateApplyResult> {
+        let updates_dir = self.updates_dir();
+        let (canonical_path, ext) =
+            self.verify_and_prepare_update_file(storage, file_path, install_kind)?;
 
         match install_kind {
             InstallKind::WindowsPortable => {
@@ -2279,7 +2318,11 @@ impl AppUpdater {
                 }
             }
 
-            InstallKind::AndroidApk | InstallKind::Unknown => Err(AppError::Validation(
+            InstallKind::AndroidApk => Err(AppError::Validation(
+                "Android APK 安装需通过移动端原生安装器完成，当前运行环境不支持".into(),
+            )),
+
+            InstallKind::Unknown => Err(AppError::Validation(
                 "当前平台不支持应用内直接安装更新，请前往发布页手动下载安装".into(),
             )),
         }
@@ -2945,7 +2988,7 @@ mod tests {
         });
         assert!(can_apply_in_app(InstallKind::WindowsPortable, &asset));
         assert!(can_apply_in_app(InstallKind::MacosDmg, &asset));
-        assert!(!can_apply_in_app(InstallKind::AndroidApk, &asset));
+        assert!(can_apply_in_app(InstallKind::AndroidApk, &asset));
         assert!(!can_apply_in_app(InstallKind::Unknown, &asset));
         assert!(!can_apply_in_app(InstallKind::WindowsPortable, &None));
     }
@@ -3145,6 +3188,65 @@ mod tests {
                 &wrong_canon.to_string_lossy(),
                 InstallKind::WindowsPortable,
             )
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+
+        // Valid Android APK (PK\x03\x04 magic + .apk ext + verified hash) passes prepare_android_apk_update
+        let valid_apk = updates_dir.join("Universal-Office_0.3.4_android-arm64.apk");
+        let apk_bytes = b"PK\x03\x04dummy-apk-zip-payload";
+        fs::write(&valid_apk, apk_bytes).unwrap();
+        let apk_canon = canonical_display_path(&valid_apk);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&apk_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::AndroidApk,
+                sha256_actual: hex::encode(Sha256::digest(apk_bytes)),
+                bytes: apk_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        let prepared_apk = updater
+            .prepare_android_apk_update(&storage, &apk_canon.to_string_lossy())
+            .expect("valid verified APK should pass preparation");
+        assert_eq!(
+            normalize_for_compare(&prepared_apk),
+            normalize_for_compare(&apk_canon)
+        );
+
+        // Non-ZIP magic rejected for AndroidApk
+        let bad_apk = updates_dir.join("corrupted.apk");
+        let bad_apk_bytes = b"<html>404 not found</html>";
+        fs::write(&bad_apk, bad_apk_bytes).unwrap();
+        let bad_apk_canon = canonical_display_path(&bad_apk);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&bad_apk_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::AndroidApk,
+                sha256_actual: hex::encode(Sha256::digest(bad_apk_bytes)),
+                bytes: bad_apk_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        let err = updater
+            .prepare_android_apk_update(&storage, &bad_apk_canon.to_string_lossy())
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+
+        // Wrong extension rejected for AndroidApk even with PK\x03\x04 magic
+        let wrong_apk_ext = updates_dir.join("archive.zip");
+        fs::write(&wrong_apk_ext, apk_bytes).unwrap();
+        let wrong_apk_canon = canonical_display_path(&wrong_apk_ext);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&wrong_apk_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::AndroidApk,
+                sha256_actual: hex::encode(Sha256::digest(apk_bytes)),
+                bytes: apk_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        let err = updater
+            .prepare_android_apk_update(&storage, &wrong_apk_canon.to_string_lossy())
             .unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
 

@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { nt, useNotesI18n, type NotesMessageKey } from "../i18n";
+import { isValidViewportRect } from "./floatingVisibility";
 
 export interface AnchorRect {
   top: number;
@@ -47,8 +48,11 @@ export interface InlineAiPreset {
 
 export interface InlineAiPopoverProps {
   open: boolean;
+  hostVisible?: boolean;
   kind: "text" | "table" | "image";
   anchorRect: AnchorRect | null;
+  getLiveAnchorRect?: () => AnchorRect | null;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   content?: string;
   image?: InlineAiImageInput;
   tableSelection?: InlineAiTableSelection;
@@ -150,8 +154,11 @@ type GenerationStatus = "idle" | "streaming" | "done" | "error";
 
 export const InlineAiPopover: React.FC<InlineAiPopoverProps> = ({
   open,
+  hostVisible = true,
   kind,
   anchorRect,
+  getLiveAnchorRect,
+  scrollContainerRef,
   content,
   image,
   tableSelection,
@@ -340,26 +347,48 @@ export const InlineAiPopover: React.FC<InlineAiPopoverProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sessionKey]);
 
-  // Keep card viewport-clamped as height changes while streaming or displaying results
+  // Dismiss idle/error popovers immediately when the Notes tab becomes hidden
+  // (e.g. user switched to another extension app, Settings, or Marketplace).
+  // Streaming/done popovers stay hidden while inactive and resume cleanly if user returns.
+  useEffect(() => {
+    if (!open || hostVisible) return;
+    if (statusRef.current === "idle" || statusRef.current === "error") {
+      abortInFlight();
+      onClose();
+    }
+  }, [open, hostVisible, abortInFlight, onClose]);
+
+  // Keep card viewport-clamped as height changes while streaming, scrolling, or displaying results
   const recomputePosition = useCallback(() => {
-    if (!anchorRect || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
+    const live = getLiveAnchorRect?.();
+    const effectiveAnchor = isValidViewportRect(live)
+      ? live
+      : isValidViewportRect(anchorRect)
+        ? anchorRect
+        : null;
+    if (!effectiveAnchor) return;
+
     const cardWidth = Math.min(456, window.innerWidth - 24);
-    const cardHeight = cardRef.current?.offsetHeight || 220;
+    const cardHeight = Math.min(
+      cardRef.current?.offsetHeight || 220,
+      window.innerHeight - 24
+    );
     const margin = 12;
 
-    const rawLeft = anchorRect.left;
+    const rawLeft = effectiveAnchor.left;
     const left = Math.max(
       margin,
       Math.min(rawLeft, window.innerWidth - cardWidth - margin)
     );
 
-    const belowTop = anchorRect.bottom + 8;
+    const belowTop = effectiveAnchor.bottom + 8;
     const spaceBelow = window.innerHeight - belowTop - margin;
-    const spaceAbove = anchorRect.top - 8 - margin;
+    const spaceAbove = effectiveAnchor.top - 8 - margin;
 
     let top = belowTop;
     if (spaceBelow < cardHeight && spaceAbove > spaceBelow) {
-      top = Math.max(margin, anchorRect.top - cardHeight - 8);
+      top = Math.max(margin, effectiveAnchor.top - cardHeight - 8);
     } else {
       top = Math.max(
         margin,
@@ -367,20 +396,37 @@ export const InlineAiPopover: React.FC<InlineAiPopoverProps> = ({
       );
     }
 
-    setPosition({ top, left });
-  }, [anchorRect]);
+    setPosition((prev) =>
+      Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5
+        ? prev
+        : { top, left }
+    );
+  }, [anchorRect, getLiveAnchorRect]);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || !hostVisible) return;
     recomputePosition();
-  }, [open, recomputePosition, status, outputText, errorMessage]);
+  }, [open, hostVisible, recomputePosition, status, outputText, errorMessage]);
 
   useEffect(() => {
-    if (!open) return;
-    const handleResize = () => recomputePosition();
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [open, recomputePosition]);
+    if (!open || !hostVisible) return;
+    let rafId: number | null = null;
+    const scheduleRecompute = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        recomputePosition();
+      });
+    };
+    const scrollEl = scrollContainerRef?.current ?? null;
+    scrollEl?.addEventListener("scroll", scheduleRecompute, { passive: true });
+    window.addEventListener("resize", scheduleRecompute);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      scrollEl?.removeEventListener("scroll", scheduleRecompute);
+      window.removeEventListener("resize", scheduleRecompute);
+    };
+  }, [open, hostVisible, scrollContainerRef, recomputePosition]);
 
   // Auto-scroll streamed preview to bottom unless user scrolled up
   useEffect(() => {
@@ -389,33 +435,42 @@ export const InlineAiPopover: React.FC<InlineAiPopoverProps> = ({
     }
   }, [outputText, status]);
 
-  // Escape closes (aborting active generation first); outside click only dismisses when idle
+  // Escape closes (respecting shortcut recording & higher-priority modals);
+  // outside click dismisses when idle or error (keeping streaming/done results safe).
   useEffect(() => {
-    if (!open) return;
+    if (!open || !hostVisible) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        abortInFlight();
-        onClose();
+      if (e.key !== "Escape") return;
+      const preventedOutsideEditor =
+        e.defaultPrevented &&
+        !(e.target instanceof HTMLElement && e.target.closest(".ProseMirror"));
+      if (preventedOutsideEditor) return;
+      if (document.body.dataset.shortcutRecording === "true") return;
+      const activeModal = document.querySelector('[aria-modal="true"]');
+      if (activeModal && (!cardRef.current || !activeModal.contains(cardRef.current))) {
+        return;
       }
+      e.preventDefault();
+      e.stopPropagation();
+      abortInFlight();
+      onClose();
     };
 
     const handleMouseDown = (e: MouseEvent) => {
       if (cardRef.current?.contains(e.target as Node)) return;
-      if (statusRef.current === "idle") {
+      if (statusRef.current === "idle" || statusRef.current === "error") {
         onClose();
       }
     };
 
-    document.addEventListener("keydown", handleKeyDown, { capture: true });
+    document.addEventListener("keydown", handleKeyDown);
     document.addEventListener("mousedown", handleMouseDown);
     return () => {
-      document.removeEventListener("keydown", handleKeyDown, { capture: true });
+      document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("mousedown", handleMouseDown);
     };
-  }, [open, abortInFlight, onClose]);
+  }, [open, hostVisible, abortInFlight, onClose]);
 
   const showReplaceButton = useMemo(() => {
     if (!canReplaceTarget || !onReplace || kind === "image") return false;
@@ -462,7 +517,7 @@ export const InlineAiPopover: React.FC<InlineAiPopoverProps> = ({
     void runGeneration(instruction);
   };
 
-  if (!open || !anchorRect || typeof document === "undefined") {
+  if (!open || !hostVisible || !isValidViewportRect(anchorRect) || typeof document === "undefined") {
     return null;
   }
 

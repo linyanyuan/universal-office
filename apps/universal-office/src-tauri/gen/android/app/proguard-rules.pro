@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Tauri Android bridge plugin class & @Command methods under R8 release optimization
+-keep @app.tauri.annotation.TauriPlugin class com.uoffice.desktop.** { *; }
+-keep @app.tauri.annotation.InvokeArg class com.uoffice.desktop.** { *; }
+-keep class com.uoffice.desktop.AndroidSystemPlugin { *; }
+-keep class com.uoffice.desktop.AndroidSystemPlugin$* { *; }

@@ -798,16 +798,16 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
 
       {/* Contextual Utility Strip for Trash */}
       {state.quickFilter === "trash" && trashedCount > 0 && (
-        <div className="shrink-0 px-4 py-2 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 bg-light-surface dark:bg-dark-surface">
-          <span className="text-[12px] text-light-outline dark:text-dark-outline tabular-nums">
-            {t("mobile.tabTrash")} · {trashedCount}
+        <div className="shrink-0 px-4 py-2 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2 bg-light-error-container/25 dark:bg-dark-error-container/20">
+          <span className="text-[12px] text-light-on-error-container/85 dark:text-dark-on-error-container/85 tabular-nums truncate">
+            {t("sidebar.trashBannerCount", { count: trashedCount })}
           </span>
           <button
             type="button"
             onClick={() => void handleEmptyTrash()}
-            className="text-[12.5px] font-medium text-light-error dark:text-dark-error inline-flex items-center gap-1"
+            className="h-7 px-2.5 rounded-md shrink-0 whitespace-nowrap text-[12px] font-medium text-light-error dark:text-dark-error bg-light-surface dark:bg-dark-surface border border-light-error/35 dark:border-dark-error/40 active:opacity-80 inline-flex items-center gap-1"
           >
-            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.7} />
+            <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
             <span>{t("sidebar.emptyTrashBtn")}</span>
           </button>
         </div>

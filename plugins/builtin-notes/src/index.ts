@@ -155,6 +155,12 @@ export const BUILTIN_NOTES_MANIFEST: PluginManifest = {
         icon: "trash-2",
         category: "notes",
       },
+      {
+        id: "notes.emptyTrash",
+        title: "清空笔记回收站",
+        icon: "trash-2",
+        category: "notes",
+      },
     ],
     radialCommands: [
       "notes.new",
@@ -815,6 +821,7 @@ export const builtinNotesPlugin = definePlugin({
       "notes.reopenTab",
       "notes.focusOtherPane",
       "notes.openTrash",
+      "notes.emptyTrash",
     ] as const;
 
     for (const commandId of forwardedCommands) {

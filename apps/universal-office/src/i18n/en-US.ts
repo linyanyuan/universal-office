@@ -245,6 +245,7 @@ export const enUS: Record<I18nKey, string> = {
   "updater.readyUnverified": "Download complete (no checksum published for this release)",
   "updater.installLater": "Install Later",
   "updater.restartAndUpdate": "Restart & Update Now",
+  "updater.installApk": "Install Update",
   "updater.openInstaller": "Open Installer",
   "updater.applying": "Applying update...",
   "updater.retryDownload": "Retry Download",

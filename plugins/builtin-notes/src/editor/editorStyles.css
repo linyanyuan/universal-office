@@ -2294,6 +2294,9 @@ html.dark .uo-slash-menu {
   position: fixed;
   z-index: 90;
   width: min(456px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  display: flex;
+  flex-direction: column;
   border-radius: 12px;
   background: #ffffff;
   border: 1px solid var(--uo-border);
@@ -2548,6 +2551,8 @@ html.dark .uo-inline-ai-badge.is-selection {
 .uo-inline-ai-preview {
   margin: 0 12px 10px;
   padding: 10px 12px;
+  min-height: 0;
+  flex: 0 1 auto;
   max-height: 224px;
   overflow-y: auto;
   border-radius: 8px;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
@@ -18,6 +18,12 @@ import {
 } from "lucide-react";
 
 import type { AnchorRect } from "./InlineAiPopover";
+import {
+  getScrollClipRect,
+  getVisibleSelectionRect,
+  isEditorActuallyFocused,
+  isEditorDomVisible,
+} from "./floatingVisibility";
 import { useNotesI18n, type NotesMessageKey } from "../i18n";
 
 export interface SelectionAiPayload {
@@ -32,6 +38,7 @@ export interface SelectionBubbleBarProps {
   editor: Editor | null;
   readOnly?: boolean;
   disabled?: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   onOpenInlineAi: (payload: SelectionAiPayload) => void;
 }
 
@@ -83,6 +90,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   editor,
   readOnly = false,
   disabled = false,
+  scrollContainerRef,
   onOpenInlineAi,
 }) => {
   const { t } = useNotesI18n();
@@ -93,98 +101,179 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   const [linkEditing, setLinkEditing] = useState(false);
   const [linkValue, setLinkValue] = useState("");
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
-  const [, setTick] = useState(0);
+  const [, setFormatTick] = useState(0);
 
+  const posRef = useRef<BubblePosition | null>(null);
+  posRef.current = pos;
   const linkEditingRef = useRef(false);
   linkEditingRef.current = linkEditing;
-  const isPointerSelectingRef = useRef(false);
+  const aiMenuOpenRef = useRef(false);
+  aiMenuOpenRef.current = aiMenuOpen;
+  const pointerSessionRef = useRef<{
+    mode: "editor" | "outside";
+    startFrom: number;
+    startTo: number;
+  } | null>(null);
+  const dismissedSelectionKeyRef = useRef<string | null>(null);
   const releaseRafRef = useRef<number | null>(null);
 
-  const updateBubble = useCallback(() => {
-    if (!editor || readOnly || disabled || editor.isDestroyed) {
-      setPos(null);
-      setLinkEditing(false);
-      setAiMenuOpen(false);
-      return;
-    }
-
-    // Never resurrect floating bar over an unfocused editor (e.g. clicking Title, AI sidebar, or split pane)
-    if (!editor.isFocused && !linkEditingRef.current) {
-      setPos(null);
-      setAiMenuOpen(false);
-      return;
-    }
-
-    // Wait until the user finishes dragging with the mouse before showing the floating bar
-    if (isPointerSelectingRef.current) {
-      if (!linkEditingRef.current) {
-        setPos(null);
-        setAiMenuOpen(false);
-      }
-      return;
-    }
-
-    const { selection } = editor.state;
-    const isTextSelection = selection instanceof TextSelection;
-    if (!isTextSelection || selection.empty || editor.isActive("codeBlock")) {
-      if (!linkEditingRef.current) {
-        setPos(null);
-        setAiMenuOpen(false);
-      }
-      return;
-    }
-
-    const { from, to } = selection;
-    const selectedText = editor.state.doc.textBetween(from, to, "\n").trim();
-    if (!selectedText) {
-      if (!linkEditingRef.current) {
-        setPos(null);
-        setAiMenuOpen(false);
-      }
-      return;
-    }
-
-    try {
-      const start = editor.view.coordsAtPos(from);
-      const end = editor.view.coordsAtPos(to);
-      const centerX = (start.left + end.right) / 2;
-      const estimatedWidth = barRef.current?.offsetWidth || 356;
+  const computeBubbleCoords = useCallback(
+    (anchorRect: AnchorRect, widthEstimate: number) => {
+      const clip = getScrollClipRect(scrollContainerRef?.current ?? null);
+      const barHeight = barRef.current?.offsetHeight || 36;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const horizMargin = widthEstimate >= vw - 24 ? 8 : 12;
+      const centerX = (anchorRect.left + anchorRect.right) / 2;
       const clampedLeft = Math.max(
-        12,
-        Math.min(centerX - estimatedWidth / 2, window.innerWidth - estimatedWidth - 12)
+        horizMargin,
+        Math.min(centerX - widthEstimate / 2, vw - widthEstimate - horizMargin)
       );
 
-      const aboveTop = Math.min(start.top, end.top) - 44;
-      const belowTop = Math.max(start.bottom, end.bottom) + 8;
-      const top = aboveTop >= 12 ? aboveTop : belowTop;
+      const minTop = Math.max(12, clip.top + 6);
+      const maxTop = Math.max(minTop, Math.min(vh - barHeight - 12, clip.bottom - barHeight - 6));
+      const aboveTop = anchorRect.top - barHeight - 8;
+      const belowTop = anchorRect.bottom + 8;
 
-      const anchorRect: AnchorRect = {
-        top: Math.min(start.top, end.top),
-        bottom: Math.max(start.bottom, end.bottom),
-        left: Math.min(start.left, end.left),
-        right: Math.max(start.right, end.right),
-      };
+      let top: number;
+      if (aboveTop >= minTop) {
+        top = Math.min(aboveTop, maxTop);
+      } else if (belowTop <= maxTop) {
+        top = Math.max(minTop, belowTop);
+      } else {
+        top = minTop;
+      }
+
+      return { top, left: clampedLeft };
+    },
+    [scrollContainerRef]
+  );
+
+  const updateBubble = useCallback(
+    (options?: { bumpFormatTick?: boolean }) => {
+      if (!editor || readOnly || disabled || editor.isDestroyed) {
+        setPos(null);
+        setLinkEditing(false);
+        setAiMenuOpen(false);
+        return;
+      }
+
+      // Guard against hidden keep-alive tabs (display: none) where coordsAtPos returns (0,0,0,0)
+      if (!isEditorDomVisible(editor)) {
+        setPos(null);
+        setLinkEditing(false);
+        setAiMenuOpen(false);
+        return;
+      }
+
+      // Never resurrect floating bar over an unfocused editor (e.g. clicking Title, AI sidebar,
+      // another extension app, or split pane). Always verify actual DOM focus, not just Tiptap's flag.
+      if (!isEditorActuallyFocused(editor) && !linkEditingRef.current) {
+        setPos(null);
+        setAiMenuOpen(false);
+        return;
+      }
+
+      // Wait until the user finishes dragging with the mouse before showing the floating bar
+      if (pointerSessionRef.current) {
+        if (!linkEditingRef.current) {
+          setPos(null);
+          setAiMenuOpen(false);
+        }
+        return;
+      }
+
+      const { selection } = editor.state;
+      const isTextSelection = selection instanceof TextSelection;
+      if (!isTextSelection || selection.empty || editor.isActive("codeBlock")) {
+        dismissedSelectionKeyRef.current = null;
+        if (!linkEditingRef.current) {
+          setPos(null);
+          setAiMenuOpen(false);
+        }
+        return;
+      }
+
+      const { from, to } = selection;
+      const selectionKey = `${from}:${to}`;
+      if (dismissedSelectionKeyRef.current === selectionKey && !linkEditingRef.current) {
+        setPos(null);
+        setAiMenuOpen(false);
+        return;
+      }
+      if (dismissedSelectionKeyRef.current && dismissedSelectionKeyRef.current !== selectionKey) {
+        dismissedSelectionKeyRef.current = null;
+      }
+
+      const selectedText = editor.state.doc.textBetween(from, to, "\n").trim();
+      if (!selectedText) {
+        if (!linkEditingRef.current) {
+          setPos(null);
+          setAiMenuOpen(false);
+        }
+        return;
+      }
+
+      const clip = getScrollClipRect(scrollContainerRef?.current ?? null);
+      const anchorRect = getVisibleSelectionRect(editor, from, to, clip);
+      if (!anchorRect) {
+        if (!linkEditingRef.current) {
+          setPos(null);
+          setAiMenuOpen(false);
+        }
+        return;
+      }
+
+      const estimatedWidth = barRef.current?.offsetWidth || 356;
+      const { top, left } = computeBubbleCoords(anchorRect, estimatedWidth);
 
       setPos((prev) => {
         if (prev && prev.selectedText !== selectedText) {
           setAiMenuOpen(false);
         }
-        return { top, left: clampedLeft, from, to, selectedText, anchorRect };
+        if (
+          prev &&
+          Math.abs(prev.top - top) < 0.5 &&
+          Math.abs(prev.left - left) < 0.5 &&
+          prev.from === from &&
+          prev.to === to &&
+          prev.selectedText === selectedText
+        ) {
+          return prev;
+        }
+        return { top, left, from, to, selectedText, anchorRect };
       });
-      setTick((n) => (n + 1) % 100000);
-    } catch {
-      setPos(null);
-      setAiMenuOpen(false);
+      if (options?.bumpFormatTick) {
+        setFormatTick((n) => (n + 1) % 100000);
+      }
+    },
+    [editor, readOnly, disabled, scrollContainerRef, computeBubbleCoords]
+  );
+
+  // Refine horizontal/vertical clamping with actual rendered width before first paint
+  useLayoutEffect(() => {
+    if (!pos || !barRef.current) return;
+    const actualWidth = barRef.current.offsetWidth;
+    if (!actualWidth) return;
+    const { top, left } = computeBubbleCoords(pos.anchorRect, actualWidth);
+    if (Math.abs(left - pos.left) >= 1 || Math.abs(top - pos.top) >= 1) {
+      setPos((prev) => (prev ? { ...prev, top, left } : prev));
     }
-  }, [editor, readOnly, disabled]);
+  }, [pos, linkEditing, computeBubbleCoords]);
 
   useEffect(() => {
     if (!editor || readOnly || disabled) {
+      pointerSessionRef.current = null;
+      dismissedSelectionKeyRef.current = null;
       setPos(null);
       setLinkEditing(false);
       setAiMenuOpen(false);
       return;
     }
+
+    const handleSelectionOrTransaction = () => {
+      updateBubble({ bumpFormatTick: true });
+    };
 
     const handleBlur = ({ event }: { event: FocusEvent }) => {
       const related = event.relatedTarget as HTMLElement | null;
@@ -205,8 +294,50 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.pointerType === "touch" || event.button !== 0) return;
-      if (barRef.current?.contains(event.target as Node)) return;
-      isPointerSelectingRef.current = true;
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      // Clicking inside the bubble bar itself should never hide it
+      if (barRef.current?.contains(target)) return;
+      // Clicking the docked formatting ribbon or its popovers while text is selected:
+      // - Direct format buttons (Bold/Italic/Color primary click) keep the bubble bar steady (no flicker).
+      // - Dropdown popover triggers (`[data-popover-trigger]`) dismiss the bubble bar cleanly so the
+      //   toolbar dropdown never overlaps it.
+      if (target.closest(".uo-editor-ribbon-host, .uo-toolbar-popover")) {
+        if (target.closest("[data-popover-trigger]") && !linkEditingRef.current) {
+          const { from, to } = editor.state.selection;
+          if (from !== to) {
+            dismissedSelectionKeyRef.current = `${from}:${to}`;
+          }
+          setPos(null);
+          setAiMenuOpen(false);
+        }
+        return;
+      }
+
+      const startedInsideEditor =
+        !editor.isDestroyed && editor.view.dom.contains(target);
+      const { from, to } = editor.state.selection;
+
+      if (startedInsideEditor) {
+        dismissedSelectionKeyRef.current = null;
+        pointerSessionRef.current = {
+          mode: "editor",
+          startFrom: from,
+          startTo: to,
+        };
+      } else {
+        // Clicking outside ProseMirror (e.g. blank paper margin left/right of text,
+        // scrollbar, sidebar, header, or another app) dismisses the bubble cleanly.
+        if (from !== to) {
+          dismissedSelectionKeyRef.current = `${from}:${to}`;
+        }
+        pointerSessionRef.current = {
+          mode: "outside",
+          startFrom: from,
+          startTo: to,
+        };
+      }
+
       if (releaseRafRef.current !== null) {
         cancelAnimationFrame(releaseRafRef.current);
         releaseRafRef.current = null;
@@ -218,46 +349,90 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     };
 
     const finishPointerSelection = () => {
-      if (!isPointerSelectingRef.current) return;
-      isPointerSelectingRef.current = false;
+      const session = pointerSessionRef.current;
+      if (!session) return;
+      pointerSessionRef.current = null;
       if (releaseRafRef.current !== null) {
         cancelAnimationFrame(releaseRafRef.current);
       }
       releaseRafRef.current = requestAnimationFrame(() => {
         releaseRafRef.current = null;
-        updateBubble();
+        if (!editor || editor.isDestroyed) return;
+        const { from, to, empty } = editor.state.selection;
+        if (session.mode === "outside") {
+          // Only re-open if the user dragged from the paper margin into the editor
+          // to form a genuinely new non-empty selection; simple margin clicks stay dismissed.
+          if (empty || (from === session.startFrom && to === session.startTo)) {
+            return;
+          }
+          dismissedSelectionKeyRef.current = null;
+        }
+        updateBubble({ bumpFormatTick: true });
       });
     };
 
-    editor.on("selectionUpdate", updateBubble);
-    editor.on("transaction", updateBubble);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const insideEditor =
+        e.target instanceof Node &&
+        Boolean(editor && !editor.isDestroyed && editor.view.dom.contains(e.target));
+      if (e.defaultPrevented && !insideEditor) return;
+      if (document.body.dataset.shortcutRecording === "true") return;
+      const activeModal = document.querySelector('[aria-modal="true"]');
+      if (activeModal && (!barRef.current || !activeModal.contains(barRef.current))) {
+        return;
+      }
+      if (aiMenuOpenRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAiMenuOpen(false);
+        return;
+      }
+      if (!linkEditingRef.current && posRef.current !== null && editor && !editor.isDestroyed) {
+        const { from, to, empty } = editor.state.selection;
+        if (!empty) {
+          e.preventDefault();
+          e.stopPropagation();
+          dismissedSelectionKeyRef.current = `${from}:${to}`;
+          setPos(null);
+        }
+      }
+    };
+
+    const scrollEl = scrollContainerRef?.current ?? null;
+    editor.on("selectionUpdate", handleSelectionOrTransaction);
+    editor.on("transaction", handleSelectionOrTransaction);
     editor.on("blur", handleBlur);
     document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("pointerup", finishPointerSelection);
     window.addEventListener("pointercancel", finishPointerSelection);
     window.addEventListener("mouseup", finishPointerSelection);
     window.addEventListener("blur", finishPointerSelection);
+    scrollEl?.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("scroll", handleScroll, true);
     window.addEventListener("resize", handleScroll);
 
     return () => {
-      isPointerSelectingRef.current = false;
+      pointerSessionRef.current = null;
       if (releaseRafRef.current !== null) {
         cancelAnimationFrame(releaseRafRef.current);
         releaseRafRef.current = null;
       }
-      editor.off("selectionUpdate", updateBubble);
-      editor.off("transaction", updateBubble);
+      editor.off("selectionUpdate", handleSelectionOrTransaction);
+      editor.off("transaction", handleSelectionOrTransaction);
       editor.off("blur", handleBlur);
       document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("pointerup", finishPointerSelection);
       window.removeEventListener("pointercancel", finishPointerSelection);
       window.removeEventListener("mouseup", finishPointerSelection);
       window.removeEventListener("blur", finishPointerSelection);
+      scrollEl?.removeEventListener("scroll", handleScroll);
       window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", handleScroll);
     };
-  }, [editor, readOnly, disabled, updateBubble]);
+  }, [editor, readOnly, disabled, scrollContainerRef, updateBubble]);
 
   // Close link input when clicking outside
   useEffect(() => {
@@ -272,7 +447,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [linkEditing]);
 
-  // Close Pi Agent quick-action popover on outside click or Escape
+  // Close Pi Agent quick-action popover on outside click (Escape handled above)
   useEffect(() => {
     if (!aiMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
@@ -280,16 +455,9 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
         setAiMenuOpen(false);
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setAiMenuOpen(false);
-      }
-    };
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [aiMenuOpen]);
 
@@ -352,6 +520,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
+                e.stopPropagation();
                 setLinkEditing(false);
                 editor.commands.focus();
               }

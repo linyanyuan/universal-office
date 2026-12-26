@@ -4,6 +4,11 @@ import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { ScanText, Sparkles, Trash2 } from "lucide-react";
 import type { AnchorRect } from "./InlineAiPopover";
+import {
+  getScrollClipRect,
+  isEditorActuallyFocused,
+  isEditorDomVisible,
+} from "./floatingVisibility";
 import { useNotesI18n } from "../i18n";
 
 export interface ImageAiPayload {
@@ -20,6 +25,7 @@ export interface ImageBubbleBarProps {
   editor: Editor | null;
   readOnly?: boolean;
   disabled?: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
   onOpenImageAi: (payload: ImageAiPayload) => void;
 }
 
@@ -49,6 +55,7 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
   editor,
   readOnly = false,
   disabled = false,
+  scrollContainerRef,
   onOpenImageAi,
 }) => {
   const { t } = useNotesI18n();
@@ -56,7 +63,14 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
   const [imgState, setImgState] = useState<ImageSelectionState | null>(null);
 
   const updateImageBubble = useCallback(() => {
-    if (!editor || readOnly || disabled || editor.isDestroyed) {
+    if (
+      !editor ||
+      readOnly ||
+      disabled ||
+      editor.isDestroyed ||
+      !isEditorDomVisible(editor) ||
+      !isEditorActuallyFocused(editor)
+    ) {
       setImgState(null);
       return;
     }
@@ -93,8 +107,14 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
       return;
     }
 
-    // Hide if image is completely scrolled out of viewport
-    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+    const clip = getScrollClipRect(scrollContainerRef?.current ?? null);
+    if (clip.bottom <= clip.top || clip.right <= clip.left) {
+      setImgState(null);
+      return;
+    }
+
+    // Hide if image is completely scrolled out of the visible paper scroll area
+    if (rect.bottom <= clip.top + 4 || rect.top >= clip.bottom - 4) {
       setImgState(null);
       return;
     }
@@ -106,14 +126,16 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
       Math.min(centerX - estimatedWidth / 2, window.innerWidth - estimatedWidth - 12)
     );
 
+    const minTop = Math.max(12, clip.top + 6);
+    const maxTop = Math.max(minTop, Math.min(window.innerHeight - 44, clip.bottom - 44));
     const aboveTop = rect.top - 44;
     const belowTop = rect.bottom + 8;
     const top =
-      aboveTop >= 52
-        ? aboveTop
-        : belowTop <= window.innerHeight - 44
-          ? belowTop
-          : Math.max(12, rect.top + 8);
+      aboveTop >= minTop
+        ? Math.min(aboveTop, maxTop)
+        : belowTop <= maxTop
+          ? Math.max(minTop, belowTop)
+          : minTop;
 
     const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : undefined;
 
@@ -132,7 +154,7 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
         right: rect.right,
       },
     });
-  }, [editor, readOnly, disabled]);
+  }, [editor, readOnly, disabled, scrollContainerRef]);
 
   useEffect(() => {
     if (!editor || readOnly || disabled) {
@@ -156,6 +178,7 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
 
     editor.on("selectionUpdate", updateImageBubble);
     editor.on("transaction", updateImageBubble);
+    editor.on("focus", updateImageBubble);
     editor.on("blur", handleBlur);
     window.addEventListener("scroll", handleScroll, true);
     window.addEventListener("resize", handleScroll);
@@ -163,6 +186,7 @@ export const ImageBubbleBar: React.FC<ImageBubbleBarProps> = ({
     return () => {
       editor.off("selectionUpdate", updateImageBubble);
       editor.off("transaction", updateImageBubble);
+      editor.off("focus", updateImageBubble);
       editor.off("blur", handleBlur);
       window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", handleScroll);

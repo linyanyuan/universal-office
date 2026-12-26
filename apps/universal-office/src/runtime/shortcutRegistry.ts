@@ -176,6 +176,14 @@ const KNOWN_PLUGIN_COMMAND_META: Record<string, CommandMeta> = {
     category: "notes",
     icon: "trash-2",
   },
+  "notes.emptyTrash": {
+    titleZh: "清空笔记回收站",
+    titleEn: "Empty Notes Trash",
+    descZh: "永久删除回收站中的全部笔记（需二次确认）",
+    descEn: "Permanently delete all notes in Trash after confirmation",
+    category: "notes",
+    icon: "trash-2",
+  },
   "ledger.add": {
     titleZh: "记一笔收支流水",
     titleEn: "Add Transaction",

@@ -1564,16 +1564,6 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
         </span>
 
         <div className="flex items-center gap-1 shrink-0">
-          {state.quickFilter === "trash" && trashedCount > 0 && (
-            <button
-              type="button"
-              onClick={() => void handleEmptyTrash()}
-              title={t("sidebar.emptyTrashTitle")}
-              className="px-2 py-1 rounded-[5px] text-[11px] leading-none font-medium text-light-error dark:text-dark-error bg-light-error-container/50 dark:bg-dark-error-container/35 hover:bg-light-error hover:text-white dark:hover:bg-dark-error dark:hover:text-white transition-colors"
-            >
-              {t("sidebar.emptyTrashBtn")}
-            </button>
-          )}
           {state.quickFilter === "private" && unlockedCount > 0 && (
             <button
               type="button"
@@ -1696,6 +1686,24 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Contextual One-Click Empty Trash Strip (Desktop Trash Filter) */}
+      {state.quickFilter === "trash" && trashedCount > 0 && (
+        <div className="shrink-0 px-2.5 py-2 border-b border-light-outline-variant/65 dark:border-dark-outline-variant/65 bg-light-error-container/30 dark:bg-dark-error-container/20 flex items-center justify-between gap-2">
+          <span className="text-[11.5px] text-light-on-error-container/85 dark:text-dark-on-error-container/85 truncate tabular-nums">
+            {t("sidebar.trashBannerCount", { count: trashedCount })}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleEmptyTrash()}
+            title={t("sidebar.emptyTrashTitle")}
+            className="h-6 px-2 rounded-[5px] shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[11.5px] font-medium text-light-error dark:text-dark-error bg-light-surface dark:bg-dark-surface border border-light-error/35 dark:border-dark-error/40 hover:bg-light-error hover:text-white hover:border-light-error dark:hover:bg-dark-error dark:hover:text-white dark:hover:border-dark-error transition-colors"
+          >
+            <Trash2 className="w-3 h-3 shrink-0" />
+            <span>{t("sidebar.emptyTrashBtn")}</span>
+          </button>
+        </div>
+      )}
 
       {/* Main Single Scrollable Area: Unified File Tree OR Flat Card List */}
       <div

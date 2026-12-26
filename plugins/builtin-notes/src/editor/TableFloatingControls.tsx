@@ -42,6 +42,7 @@ import {
   type TableSelectionDetails,
 } from "./tableActions";
 import { useNotesI18n } from "../i18n";
+import { isEditorActuallyFocused, isEditorDomVisible } from "./floatingVisibility";
 
 export interface TableFloatingControlsProps {
   editor: Editor | null;
@@ -265,6 +266,11 @@ export const TableFloatingControls: React.FC<TableFloatingControlsProps> = ({
   const [edgeRails, setEdgeRails] = useState<EdgeRailsState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
+  const openMenuRef = useRef<DropdownMenuState | null>(null);
+  openMenuRef.current = openMenu;
+  const contextMenuRefState = useRef<ContextMenuState | null>(null);
+  contextMenuRefState.current = contextMenu;
+
   const cancelHoverClear = useCallback(() => {
     if (hoverClearTimerRef.current !== null) {
       window.clearTimeout(hoverClearTimerRef.current);
@@ -273,7 +279,7 @@ export const TableFloatingControls: React.FC<TableFloatingControlsProps> = ({
   }, []);
 
   const recomputeLayout = useCallback(() => {
-    if (!editor || readOnly || disabled || editor.isDestroyed) {
+    if (!editor || readOnly || disabled || editor.isDestroyed || !isEditorDomVisible(editor)) {
       setCapsule(null);
       setEdgeRails(null);
       return;
@@ -283,7 +289,11 @@ export const TableFloatingControls: React.FC<TableFloatingControlsProps> = ({
     const details = getTableSelectionDetails(editor);
 
     // Layer 1: Floating compact capsule toolbar above active table
-    if (details?.table.dom) {
+    const editorFocusedOrMenuOpen =
+      isEditorActuallyFocused(editor) ||
+      openMenuRef.current !== null ||
+      contextMenuRefState.current !== null;
+    if (details?.table.dom && editorFocusedOrMenuOpen) {
       const tableRect = details.table.dom.getBoundingClientRect();
       const isVisible =
         tableRect.width > 0 &&
@@ -387,6 +397,7 @@ export const TableFloatingControls: React.FC<TableFloatingControlsProps> = ({
   // Sync capsule & edge rails on editor updates, scroll, resize
   useEffect(() => {
     if (!editor || readOnly || disabled || editor.isDestroyed) {
+      hoveredTableRef.current = null;
       setCapsule(null);
       setOpenMenu(null);
       setEdgeRails(null);
@@ -415,8 +426,24 @@ export const TableFloatingControls: React.FC<TableFloatingControlsProps> = ({
       recomputeLayout();
     };
 
+    const handleBlur = ({ event }: { event: FocusEvent }) => {
+      const related = event.relatedTarget as HTMLElement | null;
+      if (
+        related &&
+        (capsuleRef.current?.contains(related) ||
+          dropdownRef.current?.contains(related) ||
+          contextMenuRef.current?.contains(related))
+      ) {
+        return;
+      }
+      setCapsule(null);
+      setOpenMenu(null);
+    };
+
     editor.on("selectionUpdate", handleEditorUpdate);
     editor.on("transaction", handleEditorUpdate);
+    editor.on("focus", handleEditorUpdate);
+    editor.on("blur", handleBlur);
 
     const scrollEl = scrollContainerRef.current;
     scrollEl?.addEventListener("scroll", handleScroll, { passive: true });
@@ -427,6 +454,8 @@ export const TableFloatingControls: React.FC<TableFloatingControlsProps> = ({
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       editor.off("selectionUpdate", handleEditorUpdate);
       editor.off("transaction", handleEditorUpdate);
+      editor.off("focus", handleEditorUpdate);
+      editor.off("blur", handleBlur);
       scrollEl?.removeEventListener("scroll", handleScroll);
       window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", scheduleRecompute);

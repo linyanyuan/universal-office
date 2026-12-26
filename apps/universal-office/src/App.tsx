@@ -1059,7 +1059,8 @@ export function App() {
     preferences.actionRingMiddleClick,
   ]);
 
-  // Blur focus inside a hidden keep-alive tab so keystrokes never leak into background inputs
+  // Blur focus inside a hidden keep-alive tab so keystrokes never leak into background inputs,
+  // and notify keep-alive plugins immediately so document.body portals (bubbles/popovers) dismiss.
   useEffect(() => {
     const activeEl = document.activeElement;
     if (
@@ -1068,6 +1069,11 @@ export function App() {
     ) {
       activeEl.blur();
     }
+    pluginRuntime.emitEvent("host:active-view-changed", {
+      activeView,
+      activePluginId: activeView === "plugin" ? activePluginId : null,
+      activeTabId,
+    });
   }, [activeTabId, activeView, activePluginId]);
 
   const hasMarketplaceMounted =

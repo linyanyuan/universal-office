@@ -350,6 +350,10 @@ const MESSAGES = {
     "zh-CN": "已清空回收站（共 {count} 篇笔记）",
     "en-US": "Emptied Trash ({count} notes removed)",
   },
+  "toast.trashAlreadyEmpty": {
+    "zh-CN": "回收站已是空的",
+    "en-US": "Trash is already empty",
+  },
   "toast.subfolderCreated": {
     "zh-CN": "已创建子文件夹「{name}」",
     "en-US": "Created subfolder \"{name}\"",
@@ -432,6 +436,7 @@ const MESSAGES = {
   },
   "view.restoreNote": { "zh-CN": "恢复笔记", "en-US": "Restore" },
   "view.deletePermanently": { "zh-CN": "彻底删除", "en-US": "Delete Forever" },
+  "view.emptyTrashAction": { "zh-CN": "清空回收站", "en-US": "Empty Trash" },
   "view.titleAria": { "zh-CN": "笔记标题", "en-US": "Note title" },
   "view.filterTag": { "zh-CN": "筛选 #{tag}", "en-US": "Filter by #{tag}" },
   "view.removeTag": { "zh-CN": "移除标签 #{tag}", "en-US": "Remove tag #{tag}" },
@@ -516,7 +521,11 @@ const MESSAGES = {
   "sidebar.expandSubfolders": { "zh-CN": "展开子文件夹", "en-US": "Expand subfolders" },
   "sidebar.treeHeading": { "zh-CN": "目录树", "en-US": "Explorer" },
   "sidebar.searchResults": { "zh-CN": "搜索结果", "en-US": "Search" },
-  "sidebar.emptyTrashBtn": { "zh-CN": "清空", "en-US": "Empty" },
+  "sidebar.emptyTrashBtn": { "zh-CN": "清空回收站", "en-US": "Empty Trash" },
+  "sidebar.trashBannerCount": {
+    "zh-CN": "共 {count} 篇已删除笔记",
+    "en-US": "{count} item(s) in Trash",
+  },
   "sidebar.emptyTrashTitle": {
     "zh-CN": "永久删除回收站中的全部笔记",
     "en-US": "Permanently delete all notes in Trash",

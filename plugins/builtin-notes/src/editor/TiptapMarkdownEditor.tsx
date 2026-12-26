@@ -73,6 +73,11 @@ import {
   type TableSelectionDetails,
 } from "./tableActions";
 import { TableFloatingControls } from "./TableFloatingControls";
+import {
+  isEditorDomVisible,
+  isPointOnScrollbar,
+  isValidViewportRect,
+} from "./floatingVisibility";
 import { nt, useNotesI18n } from "../i18n";
 import "./editorStyles.css";
 
@@ -124,6 +129,7 @@ interface InlineAiSession {
   initialInstruction?: string;
   from?: number;
   to?: number;
+  nodePos?: number;
   insertAfterPos: number;
 }
 
@@ -328,9 +334,13 @@ export const TiptapMarkdownEditor = forwardRef<
   const [inlineAiSession, setInlineAiSession] = useState<InlineAiSession | null>(
     null
   );
+  const inlineAiSessionRef = useRef<InlineAiSession | null>(null);
+  inlineAiSessionRef.current = inlineAiSession;
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [isFormatPainting, setIsFormatPainting] = useState(false);
+  const [isHostVisible, setIsHostVisible] = useState(true);
   const [, setMobileBarTick] = useState(0);
+  const marginPointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const onActiveHeadingChangeRef = useRef(onActiveHeadingChange);
   onActiveHeadingChangeRef.current = onActiveHeadingChange;
   const lastActiveHeadingRef = useRef<number | null>(null);
@@ -584,6 +594,70 @@ export const TiptapMarkdownEditor = forwardRef<
     html5DragDepthRef.current = 0;
   }, [noteId, mode, effectiveReadOnly]);
 
+  // Track whether this keep-alive Notes tab is genuinely visible in the host viewport.
+  // Prevents document.body portals (SelectionBubbleBar, InlineAiPopover, Table/Image/Link/Slash)
+  // from leaking onto other extension apps or teleporting to (0, 0) when display:none is applied.
+  useEffect(() => {
+    const el = paperContainerRef.current;
+
+    const syncVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        setIsHostVisible(false);
+        return;
+      }
+      if (!el || !el.isConnected) {
+        setIsHostVisible(false);
+        return;
+      }
+      if (el.closest('[data-tab-inactive="true"]')) {
+        setIsHostVisible(false);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const visible = rect.width > 0 && rect.height > 0;
+      setIsHostVisible(visible);
+    };
+
+    syncVisibility();
+
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        syncVisibility();
+      });
+      ro.observe(el);
+    }
+
+    const handleDocVisibility = () => {
+      syncVisibility();
+    };
+    document.addEventListener("visibilitychange", handleDocVisibility);
+
+    let rafId: number | null = null;
+    const viewSub = ctx?.events.on("host:active-view-changed", () => {
+      syncVisibility();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncVisibility();
+      });
+    });
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      document.removeEventListener("visibilitychange", handleDocVisibility);
+      viewSub?.dispose();
+    };
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!isHostVisible) {
+      setIsDraggingImage(false);
+      html5DragDepthRef.current = 0;
+    }
+  }, [isHostVisible]);
+
   // Keep mobile bottom formatting bar active states synced on ProseMirror transactions
   useEffect(() => {
     if (!isMobile || !mobileEditing || !editor || editor.isDestroyed) return;
@@ -752,11 +826,88 @@ export const TiptapMarkdownEditor = forwardRef<
           alt: payload.alt,
         },
         initialInstruction: payload.instruction,
+        nodePos: payload.pos,
         insertAfterPos,
       });
     },
     [editor]
   );
+
+  const getLiveInlineAiAnchorRect = useCallback((): AnchorRect | null => {
+    if (!inlineAiSession || !editor || !isEditorDomVisible(editor)) {
+      return null;
+    }
+
+    if (
+      inlineAiSession.kind === "text" &&
+      typeof inlineAiSession.from === "number" &&
+      typeof inlineAiSession.to === "number"
+    ) {
+      try {
+        const maxPos = editor.state.doc.content.size;
+        const safeFrom = Math.max(0, Math.min(inlineAiSession.from, maxPos));
+        const safeTo = Math.max(safeFrom, Math.min(inlineAiSession.to, maxPos));
+        const start = editor.view.coordsAtPos(safeFrom);
+        const end = editor.view.coordsAtPos(safeTo);
+        const rect: AnchorRect = {
+          top: Math.min(start.top, end.top),
+          bottom: Math.max(start.bottom, end.bottom),
+          left: Math.min(start.left, end.left),
+          right: Math.max(start.right, end.right),
+        };
+        if (isValidViewportRect(rect)) return rect;
+      } catch {
+        // Fall through to cached anchorRect
+      }
+      return null;
+    }
+
+    if (
+      inlineAiSession.kind === "table" &&
+      typeof inlineAiSession.from === "number"
+    ) {
+      try {
+        const dom = editor.view.nodeDOM(inlineAiSession.from);
+        if (dom instanceof HTMLElement) {
+          const tableEl = dom.tagName === "TABLE" ? dom : dom.querySelector("table") ?? dom;
+          const r = tableEl.getBoundingClientRect();
+          const rect: AnchorRect = {
+            top: r.top,
+            bottom: r.bottom,
+            left: r.left,
+            right: r.right,
+          };
+          if (isValidViewportRect(rect)) return rect;
+        }
+      } catch {
+        // Fall through to cached anchorRect
+      }
+    }
+
+    if (
+      inlineAiSession.kind === "image" &&
+      typeof inlineAiSession.nodePos === "number"
+    ) {
+      try {
+        const dom = editor.view.nodeDOM(inlineAiSession.nodePos);
+        if (dom instanceof HTMLElement) {
+          const imgEl = dom.tagName === "IMG" ? dom : dom.querySelector("img") ?? dom;
+          const r = imgEl.getBoundingClientRect();
+          const rect: AnchorRect = {
+            top: r.top,
+            bottom: r.bottom,
+            left: r.left,
+            right: r.right,
+          };
+          if (isValidViewportRect(rect)) return rect;
+        }
+      } catch {
+        // Fall through to cached anchorRect
+      }
+    }
+
+    return null;
+  }, [editor, inlineAiSession]);
 
   const handleInlineAiReplace = useCallback(
     (resultText: string) => {
@@ -1235,6 +1386,81 @@ export const TiptapMarkdownEditor = forwardRef<
     });
   };
 
+  const handlePaperMarginPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    marginPointerDownRef.current = null;
+    if (
+      isMobile ||
+      mode !== "rich" ||
+      effectiveReadOnly ||
+      isFormatPainting ||
+      inlineAiSessionRef.current !== null
+    ) {
+      return;
+    }
+    if (e.button !== 0 || !editor || editor.isDestroyed) return;
+    const scrollEl = paperScrollRef.current;
+    if (!scrollEl || isPointOnScrollbar(scrollEl, e.clientX, e.clientY)) return;
+
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (editor.view.dom.contains(target)) return;
+    if (
+      target.closest(
+        'button, input, textarea, select, a, label, [role="button"], [role="toolbar"], [role="menu"], [role="dialog"], [contenteditable="true"]'
+      )
+    ) {
+      return;
+    }
+
+    marginPointerDownRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handlePaperMarginPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = marginPointerDownRef.current;
+    marginPointerDownRef.current = null;
+    if (!start || isMobile || mode !== "rich" || effectiveReadOnly || isFormatPainting) {
+      return;
+    }
+    if (!editor || editor.isDestroyed) return;
+    // Ignore drags (e.g. starting a text selection sweep from the left margin)
+    if (Math.abs(e.clientX - start.x) > 5 || Math.abs(e.clientY - start.y) > 5) {
+      return;
+    }
+
+    const pmRect = editor.view.dom.getBoundingClientRect();
+    if (pmRect.width === 0 || pmRect.height === 0) return;
+
+    const hadSelection = !editor.state.selection.empty;
+
+    // Clicks in the blank margin beside Title/Tags: only collapse an active editor selection
+    // without stealing focus away from Title/Tags.
+    if (e.clientY < pmRect.top - 12) {
+      if (hadSelection) {
+        editor.commands.setTextSelection(editor.state.selection.to);
+      }
+      return;
+    }
+
+    // Clicks below the document body: collapse selection & place caret at document end
+    if (e.clientY > pmRect.bottom) {
+      editor.commands.focus("end");
+      return;
+    }
+
+    // Clicks in the blank left/right margin beside text lines: collapse selection & place caret
+    // naturally on the nearest line edge (left edge for left margin, right edge for right margin).
+    const clampedX = Math.max(
+      pmRect.left + 4,
+      Math.min(e.clientX, pmRect.right - 4)
+    );
+    const coords = editor.view.posAtCoords({ left: clampedX, top: e.clientY });
+    if (coords && typeof coords.pos === "number") {
+      editor.chain().focus().setTextSelection(coords.pos).run();
+    } else if (hadSelection) {
+      editor.chain().focus().setTextSelection(editor.state.selection.to).run();
+    }
+  };
+
   const handleBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMobile || mobileEditing || readOnly) return;
     tapStartRef.current = { x: e.clientX, y: e.clientY };
@@ -1385,6 +1611,11 @@ export const TiptapMarkdownEditor = forwardRef<
       >
         <div
           ref={paperScrollRef}
+          onPointerDown={handlePaperMarginPointerDown}
+          onPointerUp={handlePaperMarginPointerUp}
+          onPointerCancel={() => {
+            marginPointerDownRef.current = null;
+          }}
           className={`flex-1 min-h-0 overflow-y-auto ${
             isMobile
               ? mobileEditing
@@ -1416,8 +1647,12 @@ export const TiptapMarkdownEditor = forwardRef<
                 editor={editor}
                 readOnly={effectiveReadOnly}
                 disabled={
-                  mode !== "rich" || Boolean(inlineAiSession) || isFormatPainting
+                  mode !== "rich" ||
+                  Boolean(inlineAiSession) ||
+                  isFormatPainting ||
+                  !isHostVisible
                 }
+                scrollContainerRef={paperScrollRef}
                 onOpenInlineAi={handleOpenSelectionAi}
               />
 
@@ -1425,7 +1660,10 @@ export const TiptapMarkdownEditor = forwardRef<
                 editor={editor}
                 readOnly={effectiveReadOnly}
                 disabled={
-                  mode !== "rich" || Boolean(inlineAiSession) || isFormatPainting
+                  mode !== "rich" ||
+                  Boolean(inlineAiSession) ||
+                  isFormatPainting ||
+                  !isHostVisible
                 }
                 onNotify={(msg, v) => ctx?.ui.toast(msg, v)}
               />
@@ -1433,8 +1671,12 @@ export const TiptapMarkdownEditor = forwardRef<
               <TableFloatingControls
                 editor={editor}
                 readOnly={effectiveReadOnly}
-                disabled={mode !== "rich"}
-                scrollContainerRef={paperContainerRef}
+                disabled={
+                  mode !== "rich" ||
+                  Boolean(inlineAiSession) ||
+                  !isHostVisible
+                }
+                scrollContainerRef={paperScrollRef}
                 onAskTableAi={handleAskTableAi}
                 onNotify={(msg, variant) => ctx?.ui.toast(msg, variant)}
               />
@@ -1442,14 +1684,24 @@ export const TiptapMarkdownEditor = forwardRef<
               <ImageBubbleBar
                 editor={editor}
                 readOnly={effectiveReadOnly}
-                disabled={mode !== "rich" || Boolean(inlineAiSession)}
+                disabled={
+                  mode !== "rich" ||
+                  Boolean(inlineAiSession) ||
+                  !isHostVisible
+                }
+                scrollContainerRef={paperScrollRef}
                 onOpenImageAi={handleOpenImageAi}
               />
 
               <SlashMenu
                 editor={editor}
                 readOnly={effectiveReadOnly}
-                disabled={mode !== "rich" || Boolean(inlineAiSession)}
+                disabled={
+                  mode !== "rich" ||
+                  Boolean(inlineAiSession) ||
+                  !isHostVisible
+                }
+                scrollContainerRef={paperScrollRef}
                 onRequestInsertImage={handleRequestInsertImage}
                 onRunAiInstruction={onRunAiInstruction}
               />
@@ -1764,8 +2016,11 @@ export const TiptapMarkdownEditor = forwardRef<
       {/* 6. Unified In-Editor Inline AI Popover (Text / Table / Image) */}
       <InlineAiPopover
         open={Boolean(inlineAiSession) && mode === "rich" && !effectiveReadOnly}
+        hostVisible={isHostVisible}
         kind={inlineAiSession?.kind ?? "text"}
         anchorRect={inlineAiSession?.anchorRect ?? null}
+        getLiveAnchorRect={getLiveInlineAiAnchorRect}
+        scrollContainerRef={paperScrollRef}
         content={inlineAiSession?.content}
         image={inlineAiSession?.image}
         tableSelection={

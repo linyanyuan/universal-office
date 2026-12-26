@@ -989,8 +989,24 @@ pub fn file_open_default(core: State<'_, OfficeCore>, path: String) -> AppResult
 }
 
 #[tauri::command]
-pub fn system_open_external_url(core: State<'_, OfficeCore>, url: String) -> AppResult<()> {
-    core.system_open_external_url(&url)
+pub async fn system_open_external_url(
+    app: AppHandle,
+    core: State<'_, OfficeCore>,
+    url: String,
+) -> AppResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let safe_url = core.validate_external_url(&url)?;
+        let bridge = app.state::<crate::android_bridge::AndroidSystemBridge>();
+        return bridge.open_external_url(&safe_url).await;
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        core.system_open_external_url(&url)
+    }
 }
 
 #[tauri::command]
@@ -1680,6 +1696,20 @@ pub async fn updater_apply_update(
     file_path: String,
     install_kind: InstallKind,
 ) -> AppResult<UpdateApplyResult> {
+    #[cfg(target_os = "android")]
+    if install_kind == InstallKind::AndroidApk {
+        use tauri::Manager;
+        let core_owned = core.inner().clone();
+        let verified_path = tokio::task::spawn_blocking(move || {
+            core_owned.updater_prepare_android_apk(&file_path)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("Prepare Android APK task failed: {e}")))??;
+
+        let bridge = app.state::<crate::android_bridge::AndroidSystemBridge>();
+        return bridge.install_apk(&verified_path).await;
+    }
+
     let core_owned = core.inner().clone();
     let result = tokio::task::spawn_blocking(move || {
         core_owned.updater_apply_update(&file_path, install_kind)

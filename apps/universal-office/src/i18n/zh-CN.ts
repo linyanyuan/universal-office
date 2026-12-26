@@ -243,6 +243,7 @@ export const zhCN = {
   "updater.readyUnverified": "下载完成（此版本未附带校验和）",
   "updater.installLater": "稍后安装",
   "updater.restartAndUpdate": "立即重启并更新",
+  "updater.installApk": "立即安装更新",
   "updater.openInstaller": "打开安装包",
   "updater.applying": "正在启动更新...",
   "updater.retryDownload": "重试下载",

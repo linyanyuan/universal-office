@@ -500,7 +500,7 @@ export function UpdateModal() {
             exit={{ opacity: 0, scale: 0.97, y: 4 }}
             transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl overflow-hidden flex flex-col"
+            className="w-full max-w-[540px] max-h-[calc(100dvh-32px)] rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl overflow-hidden flex flex-col"
           >
             {/* Header */}
             <div className="px-6 pt-5 pb-4 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-start gap-3.5">
@@ -567,7 +567,7 @@ export function UpdateModal() {
             </div>
 
             {/* Body: Release Notes */}
-            <div className="max-h-[340px] overflow-y-auto px-6 py-4 selectable-text">
+            <div className="flex-1 min-h-0 max-h-[340px] overflow-y-auto px-6 py-4 selectable-text">
               <div className="text-[11.5px] font-medium uppercase tracking-wide text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 mb-2.5">
                 {t("updater.releaseNotesTitle")}
               </div>
@@ -711,7 +711,9 @@ export function UpdateModal() {
                         <span>
                           {isRestartInstall
                             ? t("updater.restartAndUpdate")
-                            : t("updater.openInstaller")}
+                            : effectiveInstallKind === "android_apk"
+                              ? t("updater.installApk")
+                              : t("updater.openInstaller")}
                         </span>
                       )}
                     </button>
