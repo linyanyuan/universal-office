@@ -81,7 +81,7 @@ export function TitleBar() {
             <ThemeBrandBadge />
           </div>
           <span className="font-headline text-label-lg font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface hidden sm:inline">
-            Universal Office
+            {t("app.name")}
           </span>
         </div>
 

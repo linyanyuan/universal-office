@@ -278,6 +278,17 @@ export interface FilesAPI {
   openWithDefaultApp?(path: string): Promise<void>;
 }
 
+export interface OverlayHitRegion {
+  /** Logical CSS X offset relative to the overlay viewport. */
+  x: number;
+  /** Logical CSS Y offset relative to the overlay viewport. */
+  y: number;
+  /** Logical CSS width. */
+  width: number;
+  /** Logical CSS height. */
+  height: number;
+}
+
 export interface OverlayWindowOptions {
   /** Plugin-scoped window ID (1-32 chars: a-z, A-Z, 0-9, '.', '_', '-'). */
   id: string;
@@ -296,6 +307,14 @@ export interface OverlayWindowOptions {
   alwaysOnTop?: boolean;
   /** Ignore pointer events on the whole window until toggled off (default: false). */
   clickThrough?: boolean;
+  /**
+   * Enable selective click-through so transparent background areas pass pointer events
+   * through to underlying desktop apps while rects reported via `setHitRegions` remain
+   * directly interactive (default: false).
+   */
+  selectiveClickThrough?: boolean;
+  /** Optional initial interactive regions in logical CSS coordinates (implies selectiveClickThrough). */
+  hitRegions?: OverlayHitRegion[];
   /** Hide overlay from taskbar / window switcher (default: true). */
   skipTaskbar?: boolean;
   /** Focus the overlay window on open (default: false to avoid stealing typing focus). */
@@ -318,6 +337,12 @@ export interface OverlayAPI {
   closeAll(): Promise<void>;
   list(): Promise<string[]>;
   setClickThrough(id: string, enabled: boolean): Promise<void>;
+  /**
+   * Update interactive regions (in CSS pixels relative to the overlay viewport).
+   * Pass an array to enable per-region hit-testing (empty areas click through);
+   * pass `null` to revert to standard whole-window hit-testing.
+   */
+  setHitRegions?(id: string, regions: OverlayHitRegion[] | null): Promise<void>;
   setAlwaysOnTop(id: string, enabled: boolean): Promise<void>;
   setBounds(id: string, bounds: OverlayWindowBounds): Promise<void>;
   startDragging(id: string): Promise<void>;

@@ -134,6 +134,8 @@ function getUpstreamRepo(env) {
   return (env.UPSTREAM_REPO || "linyanyuan/universal-office-registry").trim();
 }
 
+const MAX_RETAINED_RELEASES_PER_PLUGIN = 2;
+
 function encodePathSegments(rawPath) {
   return String(rawPath || "")
     .split("/")
@@ -143,7 +145,106 @@ function encodePathSegments(rawPath) {
 
 function buildReleaseFileRe(pluginId) {
   const escapedId = pluginId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^${escapedId}-\\d+\\.\\d+\\.\\d+(?:[-.][0-9a-zA-Z.]+)?\\.uop$`);
+  return new RegExp(`^${escapedId}-(\\d+\\.\\d+\\.\\d+(?:[-.][0-9a-zA-Z.]+)?)\\.uop$`);
+}
+
+function parseReleaseVersion(rawVer) {
+  const clean = String(rawVer || "").trim();
+  const m = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:([-.])([0-9a-zA-Z.]+))?$/);
+  if (!m) return null;
+  const sep = m[4] || "";
+  const extra = m[5] || "";
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    // Hyphen denotes SemVer prerelease (ranks older than release); dot denotes 4th numeric/extra segment
+    isPrerelease: sep === "-",
+    extraParts: extra ? extra.split(".") : [],
+  };
+}
+
+function compareReleaseVersionsDesc(verA, verB) {
+  const a = parseReleaseVersion(verA);
+  const b = parseReleaseVersion(verB);
+  if (a && b) {
+    if (a.major !== b.major) return b.major - a.major;
+    if (a.minor !== b.minor) return b.minor - a.minor;
+    if (a.patch !== b.patch) return b.patch - a.patch;
+    if (a.isPrerelease !== b.isPrerelease) {
+      // Stable release is newer than prerelease of the same core version
+      return a.isPrerelease ? 1 : -1;
+    }
+    const maxLen = Math.max(a.extraParts.length, b.extraParts.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      const pa = a.extraParts[i];
+      const pb = b.extraParts[i];
+      if (pa === undefined) return 1;
+      if (pb === undefined) return -1;
+      const numA = /^\d+$/.test(pa);
+      const numB = /^\d+$/.test(pb);
+      if (numA && numB) {
+        const diff = Number(pb) - Number(pa);
+        if (diff !== 0) return diff;
+      } else if (numA !== numB) {
+        // SemVer: numeric identifiers have lower precedence than non-numeric
+        return numA ? 1 : -1;
+      } else if (pa !== pb) {
+        return pa < pb ? 1 : -1;
+      }
+    }
+    return 0;
+  }
+  return String(verB || "").localeCompare(String(verA || ""));
+}
+
+function resolveActiveReleaseFileName(pluginId, manifestData) {
+  const releaseRe = buildReleaseFileRe(pluginId);
+  const urlMatch = String(manifestData?.downloadUrl || "").match(/\/releases\/([^/?#]+\.uop)$/i);
+  if (urlMatch && releaseRe.test(urlMatch[1])) {
+    return urlMatch[1];
+  }
+  const latestVersion = String(manifestData?.latestVersion || "").trim();
+  if (latestVersion) {
+    const candidate = `${pluginId}-${latestVersion}.uop`;
+    if (releaseRe.test(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function selectStaleReleaseTargets(
+  pluginId,
+  releaseTargets,
+  manifestData,
+  keepCount = MAX_RETAINED_RELEASES_PER_PLUGIN
+) {
+  const keep = Math.max(1, Number(keepCount) || MAX_RETAINED_RELEASES_PER_PLUGIN);
+  if (!Array.isArray(releaseTargets) || releaseTargets.length <= keep) {
+    return [];
+  }
+  const releaseRe = buildReleaseFileRe(pluginId);
+  const activeFileName = resolveActiveReleaseFileName(pluginId, manifestData);
+  const ranked = releaseTargets
+    .map((target) => {
+      const name = String(target.name || target.path?.split("/").pop() || "");
+      const m = name.match(releaseRe);
+      return {
+        ...target,
+        name,
+        version: m ? m[1] : "",
+        isActive: Boolean(activeFileName && name === activeFileName),
+      };
+    })
+    .sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      const verDiff = compareReleaseVersionsDesc(a.version, b.version);
+      if (verDiff !== 0) return verDiff;
+      return b.name.localeCompare(a.name);
+    });
+
+  return ranked.slice(keep).filter((item) => !item.isActive);
 }
 
 function isGitHubTooLargeError(err) {
@@ -421,6 +522,100 @@ async function githubDeleteFile(token, repo, branch, filePath, sha, message) {
     `/repos/${repo}/contents/${encodePathSegments(filePath)}`,
     { message, sha, branch }
   );
+}
+
+async function listPluginReleaseTargets(token, repo, branch, pluginId, loadRepoTree = null) {
+  const releaseRe = buildReleaseFileRe(pluginId);
+  let useTree = false;
+  try {
+    const releases = await githubListDir(token, repo, branch, "releases");
+    if (releases.length >= 1000) {
+      useTree = true;
+    } else {
+      return releases
+        .filter(
+          (file) => file?.type === "file" && file.sha && releaseRe.test(String(file.name || ""))
+        )
+        .map((file) => ({ path: file.path, name: String(file.name || ""), sha: file.sha }));
+    }
+  } catch (err) {
+    if (isGitHubTooLargeError(err)) {
+      useTree = true;
+    } else {
+      throw err;
+    }
+  }
+
+  if (useTree) {
+    const tree = loadRepoTree
+      ? await loadRepoTree()
+      : await githubListRepoTree(token, repo, branch);
+    return tree.entries
+      .filter((entry) => {
+        if (entry?.type !== "blob" || !entry.sha || !entry.path?.startsWith("releases/")) {
+          return false;
+        }
+        const relName = entry.path.slice("releases/".length);
+        return !relName.includes("/") && releaseRe.test(relName);
+      })
+      .map((entry) => ({
+        path: entry.path,
+        name: entry.path.slice("releases/".length),
+        sha: entry.sha,
+      }));
+  }
+  return [];
+}
+
+async function pruneOldPluginReleases(
+  token,
+  repo,
+  branch,
+  pluginId,
+  manifestData,
+  keepCount = MAX_RETAINED_RELEASES_PER_PLUGIN
+) {
+  const releaseTargets = await listPluginReleaseTargets(token, repo, branch, pluginId);
+  const staleTargets = selectStaleReleaseTargets(pluginId, releaseTargets, manifestData, keepCount);
+  if (staleTargets.length === 0) {
+    return { deleted: [] };
+  }
+  const deleted = [];
+  for (const target of staleTargets) {
+    const commitMsg = `chore(release): prune obsolete ${target.name} (retain latest ${keepCount})`;
+    let sha = target.sha;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await githubDeleteFile(token, repo, branch, target.path, sha, commitMsg);
+        deleted.push(target.path);
+        break;
+      } catch (err) {
+        if (err?.status === 404) {
+          break;
+        }
+        if (err?.status === 409 && attempt < 2) {
+          // Concurrent commit moved branch ref (e.g. publish-registry.yml); re-fetch current SHA and retry
+          try {
+            const latest = await githubApi(
+              token,
+              "GET",
+              `/repos/${repo}/contents/${encodePathSegments(target.path)}?ref=${encodeURIComponent(branch)}`
+            );
+            if (latest?.sha) {
+              sha = latest.sha;
+            }
+          } catch (refetchErr) {
+            if (refetchErr?.status === 404) {
+              break;
+            }
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+  return { deleted };
 }
 
 async function githubDeleteDirRecursive(token, repo, branch, dirPath, message, depth = 0) {
@@ -2349,6 +2544,8 @@ async function handleAdminModerate(request, url, env) {
 
     let indexUpdated = false;
     let indexUpdateWarning = null;
+    let prunedReleases = [];
+    let pruneWarning = null;
     if (manifestData && typeof manifestData === "object") {
       try {
         const indexResult = await updateRegistryIndexInRepo(
@@ -2364,6 +2561,20 @@ async function handleAdminModerate(request, url, env) {
         indexUpdated = Boolean(indexResult?.updated);
       } catch (err) {
         indexUpdateWarning = err?.message || "写入 dist/registry.json 失败";
+      }
+
+      try {
+        const pruneRes = await pruneOldPluginReleases(
+          token,
+          upstreamRepo,
+          defaultBranch,
+          pluginId,
+          manifestData,
+          MAX_RETAINED_RELEASES_PER_PLUGIN
+        );
+        prunedReleases = pruneRes.deleted || [];
+      } catch (err) {
+        pruneWarning = err?.message || "清理旧版本包失败";
       }
     }
 
@@ -2392,18 +2603,24 @@ async function handleAdminModerate(request, url, env) {
     const baseMessage = prMeta
       ? `已合并 PR #${targetPrNumber} 并标记为已上线`
       : "已标记为已上线";
+    const prunedSuffix =
+      prunedReleases.length > 0
+        ? `（已清理 ${prunedReleases.length} 个更早旧版本包，保留最新 ${MAX_RETAINED_RELEASES_PER_PLUGIN} 个版本）`
+        : "";
+    const combinedWarning = [indexUpdateWarning, pruneWarning].filter(Boolean).join("；") || null;
     return jsonResponse({
       ok: true,
       pluginId,
       action,
       status: "published",
       indexUpdated,
-      ...(indexUpdateWarning ? { warning: indexUpdateWarning } : {}),
+      prunedReleases,
+      ...(combinedWarning ? { warning: combinedWarning } : {}),
       message: indexUpdated
-        ? `${baseMessage}，市场索引与缓存已同步更新。`
+        ? `${baseMessage}，市场索引与缓存已同步更新${prunedSuffix}。`
         : indexUpdateWarning
-          ? `${baseMessage}，但自动更新市场索引失败（${indexUpdateWarning}），请等待或检查 GitHub Actions 重建。`
-          : `${baseMessage}并刷新市场缓存。`,
+          ? `${baseMessage}，但自动更新市场索引失败（${indexUpdateWarning}），请等待或检查 GitHub Actions 重建${prunedSuffix}。`
+          : `${baseMessage}并刷新市场缓存${prunedSuffix}。`,
     });
   }
 
@@ -2739,7 +2956,6 @@ async function handleAdminModerate(request, url, env) {
     );
   }
 
-  const releaseRe = buildReleaseFileRe(pluginId);
   const assetPrefix = `assets/${pluginId}/`;
   let cachedTree = null;
   const loadRepoTree = async () => {
@@ -2749,37 +2965,13 @@ async function handleAdminModerate(request, url, env) {
     return cachedTree;
   };
 
-  let releaseTargets = [];
-  let useTreeForReleases = false;
-  try {
-    const releases = await githubListDir(token, upstreamRepo, defaultBranch, "releases");
-    if (releases.length >= 1000) {
-      useTreeForReleases = true;
-    } else {
-      releaseTargets = releases
-        .filter((file) => file?.type === "file" && file.sha && releaseRe.test(String(file.name || "")))
-        .map((file) => ({ path: file.path, sha: file.sha }));
-    }
-  } catch (err) {
-    if (isGitHubTooLargeError(err)) {
-      useTreeForReleases = true;
-    } else {
-      throw err;
-    }
-  }
-
-  if (useTreeForReleases) {
-    const tree = await loadRepoTree();
-    releaseTargets = tree.entries
-      .filter((entry) => {
-        if (entry?.type !== "blob" || !entry.sha || !entry.path?.startsWith("releases/")) {
-          return false;
-        }
-        const relName = entry.path.slice("releases/".length);
-        return !relName.includes("/") && releaseRe.test(relName);
-      })
-      .map((entry) => ({ path: entry.path, sha: entry.sha }));
-  }
+  const releaseTargets = await listPluginReleaseTargets(
+    token,
+    upstreamRepo,
+    defaultBranch,
+    pluginId,
+    loadRepoTree
+  );
 
   for (const target of releaseTargets) {
     await githubDeleteFile(token, upstreamRepo, defaultBranch, target.path, target.sha, deleteMsg);

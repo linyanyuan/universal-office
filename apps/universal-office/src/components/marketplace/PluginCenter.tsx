@@ -73,6 +73,7 @@ import {
   isPluginDataSyncEnabled,
   useSyncStore,
 } from "@/stores/syncStore";
+import { useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
   describePermission,
@@ -82,6 +83,16 @@ import {
 type NavView = "all" | "plugins" | "skills" | "themes" | "installed" | "import" | "dev";
 type InstalledKind = "all" | "plugin" | "skill" | "theme";
 type SortMode = "recommended" | "downloads" | "rating" | "newest";
+
+const MOBILE_NAV_ORDER: NavView[] = [
+  "all",
+  "plugins",
+  "skills",
+  "themes",
+  "installed",
+  "import",
+  "dev",
+];
 
 interface MarketplaceDeepLinkTarget {
   nav: "themes" | "dev" | "installed";
@@ -224,6 +235,8 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   const [activeNav, setActiveNav] = useState<NavView>(
     initialMarketplaceTarget?.nav ?? "all"
   );
+  const [tabSlideDir, setTabSlideDir] = useState<"left" | "right" | null>(null);
+  const [tabSlideNonce, setTabSlideNonce] = useState(0);
   const [installedKind, setInstalledKind] = useState<InstalledKind>("all");
   const [category, setCategory] = useState<string>("all");
   const [officialOnly, setOfficialOnly] = useState(false);
@@ -269,8 +282,19 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
 
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const mobileSearchRef = useRef<HTMLInputElement | null>(null);
+  const mobileNavBtnRefs = useRef<Partial<Record<NavView, HTMLButtonElement | null>>>({});
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
+  const tabCanvasRef = useRef<HTMLDivElement | null>(null);
+  const suppressSwipeClickUntilRef = useRef<number>(0);
+  const tabSwipeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startTime: number;
+    lockedHorizontal: boolean;
+    aborted: boolean;
+  } | null>(null);
   const uopFileInputRef = useRef<HTMLInputElement | null>(null);
   const skillMdFileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingFileInputModeRef = useRef<"import" | "dev-test">("import");
@@ -285,12 +309,25 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
     void refreshAdminStatus();
   }, [initMarketplace, refreshAdminStatus]);
 
-  // Clear transient overlays/menus when switching away from the Marketplace tab
+  // Clear transient overlays/menus/portals when switching away from the Marketplace tab
   useEffect(() => {
     if (!isActive) {
+      tabSwipeRef.current = null;
       setSortMenuOpen(false);
       setDragOverlayKind(null);
       setRecentThemeFeedback(null);
+      setSourcesOpen(false);
+      setPublishOpen(false);
+      setPublishInitialPrepared(null);
+      setImportPreview((prev) => {
+        if (prev?.stagingId) {
+          void tauriBridge.pluginCancelStaging(prev.stagingId);
+        }
+        return null;
+      });
+      setSelectedPerms([]);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
     }
   }, [isActive]);
 
@@ -298,6 +335,43 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
   }, [activeNav, drawerPluginId]);
+
+  // Keep active mobile top tab centered in the horizontal nav strip
+  useEffect(() => {
+    if (!isMobile || drawerPluginId !== null) return;
+    mobileNavBtnRefs.current[activeNav]?.scrollIntoView({
+      behavior: "smooth",
+      inline: "center",
+      block: "nearest",
+    });
+  }, [isMobile, activeNav, drawerPluginId]);
+
+  // Play lightweight directional slide animation without remounting the shared tab canvas
+  useEffect(() => {
+    if (!tabSlideDir) return;
+    if (drawerPluginId !== null) {
+      setTabSlideDir(null);
+      return;
+    }
+    const el = tabCanvasRef.current;
+    const reduceMotion =
+      typeof document !== "undefined" &&
+      document.documentElement.classList.contains("uo-reduce-motion");
+    if (el && !reduceMotion && typeof el.animate === "function") {
+      const fromX = tabSlideDir === "left" ? 18 : -18;
+      el.animate(
+        [
+          { opacity: 0.45, transform: `translateX(${fromX}px)` },
+          { opacity: 1, transform: "translateX(0px)" },
+        ],
+        { duration: 190, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }
+      );
+    }
+    const timer = window.setTimeout(() => {
+      setTabSlideDir(null);
+    }, 210);
+    return () => window.clearTimeout(timer);
+  }, [tabSlideDir, tabSlideNonce, drawerPluginId]);
 
   const applyMarketplaceTarget = useCallback((target: MarketplaceDeepLinkTarget) => {
     setActiveNav(target.nav);
@@ -463,7 +537,13 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (document.querySelector('[data-shortcut-recording="true"]')) return;
       const ws = useWorkspaceStore.getState();
-      if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
+      if (
+        ws.commandPaletteOpen ||
+        ws.confirmDialog !== null ||
+        useUpdaterStore.getState().modalOpen
+      ) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       setSortMenuOpen(false);
@@ -483,7 +563,13 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (document.querySelector('[data-shortcut-recording="true"]')) return;
       const ws = useWorkspaceStore.getState();
-      if (ws.commandPaletteOpen || ws.confirmDialog !== null) return;
+      if (
+        ws.commandPaletteOpen ||
+        ws.confirmDialog !== null ||
+        useUpdaterStore.getState().modalOpen
+      ) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       closeInstallPreview();
@@ -848,7 +934,24 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
       ? themeCount
       : pluginCount;
 
-  const handleSelectNav = (nav: NavView) => {
+  const handleSelectNav = (nav: NavView, slideDir?: "left" | "right" | null) => {
+    if (isMobile) {
+      if (slideDir) {
+        setTabSlideDir(slideDir);
+        setTabSlideNonce((n) => n + 1);
+      } else if (nav !== activeNav) {
+        const prevIdx = MOBILE_NAV_ORDER.indexOf(activeNav);
+        const nextIdx = MOBILE_NAV_ORDER.indexOf(nav);
+        if (prevIdx !== -1 && nextIdx !== -1) {
+          setTabSlideDir(nextIdx > prevIdx ? "left" : "right");
+          setTabSlideNonce((n) => n + 1);
+        } else {
+          setTabSlideDir(null);
+        }
+      } else {
+        setTabSlideDir(null);
+      }
+    }
     setDrawerPluginId(null);
     setActiveNav(nav);
     setCategory("all");
@@ -859,6 +962,139 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
     // Reset officialOnly on Discover and Themes so community extensions/themes are never silently hidden
     if (nav === "all" || nav === "themes") {
       setOfficialOnly(false);
+    }
+  };
+
+  const canTrackMobileTabSwipe = useCallback(
+    () =>
+      isMobile &&
+      isActive &&
+      activeNavRef.current !== "dev" &&
+      drawerPluginId === null &&
+      !importPreview &&
+      !sourcesOpen &&
+      !publishOpen &&
+      !sortMenuOpen,
+    [isMobile, isActive, drawerPluginId, importPreview, sourcesOpen, publishOpen, sortMenuOpen]
+  );
+
+  const finishMobileTabSwipe = useCallback(
+    (clientX: number, pointerId: number) => {
+      const st = tabSwipeRef.current;
+      if (!st || pointerId !== st.pointerId) return;
+      tabSwipeRef.current = null;
+      if (st.aborted || !st.lockedHorizontal) return;
+
+      suppressSwipeClickUntilRef.current = Date.now() + 320;
+      if (!canTrackMobileTabSwipe()) return;
+
+      const dx = clientX - st.startX;
+      const dt = Math.max(1, Date.now() - st.startTime);
+      const velocity = Math.abs(dx) / dt;
+      if (Math.abs(dx) >= 48 || (velocity > 0.35 && Math.abs(dx) >= 28)) {
+        const curIdx = MOBILE_NAV_ORDER.indexOf(activeNavRef.current);
+        if (curIdx === -1) return;
+        if (dx < 0 && curIdx < MOBILE_NAV_ORDER.length - 1) {
+          handleSelectNav(MOBILE_NAV_ORDER[curIdx + 1], "left");
+        } else if (dx > 0 && curIdx > 0) {
+          handleSelectNav(MOBILE_NAV_ORDER[curIdx - 1], "right");
+        }
+      }
+    },
+    [canTrackMobileTabSwipe]
+  );
+
+  // Global window pointerup/pointercancel listener so swipes released over header/dock never drop or leak
+  useEffect(() => {
+    if (!isMobile || !isActive) return;
+    const onWindowPointerUp = (e: PointerEvent) => {
+      finishMobileTabSwipe(e.clientX, e.pointerId);
+    };
+    const onWindowPointerCancel = (e: PointerEvent) => {
+      const st = tabSwipeRef.current;
+      if (st && e.pointerId === st.pointerId) {
+        tabSwipeRef.current = null;
+      }
+    };
+    window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("pointercancel", onWindowPointerCancel);
+    return () => {
+      window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("pointercancel", onWindowPointerCancel);
+    };
+  }, [isMobile, isActive, finishMobileTabSwipe]);
+
+  const handleMainPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canTrackMobileTabSwipe()) return;
+    if (!e.isPrimary) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+
+    // Android edge-back gesture guard
+    if (e.clientX < 24 || e.clientX > window.innerWidth - 24) return;
+
+    // Interactive / horizontally scrollable / selectable-text ancestor guard
+    const container = mainScrollRef.current;
+    let el: HTMLElement | null =
+      e.target instanceof HTMLElement
+        ? e.target
+        : (e.target as Node | null)?.parentElement ?? null;
+    while (el && el !== container) {
+      if (
+        el.matches(
+          '[data-no-tab-swipe="true"], .selectable-text, input, textarea, select, [contenteditable="true"]'
+        )
+      ) {
+        return;
+      }
+      if (el.scrollWidth > el.clientWidth + 2) {
+        const overflowX = window.getComputedStyle(el).overflowX;
+        if (overflowX === "auto" || overflowX === "scroll") {
+          return;
+        }
+      }
+      el = el.parentElement;
+    }
+
+    tabSwipeRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      lockedHorizontal: false,
+      aborted: false,
+    };
+  };
+
+  const handleMainPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = tabSwipeRef.current;
+    if (!st || st.aborted || e.pointerId !== st.pointerId) return;
+    const dx = e.clientX - st.startX;
+    const dy = e.clientY - st.startY;
+    if (!st.lockedHorizontal) {
+      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+        st.aborted = true;
+        return;
+      }
+      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+        st.lockedHorizontal = true;
+      }
+    }
+  };
+
+  const handleMainPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    finishMobileTabSwipe(e.clientX, e.pointerId);
+  };
+
+  const handleMainPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = tabSwipeRef.current;
+    if (!st || e.pointerId !== st.pointerId) return;
+    tabSwipeRef.current = null;
+  };
+
+  const handleMainClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (Date.now() < suppressSwipeClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
     }
   };
 
@@ -1374,7 +1610,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   );
 
   const renderInstalledList = (items: CatalogPluginItem[]) => (
-    <div className="flex flex-col">
+    <div className={isMobile ? "flex flex-col gap-3" : "flex flex-col"}>
       {items.map((p) => (
         <PluginListRow
           key={p.id}
@@ -1624,7 +1860,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 setMobileSettingsSection(null);
                 openSystemView("settings");
               }}
-              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 text-[14px] font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
+              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 uo-m-body font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
               <span>
@@ -1633,7 +1869,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                   : t("mobile.backToMy")}
               </span>
             </button>
-            <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+            <h1 className="uo-m-nav font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
               {t("marketplace.title")}
             </h1>
             <button
@@ -1858,9 +2094,14 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 return (
                   <button
                     key={tab.id}
+                    ref={(el) => {
+                      mobileNavBtnRefs.current[tab.id] = el;
+                    }}
                     type="button"
                     onClick={() => handleSelectNav(tab.id)}
-                    className={`h-7 px-2.5 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-colors ${
+                    className={`${
+                      isMobile ? "h-8 px-3.5 uo-m-sub" : "h-7 px-2.5 text-[12px]"
+                    } rounded-full whitespace-nowrap shrink-0 transition-colors ${
                       active
                         ? "bg-office-blue text-white font-medium"
                         : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
@@ -1909,7 +2150,9 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 value={query}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder={t("marketplace.searchPlaceholderV2")}
-                className="w-full h-8 pl-8 pr-7 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/65 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary"
+                className={`w-full ${
+                  isMobile ? "h-9 pl-8 pr-8 uo-m-body" : "h-8 pl-8 pr-7 text-[12.5px]"
+                } rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant/65 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary`}
               />
               {query && (
                 <button
@@ -1928,8 +2171,16 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         {/* Main Scrollable Viewport */}
         <div
           ref={mainScrollRef}
-          className={`flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-7 ${
-            isMobile ? "uo-mobile-dock-pad" : ""
+          style={isMobile ? { touchAction: "pan-y" } : undefined}
+          onPointerDown={handleMainPointerDown}
+          onPointerMove={handleMainPointerMove}
+          onPointerUp={handleMainPointerUp}
+          onPointerCancel={handleMainPointerCancel}
+          onClickCapture={handleMainClickCapture}
+          className={`flex-1 overflow-y-auto ${
+            isMobile
+              ? "px-3.5 py-4 uo-mobile-dock-pad"
+              : "px-5 py-6 sm:px-8 sm:py-7"
           }`}
         >
           {drawerPlugin ? (
@@ -1951,7 +2202,9 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               onReloadPlugin={(item) => void handleReloadPlugin(item)}
               onUninstall={(item, purgeData) => void handleUninstall(item, purgeData)}
             />
-          ) : activeNav === "dev" ? (
+          ) : (
+            <div ref={tabCanvasRef}>
+              {activeNav === "dev" ? (
             <div className="max-w-[940px] mx-auto w-full">
               <DeveloperHubPanel
                 isActive={isActive && !importPreview && !sourcesOpen && !publishOpen}
@@ -1989,7 +2242,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                     {t("marketplace.navImport")}
                   </h1>
                 )}
-                <p className={`${isMobile ? "" : "mt-1"} text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant`}>
+                <p
+                  className={`${
+                    isMobile ? "uo-m-sub" : "mt-1 text-[13px]"
+                  } text-light-on-surface-variant dark:text-dark-on-surface-variant`}
+                >
                   {t("marketplace.importSubtitle")}
                 </p>
               </header>
@@ -2127,10 +2384,20 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 <>
                   <header className="flex items-end justify-between gap-3 flex-wrap">
                     <div>
-                      <h1 className="text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                      <h1
+                        className={`${
+                          isMobile
+                            ? "uo-m-nav"
+                            : "text-[22px] leading-[28px] tracking-[-0.02em]"
+                        } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                      >
                         “{query.trim()}”
                       </h1>
-                      <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <p
+                        className={`mt-1 ${
+                          isMobile ? "uo-m-sub" : "text-[13px]"
+                        } text-light-on-surface-variant dark:text-dark-on-surface-variant`}
+                      >
                         {t("marketplace.itemCount", {
                           count: filteredPlugins.length,
                         })}
@@ -2153,10 +2420,20 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 /* Curated All-Category Dynamic Showcases */
                 <>
                   <header>
-                    <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                    <h1
+                      className={`${
+                        isMobile
+                          ? "uo-m-nav"
+                          : "text-[24px] leading-[30px] tracking-[-0.02em]"
+                      } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                    >
                       {t("marketplace.navDiscover")}
                     </h1>
-                    <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <p
+                      className={`mt-1 ${
+                        isMobile ? "uo-m-sub" : "text-[13px]"
+                      } text-light-on-surface-variant dark:text-dark-on-surface-variant`}
+                    >
                       {t("marketplace.discoverSubtitle")}
                     </p>
                   </header>
@@ -2171,7 +2448,13 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                       {discoverShowcases.trending.length > 0 && (
                         <section className="flex flex-col gap-3">
                           <div className="flex items-center justify-between gap-2">
-                            <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface">
+                            <h2
+                              className={`${
+                                isMobile
+                                  ? "uo-m-sec"
+                                  : "text-[15px] tracking-[-0.01em]"
+                              } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                            >
                               {t("marketplace.sectionTrending")}
                             </h2>
                           </div>
@@ -2184,7 +2467,13 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                         <section className="pt-5 border-t border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-3">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                              <h2
+                                className={`${
+                                  isMobile
+                                    ? "uo-m-sec"
+                                    : "text-[15px] tracking-[-0.01em]"
+                                } font-semibold text-light-on-surface dark:text-dark-on-surface truncate`}
+                              >
                                 {t("marketplace.sectionFeaturedApps")}
                               </h2>
                               <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
@@ -2209,7 +2498,13 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                         <section className="pt-5 border-t border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-3">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                              <h2
+                                className={`${
+                                  isMobile
+                                    ? "uo-m-sec"
+                                    : "text-[15px] tracking-[-0.01em]"
+                                } font-semibold text-light-on-surface dark:text-dark-on-surface truncate`}
+                              >
                                 {t("marketplace.sectionFeaturedSkills")}
                               </h2>
                               <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
@@ -2234,7 +2529,13 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                         <section className="pt-5 border-t border-light-outline-variant/65 dark:border-dark-outline-variant/65 flex flex-col gap-3">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                              <h2
+                                className={`${
+                                  isMobile
+                                    ? "uo-m-sec"
+                                    : "text-[15px] tracking-[-0.01em]"
+                                } font-semibold text-light-on-surface dark:text-dark-on-surface truncate`}
+                              >
                                 {t("marketplace.sectionFeaturedThemes")}
                               </h2>
                               <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
@@ -2278,10 +2579,20 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
             <div className="max-w-[940px] mx-auto w-full flex flex-col gap-5 pb-10">
               <header className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                  <h1
+                    className={`${
+                      isMobile
+                        ? "uo-m-nav"
+                        : "text-[24px] leading-[30px] tracking-[-0.02em]"
+                    } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                  >
                     {t("marketplace.navInstalled")}
                   </h1>
-                  <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <p
+                    className={`mt-1 ${
+                      isMobile ? "uo-m-sub" : "text-[13px]"
+                    } text-light-on-surface-variant dark:text-dark-on-surface-variant`}
+                  >
                     {t("marketplace.installedSubtitle")}
                   </p>
                 </div>
@@ -2289,6 +2600,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 {/* Segmented Kind Switcher */}
                 <div
                   role="tablist"
+                  data-no-tab-swipe="true"
                   aria-label={t("marketplace.headingInstalled")}
                   className="inline-flex items-center p-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80 shrink-0 overflow-x-auto max-w-full"
                 >
@@ -2398,7 +2710,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                     <section className="flex flex-col gap-2">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
                         <div className="flex items-center gap-2 min-w-0">
-                          <h2 className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                          <h2
+                            className={`${
+                              isMobile ? "uo-m-sec" : "text-[14px]"
+                            } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                          >
                             {t("marketplace.sectionPlugins")}
                           </h2>
                           <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
@@ -2423,7 +2739,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                     <section className="flex flex-col gap-2">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
                         <div className="flex items-center gap-2 min-w-0">
-                          <h2 className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                          <h2
+                            className={`${
+                              isMobile ? "uo-m-sec" : "text-[14px]"
+                            } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                          >
                             {t("marketplace.sectionSkills")}
                           </h2>
                           <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
@@ -2448,7 +2768,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                     <section className="flex flex-col gap-2">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
                         <div className="flex items-center gap-2 min-w-0">
-                          <h2 className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                          <h2
+                            className={`${
+                              isMobile ? "uo-m-sec" : "text-[14px]"
+                            } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                          >
                             {t("marketplace.sectionThemes")}
                           </h2>
                           <span className="text-[12px] tabular-nums text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75">
@@ -2487,14 +2811,24 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               {/* Top Heading + Lightweight Filters */}
               <header className="flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-0">
-                  <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                  <h1
+                    className={`${
+                      isMobile
+                        ? "uo-m-nav"
+                        : "text-[24px] leading-[30px] tracking-[-0.02em]"
+                    } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+                  >
                     {activeNav === "plugins"
                       ? t("marketplace.navPlugins")
                       : activeNav === "skills"
                       ? t("marketplace.navAiSkills")
                       : t("marketplace.navThemes")}
                   </h1>
-                  <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <p
+                    className={`mt-1 ${
+                      isMobile ? "uo-m-sub" : "text-[13px]"
+                    } text-light-on-surface-variant dark:text-dark-on-surface-variant`}
+                  >
                     {activeNav === "plugins"
                       ? t("marketplace.pluginsSubtitle")
                       : activeNav === "skills"
@@ -2509,6 +2843,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                   {(activeNav === "plugins" || activeNav === "skills") && (
                     <div
                       role="group"
+                      data-no-tab-swipe="true"
                       aria-label={t("marketplace.filterOfficialOnly")}
                       className="inline-flex items-center p-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/80 dark:border-dark-outline-variant/80"
                     >
@@ -2626,7 +2961,10 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               </header>
 
               {/* Colored-Dot Category Pill Bar */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1">
+              <div
+                data-no-tab-swipe="true"
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
+              >
                 <button
                   type="button"
                   onClick={() => setCategory("all")}
@@ -2699,6 +3037,8 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               )}
             </div>
           )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2707,7 +3047,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         <div
           role="status"
           style={{ backgroundColor: "var(--uo-bg-surface)" }}
-          className={`absolute left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg px-3.5 py-2.5 rounded-2xl border border-office-blue/35 dark:border-dark-primary/40 shadow-lg flex items-center justify-between gap-3 ${
+          className={`absolute left-4 right-4 sm:left-auto sm:right-5 sm:max-w-lg px-3.5 py-2.5 rounded-2xl border border-office-blue/35 dark:border-dark-primary/40 shadow-lg flex flex-wrap items-center justify-between gap-2.5 ${
             isMobile
               ? "bottom-[var(--uo-mobile-dock-clearance)] z-[35]"
               : "bottom-4 z-[19]"

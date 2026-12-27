@@ -271,7 +271,7 @@ ctx.ui.toast(msg, "info" | "success" | "warning" | "error")
 ctx.ui.confirm({ title, description, destructive })
 ctx.ui.registerCommand(id, handler) / openAiSidebar(prompt) / openView(pluginId, viewId)
 ctx.ui.getTheme() / onThemeChange(cb) / getLocale?.() / onLocaleChange?.(cb)
-ctx.ui.overlay?.{ supported, open({ id, viewId, width, height, x?, y?, alwaysOnTop?, clickThrough?, skipTaskbar?, focusable?, params? }), close(id), closeAll(), list(), setClickThrough(id, bool), setAlwaysOnTop(id, bool), setBounds(id, bounds), startDragging(id), updateParams?(id, params) } // 需权限 ui:overlay-window，仅桌面端支持
+ctx.ui.overlay?.{ supported, open({ id, viewId, width, height, x?, y?, alwaysOnTop?, clickThrough?, selectiveClickThrough?, hitRegions?, skipTaskbar?, focusable?, params? }), close(id), closeAll(), list(), setClickThrough(id, bool), setHitRegions?(id, rects | null), setAlwaysOnTop(id, bool), setBounds(id, bounds), startDragging(id), updateParams?(id, params) } // 需权限 ui:overlay-window，仅桌面端支持
 ctx.ai.registerTool({ name, description, parameters, riskLevel: "read" | "write" | "destructive", describeAction?, execute(args, signal) })
 ctx.ai.registerContextProvider({ id, getSummary })
 ctx.ai.inlineGenerate?.({ kind: "text" | "table" | "image", instruction, content?, image?, tableSelection?, docTitle?, signal?, onDelta?: (delta, fullText) => void })
@@ -549,6 +549,8 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
           y?: number;
           alwaysOnTop?: boolean;
           clickThrough?: boolean;
+          selectiveClickThrough?: boolean;
+          hitRegions?: Array<{ x: number; y: number; width: number; height: number }>;
           skipTaskbar?: boolean;
           focusable?: boolean;
           params?: Record<string, unknown>;
@@ -557,6 +559,10 @@ const STANDALONE_SDK_DTS = `declare module "@uoffice/plugin-sdk" {
         closeAll(): Promise<void>;
         list(): Promise<string[]>;
         setClickThrough(id: string, enabled: boolean): Promise<void>;
+        setHitRegions?(
+          id: string,
+          regions: Array<{ x: number; y: number; width: number; height: number }> | null
+        ): Promise<void>;
         setAlwaysOnTop(id: string, enabled: boolean): Promise<void>;
         setBounds(id: string, bounds: { x?: number; y?: number; width?: number; height?: number }): Promise<void>;
         startDragging(id: string): Promise<void>;

@@ -90,7 +90,7 @@ export function MobileShell({ children }: MobileShellProps) {
       V3_NATIVE_HEADER_PLUGINS.has(targetPluginId));
 
   const activePlugin = railPlugins.find((p) => p.id === targetPluginId) ?? null;
-  const fallbackTitle = activePlugin?.name ?? "Universal Office";
+  const fallbackTitle = activePlugin?.name ?? t("app.name");
 
   const getTabLabel = (item: CatalogPluginItem): string => {
     if (item.id === "com.uoffice.notes") return t("mobile.tabNotes");
@@ -135,7 +135,7 @@ export function MobileShell({ children }: MobileShellProps) {
                   className="w-4 h-4"
                 />
               </span>
-              <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+              <h1 className="uo-m-nav font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                 {fallbackTitle}
               </h1>
             </div>
@@ -220,7 +220,7 @@ export function MobileShell({ children }: MobileShellProps) {
                     }`}
                   />
                   <span
-                    className={`text-[10.5px] leading-none truncate max-w-full ${
+                    className={`uo-m-dock truncate max-w-full ${
                       active ? "font-semibold" : "font-normal"
                     }`}
                   >
@@ -255,7 +255,7 @@ export function MobileShell({ children }: MobileShellProps) {
                 )}
               </span>
               <span
-                className={`text-[10.5px] leading-none truncate max-w-full ${
+                className={`uo-m-dock truncate max-w-full ${
                   isMyTabActive ? "font-semibold" : "font-normal"
                 }`}
               >

@@ -1011,7 +1011,9 @@ const MESSAGES = {
   "find.replaceInputAria": { "zh-CN": "替换为", "en-US": "Replace text" },
   "find.replace": { "zh-CN": "替换", "en-US": "Replace" },
   "find.replaceAll": { "zh-CN": "全部替换", "en-US": "Replace All" },
-  "find.closeTooltip": { "zh-CN": "关闭查找栏 (Esc)", "en-US": "Close find bar (Esc)" },
+  "find.expandReplace": { "zh-CN": "展开替换 (Ctrl+H)", "en-US": "Show replace (Ctrl+H)" },
+  "find.collapseReplace": { "zh-CN": "收起替换", "en-US": "Hide replace" },
+  "find.closeTooltip": { "zh-CN": "关闭查找栏 (Esc / Ctrl+F)", "en-US": "Close find bar (Esc / Ctrl+F)" },
   "find.closeAria": { "zh-CN": "关闭查找栏", "en-US": "Close find bar" },
 
   // SelectionBubbleBar

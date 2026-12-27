@@ -63,7 +63,7 @@
    - **返回键与沉浸态联动**：有「列表 → 详情」或浮层时须监听 `ctx.events.on("host:mobile-back", payload => ...)` 按「浮层 → 编辑 → 详情」逐层消费（置 `payload.handled = true`）；进入沉浸阅读/编辑可通过 `ctx.events.emit("host:mobile-immersive", { immersive: true })` 隐藏宿主底栏，退出及卸载时务必发 `{ immersive: false }` 恢复。
    - **桌面专属能力优雅降级**：移动端须检查 `ctx.ui.overlay?.supported`，文件导入统一以 `ctx.files.pickFile()` 为主入口。
 9. **快捷键与快捷圆盘统一交由宿主托管**：高频操作在 `manifest.json` 的 `contributes.commands`（`{ id, title, shortcut?, icon?, category? }`）和可选 `contributes.radialCommands` 中声明，并在 `activate(ctx)` 中通过 `ctx.ui.registerCommand(id, handler)` 注册；宿主会自动接入设置页改键、冲突检测、命令面板与快捷圆盘。严禁私自在 `window` 上绑定全局快捷键；默认 `shortcut` 使用跨平台 `Mod` 写法（如 `Mod+Shift+E`），避开 `Alt+Space`、`Ctrl+Space`、`Alt+F4`、`Alt+Q`、`Mod+K`、`Mod+,` 等系统或宿主保留键。
-10. **桌面透明置顶浮窗严禁使用 `window.documentPictureInPicture` 或 `window.open`**：Tauri WebView2 不支持浏览器文档画中画 API；如需桌面悬浮窗，须申请 `ui:overlay-window` 权限、单独导出透明背景视图（根容器 `background: transparent`），使用 `ctx.ui.overlay?.open(...)` 拉起并通过 `ctx.storage` + `ctx.events` 同步数据；同时检查 `ctx.ui.overlay?.supported` 兼容浏览器/Android 降级。
+10. **桌面透明置顶浮窗严禁使用 `window.documentPictureInPicture` 或 `window.open`**：Tauri WebView2 不支持浏览器文档画中画 API；如需桌面悬浮窗，须申请 `ui:overlay-window` 权限、单独导出透明背景视图（根容器 `background: transparent`），使用 `ctx.ui.overlay?.open(...)` 拉起并通过 `ctx.storage` + `ctx.events` 同步数据；若是多卡片/不规则透明布局，请开启 `selectiveClickThrough: true` 并通过 `ctx.ui.overlay?.setHitRegions?.(id, rects)` 上报可交互元素矩形（空白区域自动鼠标穿透、实心卡片直接可点）；同时检查 `ctx.ui.overlay?.supported` 兼容浏览器/Android 降级。
 11. **最小权限与正式 ID 自查**：交付打包前必须核对 `manifest.json` 的 `permissions`，删除代码中未实际使用的权限，严禁残留 `net:http:api.example.com` 等示例占位符域名；发布前务必将默认占位 ID `com.community.my-plugin` 改为专属反向域名 ID。
 
 ## 5. 验证与打包

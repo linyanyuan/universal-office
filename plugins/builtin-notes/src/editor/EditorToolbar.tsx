@@ -59,6 +59,7 @@ export interface EditorToolbarProps {
   readOnly?: boolean;
   layoutMode?: LayoutMode;
   findOpen?: boolean;
+  findPopover?: React.ReactNode;
   onToggleFind: () => void;
   onRequestInsertImage: () => void;
   onInsertImageUrl: (url: string, alt?: string) => void;
@@ -120,6 +121,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   readOnly = false,
   layoutMode = "desktop",
   findOpen = false,
+  findPopover,
   onToggleFind,
   onRequestInsertImage,
   onInsertImageUrl,
@@ -1139,12 +1141,14 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
               type="button"
               className={`uo-editor-tb-btn uo-editor-tb-label-btn ${findOpen ? "is-active" : ""}`}
               title={t("toolbar.findReplaceTooltip")}
+              aria-expanded={findOpen}
               onClick={onToggleFind}
             >
               <Search className="w-3.5 h-3.5" />
               <span className="hidden md:inline">{t("toolbar.findReplace")}</span>
             </button>
           </div>
+          {findPopover}
         </div>
       </div>
     );
@@ -1168,12 +1172,14 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
               type="button"
               className={`uo-editor-tb-btn uo-editor-tb-label-btn ${findOpen ? "is-active" : ""}`}
               title={t("toolbar.findInNoteTooltip")}
+              aria-expanded={findOpen}
               onClick={onToggleFind}
             >
               <Search className="w-3.5 h-3.5" />
               <span>{t("toolbar.find")}</span>
             </button>
           </div>
+          {findPopover}
         </div>
       </div>
     );
@@ -1635,12 +1641,14 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             className={`uo-editor-tb-btn ${findOpen ? "is-active" : ""}`}
             title={t("toolbar.findReplaceTooltip")}
             aria-label={t("toolbar.findReplace")}
+            aria-expanded={findOpen}
             onMouseDown={preventFocusLoss}
             onClick={onToggleFind}
           >
             <Search className="w-3.5 h-3.5" />
           </button>
         </div>
+        {findPopover}
         </div>
       </div>
 

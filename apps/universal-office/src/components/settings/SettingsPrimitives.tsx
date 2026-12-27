@@ -26,7 +26,7 @@ export function SettingsPageHeader({
     return (
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-1">
         {subtitle && (
-          <p className="text-[13px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex-1 min-w-[200px]">
+          <p className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant flex-1 min-w-[200px]">
             {subtitle}
           </p>
         )}
@@ -68,7 +68,11 @@ export function SettingsGroupHeading({
         first ? (isMobile ? "mt-3" : "mt-7") : isMobile ? "mt-7" : "mt-9"
       } pb-2.5 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3`}
     >
-      <h2 className="text-[14px] leading-[20px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+      <h2
+        className={`${
+          isMobile ? "uo-m-sec" : "text-[14px] leading-[20px]"
+        } font-semibold text-light-on-surface dark:text-dark-on-surface`}
+      >
         {title}
       </h2>
       {action && <div className="shrink-0">{action}</div>}
@@ -91,6 +95,7 @@ export function SettingsRow({
   borderless?: boolean;
   align?: "center" | "start";
 }) {
+  const isMobile = useLayoutMode() === "mobile";
   return (
     <div
       className={`py-[18px] ${
@@ -102,12 +107,20 @@ export function SettingsRow({
       } justify-between gap-x-6 gap-y-3`}
     >
       <div className="min-w-[180px] sm:min-w-0 flex-1">
-        <div className="flex items-center flex-wrap gap-2 text-[14px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface">
+        <div
+          className={`flex items-center flex-wrap gap-2 ${
+            isMobile ? "uo-m-title" : "text-[14px] leading-[20px]"
+          } font-medium text-light-on-surface dark:text-dark-on-surface`}
+        >
           <span>{title}</span>
           {badge}
         </div>
         {description && (
-          <div className="mt-0.5 text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <div
+            className={`mt-0.5 ${
+              isMobile ? "uo-m-sub" : "text-[13px] leading-[20px]"
+            } text-light-on-surface-variant dark:text-dark-on-surface-variant`}
+          >
             {description}
           </div>
         )}
@@ -176,6 +189,7 @@ export function SettingsPillSelect<T extends string = string>({
   minWidth?: number;
   fullWidth?: boolean;
 }) {
+  const isMobile = useLayoutMode() === "mobile";
   const [open, setOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{
     top: number;
@@ -277,9 +291,13 @@ export function SettingsPillSelect<T extends string = string>({
         style={fullWidth ? undefined : { minWidth: `min(${minWidth}px, 100%)` }}
         className={`${
           fullWidth
-            ? "w-full min-w-0 max-w-none h-[38px] sm:h-[34px] rounded-xl sm:rounded-full"
+            ? "w-full min-w-0 max-w-none min-h-[38px] py-1.5 sm:h-[34px] sm:py-0 rounded-xl sm:rounded-full"
+            : isMobile
+            ? "max-w-full min-h-[36px] py-1.5 rounded-full shrink-0"
             : "max-w-full sm:max-w-[260px] h-[34px] rounded-full shrink-0"
-        } px-3.5 border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C] focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
+        } px-3.5 border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C] focus:outline-none focus:border-office-blue dark:focus:border-dark-primary ${
+          isMobile ? "uo-m-sub" : "text-[13.5px] leading-[20px]"
+        } text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <span className="truncate">{selectedOption?.label ?? ""}</span>
         <ChevronDown
@@ -354,6 +372,7 @@ export function SettingsPillButton({
   title?: string;
   type?: "button" | "submit";
 }) {
+  const isMobile = useLayoutMode() === "mobile";
   const variantClasses =
     variant === "primary"
       ? "bg-office-blue text-white border-transparent hover:opacity-90"
@@ -367,7 +386,9 @@ export function SettingsPillButton({
       title={title}
       disabled={disabled}
       onClick={onClick}
-      className={`h-[32px] px-3.5 rounded-full border text-[13px] font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${variantClasses}`}
+      className={`${
+        isMobile ? "min-h-[36px] py-1.5 uo-m-sub" : "h-[32px] text-[13px]"
+      } px-3.5 rounded-full border font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${variantClasses}`}
     >
       {children}
     </button>
@@ -387,6 +408,7 @@ export function SettingsDisclosure({
   rightAction?: ReactNode;
   children: ReactNode;
 }) {
+  const isMobile = useLayoutMode() === "mobile";
   return (
     <div className="mt-6">
       <div className="pt-2 flex items-center justify-between gap-4">
@@ -394,7 +416,9 @@ export function SettingsDisclosure({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          className="py-1.5 inline-flex items-center gap-1 text-[13.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+          className={`py-1.5 inline-flex items-center gap-1 ${
+            isMobile ? "uo-m-body" : "text-[13.5px]"
+          } text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors`}
         >
           <span>{label}</span>
           <ChevronRight

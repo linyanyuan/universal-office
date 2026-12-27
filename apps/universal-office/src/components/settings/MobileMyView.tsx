@@ -11,6 +11,7 @@ import {
   Globe,
   Loader2,
   MessageSquarePlus,
+  Palette,
   RefreshCw,
   Search,
   Shield,
@@ -19,7 +20,11 @@ import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useIsAndroid } from "@/hooks/useLayoutMode";
 import { useT } from "@/i18n";
 import { usePluginStore, type CatalogPluginItem } from "@/stores/pluginStore";
-import { useSettingsStore, type AccentColor } from "@/stores/settingsStore";
+import {
+  useSettingsStore,
+  type AccentColor,
+  type MobileFontScale,
+} from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
 import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -63,11 +68,11 @@ function HubRow({ icon, title, subtitle, value, disabled, onClick }: HubRowProps
           {icon}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-[14.5px] leading-[20px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+          <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface truncate">
             {title}
           </div>
           {subtitle && (
-            <div className="text-[12px] leading-[17px] text-light-outline dark:text-dark-outline truncate mt-0.5">
+            <div className="uo-m-sub text-light-outline dark:text-dark-outline truncate mt-0.5">
               {subtitle}
             </div>
           )}
@@ -76,7 +81,7 @@ function HubRow({ icon, title, subtitle, value, disabled, onClick }: HubRowProps
 
       <div className="flex items-center gap-1.5 shrink-0">
         {typeof value === "string" ? (
-          <span className="text-[12.5px] text-light-outline dark:text-dark-outline whitespace-nowrap uo-tabular">
+          <span className="uo-m-sub text-light-outline dark:text-dark-outline whitespace-nowrap uo-tabular">
             {value}
           </span>
         ) : (
@@ -97,11 +102,10 @@ export function MobileMyView() {
   const accentColor = useSettingsStore((s) => s.preferences.accentColor);
   const activeThemeRef = useSettingsStore((s) => s.preferences.activeThemeRef);
   const keepCustomAccent = useSettingsStore((s) => s.preferences.keepCustomAccent);
-  const mobileReadingFont = useSettingsStore(
-    (s) => s.preferences.mobileReadingFont
+  const mobileFontScale = useSettingsStore(
+    (s) => s.preferences.mobileFontScale
   );
   const updatePreferences = useSettingsStore((s) => s.updatePreferences);
-  const setMobileReadingFont = useSettingsStore((s) => s.setMobileReadingFont);
   const providers = useSettingsStore((s) => s.providers);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
   const skippedUpdateVersion = useSettingsStore(
@@ -257,6 +261,15 @@ export function MobileMyView() {
   };
 
   const localeShortLabel = locale === "en-US" ? "English" : "简体中文";
+  const mobileFontScaleLabel = (() => {
+    const scaleLabels: Record<MobileFontScale, string> = {
+      compact: t("settings.appearance.scaleCompact"),
+      standard: t("settings.appearance.scaleStandard"),
+      large: t("settings.appearance.scaleLarge"),
+      xlarge: t("settings.appearance.scaleXlarge"),
+    };
+    return scaleLabels[mobileFontScale] ?? t("settings.appearance.scaleStandard");
+  })();
   const appVersion = systemInfo.appVersion || "0.3.5";
   const hasUpdateBadge =
     updaterStatus === "ready" ||
@@ -282,7 +295,7 @@ export function MobileMyView() {
   })();
 
   const updateRowValue: ReactNode = hasUpdateBadge ? (
-    <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11.5px] font-medium whitespace-nowrap">
+    <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary uo-m-meta font-medium whitespace-nowrap">
       {t("mobile.myRowUpdateNewBadge")}
     </span>
   ) : isCheckingUpdates ? (
@@ -305,11 +318,11 @@ export function MobileMyView() {
       <div className="flex-1 min-h-0 overflow-y-auto pt-[env(safe-area-inset-top,0px)] uo-mobile-dock-pad">
         {/* Editorial Top Header */}
         <header className="px-4 pt-4 pb-3 flex items-center justify-between gap-3">
-          <h1 className="text-[26px] leading-[32px] font-bold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+          <h1 className="uo-m-display font-bold text-light-on-surface dark:text-dark-on-surface">
             {t("mobile.myTitle")}
           </h1>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="px-2.5 py-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant uo-tabular">
+            <span className="px-2.5 py-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant uo-tabular">
               v{appVersion}
             </span>
             <button
@@ -348,11 +361,11 @@ export function MobileMyView() {
                       : "bg-light-warning dark:bg-dark-warning"
                   }`}
                 />
-                <span className="text-[14px] leading-[20px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                <span className="uo-m-title font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                   {syncTitle}
                 </span>
               </div>
-              <div className="text-[12px] leading-[17px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+              <div className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
                 {syncSubtitle}
               </div>
             </div>
@@ -362,7 +375,7 @@ export function MobileMyView() {
             type="button"
             disabled={syncStatus.syncing}
             onClick={handleSyncStripAction}
-            className="h-8 px-3.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/15 dark:border-dark-primary/25 text-[13px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 active:opacity-80 disabled:opacity-60 transition-opacity"
+            className="h-8 px-3.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary border border-office-blue/15 dark:border-dark-primary/25 uo-m-sub font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 active:opacity-80 disabled:opacity-60 transition-opacity"
           >
             {syncStatus.syncing ? (
               <span>{t("mobile.syncBtnSyncing")}</span>
@@ -372,21 +385,21 @@ export function MobileMyView() {
           </button>
         </div>
 
-        {/* Quick Appearance Inset Card (3-Way Surface + 5 Accents + Reading Font) */}
+        {/* Quick Appearance Inset Card (3-Way Surface + 5 Accents) */}
         <div className="uo-mobile-inset-card mx-3.5 mt-4 divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
           {/* Row 1: Surface Theme 3-way segmented control */}
           <div className="px-4 py-3 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
+              <span className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
                 {t("mobile.mySurfaceTheme")}
               </span>
               <button
                 type="button"
                 onClick={() => setMobileSettingsSection("appearance")}
-                className={`inline-flex items-center gap-0.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-opacity active:opacity-75 ${
+                className={`inline-flex items-center gap-0.5 font-medium whitespace-nowrap shrink-0 transition-opacity active:opacity-75 ${
                   hasCustomTheme
-                    ? "px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11px]"
-                    : "text-office-blue dark:text-dark-primary"
+                    ? "px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary uo-m-meta"
+                    : "text-office-blue dark:text-dark-primary uo-m-sub"
                 }`}
               >
                 <span>
@@ -400,13 +413,13 @@ export function MobileMyView() {
             <div
               role="group"
               aria-label={t("mobile.mySurfaceTheme")}
-              className="grid grid-cols-3 w-full p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container"
+              className="grid grid-cols-3 w-full p-1 rounded-xl bg-light-surface-container dark:bg-dark-surface-container"
             >
               <button
                 type="button"
                 aria-pressed={isPureWhiteActive}
                 onClick={() => handleSelectSurface("paper")}
-                className={`h-8 px-2 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                className={`h-9 min-w-0 px-1.5 rounded-lg uo-m-sub truncate transition-all ${
                   isPureWhiteActive
                     ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -418,7 +431,7 @@ export function MobileMyView() {
                 type="button"
                 aria-pressed={isEyecareActive}
                 onClick={() => handleSelectSurface("eyecare")}
-                className={`h-8 px-2 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                className={`h-9 min-w-0 px-1.5 rounded-lg uo-m-sub truncate transition-all ${
                   isEyecareActive
                     ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -430,7 +443,7 @@ export function MobileMyView() {
                 type="button"
                 aria-pressed={isDarkActive}
                 onClick={() => handleSelectSurface("dark")}
-                className={`h-8 px-2 rounded-md text-[12.5px] whitespace-nowrap transition-all ${
+                className={`h-9 min-w-0 px-1.5 rounded-lg uo-m-sub truncate transition-all ${
                   isDarkActive
                     ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -442,8 +455,8 @@ export function MobileMyView() {
           </div>
 
           {/* Row 2: Accent Color 5 dots */}
-          <div className="px-4 py-2 flex items-center justify-between gap-2">
-            <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
+          <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+            <span className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
               {t("mobile.myAccentColor")}
             </span>
             <div
@@ -480,49 +493,12 @@ export function MobileMyView() {
               })}
             </div>
           </div>
-
-          {/* Row 3: Reading Font 2-way segmented control */}
-          <div className="px-4 py-3 flex items-center justify-between gap-3">
-            <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
-              {t("mobile.myReadingFont")}
-            </span>
-            <div
-              role="group"
-              aria-label={t("mobile.myReadingFont")}
-              className="inline-flex items-center p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container shrink-0"
-            >
-              <button
-                type="button"
-                aria-pressed={mobileReadingFont === "sans"}
-                onClick={() => setMobileReadingFont("sans")}
-                className={`h-7 px-3 rounded-md text-[12px] whitespace-nowrap transition-all ${
-                  mobileReadingFont === "sans"
-                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
-                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                }`}
-              >
-                {t("mobile.myFontSans")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={mobileReadingFont === "serif"}
-                onClick={() => setMobileReadingFont("serif")}
-                className={`h-7 px-3 rounded-md text-[12px] whitespace-nowrap transition-all ${
-                  mobileReadingFont === "serif"
-                    ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-medium shadow-xs"
-                    : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                }`}
-              >
-                {t("mobile.myFontSerif")}
-              </button>
-            </div>
-          </div>
         </div>
 
         {/* Optional Overflow Plugins Section (4th+ enabled plugins) */}
         {overflowPlugins.length > 0 && (
           <section className="mt-5">
-            <div className="px-5 pb-2 text-[12px] font-medium text-light-outline dark:text-dark-outline">
+            <div className="px-5 pb-2 uo-m-sub font-semibold text-light-outline dark:text-dark-outline">
               {t("mobile.mySectionExtensions")}
             </div>
             <div className="uo-mobile-inset-card mx-3.5 overflow-hidden">
@@ -549,10 +525,17 @@ export function MobileMyView() {
 
         {/* Section: Capabilities & Extensions */}
         <section className="mt-5">
-          <div className="px-5 pb-2 text-[12px] font-medium text-light-outline dark:text-dark-outline">
+          <div className="px-5 pb-2 uo-m-sub font-semibold text-light-outline dark:text-dark-outline">
             {t("mobile.mySectionCapabilities")}
           </div>
           <div className="uo-mobile-inset-card mx-3.5 overflow-hidden">
+            <HubRow
+              icon={<Palette className="w-4 h-4" />}
+              title={t("mobile.myRowAppearanceTitle")}
+              subtitle={t("mobile.myRowAppearanceDesc")}
+              value={mobileFontScaleLabel}
+              onClick={() => setMobileSettingsSection("appearance")}
+            />
             <HubRow
               icon={<Cpu className="w-4 h-4" />}
               title={t("mobile.myRowAiTitle")}
@@ -608,7 +591,7 @@ export function MobileMyView() {
 
         {/* Section: Data & Security */}
         <section className="mt-5">
-          <div className="px-5 pb-2 text-[12px] font-medium text-light-outline dark:text-dark-outline">
+          <div className="px-5 pb-2 uo-m-sub font-semibold text-light-outline dark:text-dark-outline">
             {t("mobile.mySectionData")}
           </div>
           <div className="uo-mobile-inset-card mx-3.5 overflow-hidden">

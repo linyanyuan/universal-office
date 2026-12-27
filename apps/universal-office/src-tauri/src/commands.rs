@@ -25,7 +25,9 @@ use crate::android_bridge::{
     NotificationSyncResult,
 };
 use crate::dev_watcher::DevWatcher;
-use crate::overlay::{OverlayBoundsInput, OverlayOpenRequest, OverlayRegistry, OverlayWindowMeta};
+use crate::overlay::{
+    OverlayBoundsInput, OverlayHitRegion, OverlayOpenRequest, OverlayRegistry, OverlayWindowMeta,
+};
 use crate::tray::TrayController;
 
 // -----------------------------------------------------------------------------
@@ -1564,6 +1566,19 @@ pub async fn overlay_set_click_through(
 }
 
 #[tauri::command]
+pub async fn overlay_set_hit_regions(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, OverlayRegistry>,
+    plugin_id: String,
+    overlay_id: String,
+    regions: Option<Vec<OverlayHitRegion>>,
+) -> AppResult<()> {
+    authorize_overlay_caller(&window, &registry, &plugin_id)?;
+    crate::overlay::set_hit_regions(&app, &registry, &plugin_id, &overlay_id, regions)
+}
+
+#[tauri::command]
 pub async fn overlay_set_always_on_top(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -1586,7 +1601,7 @@ pub async fn overlay_set_bounds(
     bounds: OverlayBoundsInput,
 ) -> AppResult<()> {
     authorize_overlay_caller(&window, &registry, &plugin_id)?;
-    crate::overlay::set_bounds(&app, &plugin_id, &overlay_id, bounds)
+    crate::overlay::set_bounds(&app, &registry, &plugin_id, &overlay_id, bounds)
 }
 
 #[tauri::command]

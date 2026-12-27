@@ -267,9 +267,9 @@ html.dark .od-root {
 .od-mobile-header-title {
   flex: 1;
   min-width: 0;
-  font-size: 15px;
+  font-size: calc(15.5px * var(--uo-mobile-scale, 1));
   font-weight: 600;
-  line-height: 20px;
+  line-height: 1.35;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3762,7 +3762,7 @@ html.dark .od-float-bar {
 }
 
 .od-root.od-is-mobile .od-mobile-home-title {
-  font-size: 21px;
+  font-size: calc(21px * var(--uo-mobile-scale, 1));
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -3784,7 +3784,7 @@ html.dark .od-float-bar {
   height: 30px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: calc(13px * var(--uo-mobile-scale, 1));
   font-weight: 500;
   gap: 4px;
 }
@@ -3819,7 +3819,7 @@ html.dark .od-float-bar {
 }
 
 .od-root.od-is-mobile .od-hero div {
-  font-size: 12.5px;
+  font-size: calc(13px * var(--uo-mobile-scale, 1));
   letter-spacing: 0.01em;
 }
 
@@ -3848,7 +3848,7 @@ html.dark .od-float-bar {
   border: 0.5px solid var(--edge);
   border-radius: 12px;
   padding: 6px 11px;
-  font-size: 12.5px;
+  font-size: calc(13px * var(--uo-mobile-scale, 1));
   color: var(--ink);
   box-shadow: var(--uo-mobile-card-shadow, 0 1px 2px rgba(15, 23, 42, 0.04));
 }
@@ -3860,7 +3860,7 @@ html.dark .od-float-bar {
 .od-root.od-is-mobile .od-heading {
   padding: 0 4px 8px;
   border-bottom: none;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--uo-mobile-scale, 1));
   color: var(--muted);
 }
 
@@ -3902,7 +3902,7 @@ html.dark .od-float-bar {
   min-width: 32px;
   padding: 4px 6px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: calc(13px * var(--uo-mobile-scale, 1));
 }
 
 .od-root.od-is-mobile .od-bar .od-format-caret {
@@ -3927,7 +3927,7 @@ html.dark .od-float-bar {
 }
 
 .od-root.od-is-mobile .od-mobile-issue-dot {
-  font-size: 10.5px;
+  font-size: calc(12px * var(--uo-mobile-scale, 1));
   font-weight: 600;
   line-height: 1;
   padding: 2px 5px;
@@ -4015,7 +4015,7 @@ html.dark .od-float-bar {
   height: 34px;
   padding: 0 11px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: calc(13px * var(--uo-mobile-scale, 1));
   font-weight: 500;
   gap: 5px;
 }
@@ -4040,13 +4040,13 @@ html.dark .od-float-bar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 20px;
+  min-height: 18px;
+  padding: 2px 5px;
   border-radius: 999px;
   background: var(--blue);
   color: var(--od-action-fg);
-  font-size: 11px;
+  font-size: calc(12px * var(--uo-mobile-scale, 1));
   font-weight: 600;
   line-height: 1;
 }

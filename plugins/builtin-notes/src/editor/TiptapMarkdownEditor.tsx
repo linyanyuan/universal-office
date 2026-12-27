@@ -87,7 +87,7 @@ export interface TiptapMarkdownEditorHandle {
   blurEditor: () => void;
   scrollToTop: () => void;
   scrollToHeading: (index: number) => void;
-  openFindBar: (options?: { focusReplace?: boolean }) => void;
+  openFindBar: (options?: { focusReplace?: boolean; toggle?: boolean }) => void;
   getHtml: () => string;
 }
 
@@ -324,7 +324,11 @@ export const TiptapMarkdownEditor = forwardRef<
   const html5DragDepthRef = useRef(0);
   const aiSessionCounterRef = useRef(0);
 
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const currentFindQueryRef = useRef("");
+
   const [findOpen, setFindOpen] = useState(false);
+  const [findReplaceExpanded, setFindReplaceExpanded] = useState(false);
   const [findFocusTrigger, setFindFocusTrigger] = useState(0);
   const [findFocusReplaceTrigger, setFindFocusReplaceTrigger] = useState(0);
   const [findInitialQuery, setFindInitialQuery] = useState<string | undefined>(
@@ -1165,8 +1169,19 @@ export const TiptapMarkdownEditor = forwardRef<
     };
   }, [editor, mode, noteId, docRevision, onActiveHeadingChange]);
 
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    requestAnimationFrame(() => {
+      if (mode === "markdown") {
+        textareaRef.current?.focus();
+      } else if (editor && !editor.isDestroyed) {
+        editor.commands.focus();
+      }
+    });
+  }, [editor, mode]);
+
   const openFindBar = useCallback(
-    (options?: { focusReplace?: boolean }) => {
+    (options?: { focusReplace?: boolean; toggle?: boolean }) => {
       let selectedSeed: string | undefined;
       if (mode === "markdown") {
         const ta = textareaRef.current;
@@ -1186,24 +1201,77 @@ export const TiptapMarkdownEditor = forwardRef<
         }
       }
 
+      const activeEl =
+        typeof document !== "undefined" ? document.activeElement : null;
+      const focusInFindBar = Boolean(
+        activeEl instanceof HTMLElement &&
+          shellRef.current?.contains(activeEl) &&
+          activeEl.closest('[data-find-bar="true"]')
+      );
+      const hasNewSelectionSeed =
+        !focusInFindBar &&
+        Boolean(selectedSeed) &&
+        selectedSeed !== currentFindQueryRef.current;
+
+      const wantReplace = Boolean(options?.focusReplace) && !effectiveReadOnly;
+
+      if (findOpen) {
+        if (wantReplace) {
+          if (!findReplaceExpanded) {
+            setFindInitialQuery(hasNewSelectionSeed ? selectedSeed : undefined);
+            setFindReplaceExpanded(true);
+            setFindFocusReplaceTrigger((n) => n + 1);
+            return;
+          }
+          if (hasNewSelectionSeed) {
+            setFindInitialQuery(selectedSeed);
+            setFindFocusReplaceTrigger((n) => n + 1);
+            return;
+          }
+          if (options?.toggle) {
+            closeFindBar();
+            return;
+          }
+          setFindFocusReplaceTrigger((n) => n + 1);
+          return;
+        }
+
+        if (hasNewSelectionSeed) {
+          setFindInitialQuery(selectedSeed);
+          setFindFocusTrigger((n) => n + 1);
+          return;
+        }
+        if (options?.toggle) {
+          closeFindBar();
+          return;
+        }
+        setFindFocusTrigger((n) => n + 1);
+        return;
+      }
+
       setFindInitialQuery(selectedSeed);
+      setFindReplaceExpanded(wantReplace);
       setFindOpen(true);
-      if (options?.focusReplace) {
+      if (wantReplace) {
         setFindFocusReplaceTrigger((n) => n + 1);
       } else {
         setFindFocusTrigger((n) => n + 1);
       }
     },
-    [editor, mode, value]
+    [editor, mode, value, findOpen, findReplaceExpanded, effectiveReadOnly, closeFindBar]
   );
 
   const handleToggleFind = useCallback(() => {
     if (findOpen) {
-      setFindOpen(false);
+      closeFindBar();
     } else {
       openFindBar();
     }
-  }, [findOpen, openFindBar]);
+  }, [findOpen, closeFindBar, openFindBar]);
+
+  const handleFindQueryChange = useCallback((nextQuery: string) => {
+    currentFindQueryRef.current = nextQuery;
+  }, []);
 
   useImperativeHandle(
     ref,
@@ -1550,8 +1618,31 @@ export const TiptapMarkdownEditor = forwardRef<
     e.preventDefault();
   };
 
+  const findReplaceNode = (
+    <FindReplaceBar
+      open={findOpen}
+      anchored={!isMobile}
+      replaceExpanded={findReplaceExpanded}
+      onReplaceExpandedChange={setFindReplaceExpanded}
+      scopeRef={shellRef}
+      mode={mode}
+      readOnly={effectiveReadOnly}
+      editor={editor}
+      markdownValue={value}
+      textareaRef={textareaRef}
+      initialQuery={findInitialQuery}
+      focusTrigger={findFocusTrigger}
+      focusReplaceTrigger={findFocusReplaceTrigger}
+      docRevision={docRevision}
+      onQueryChange={handleFindQueryChange}
+      onChangeMarkdown={onChange}
+      onClose={() => setFindOpen(false)}
+    />
+  );
+
   return (
     <div
+      ref={shellRef}
       className={`uo-tiptap-shell${isMobile ? " uo-editor-mobile bg-light-background dark:bg-dark-background" : ""} flex-1 min-h-0 flex flex-col overflow-hidden`}
     >
       <input
@@ -1567,7 +1658,7 @@ export const TiptapMarkdownEditor = forwardRef<
       {/* 1. Optional Fixed Top Banner (e.g. Trashed notice) */}
       {topBanner && <div className="shrink-0">{topBanner}</div>}
 
-      {/* 2. Permanently Docked Full-Width Top Formatting Ribbon (Desktop Only) */}
+      {/* 2. Floating Centered Pill Formatting Ribbon + Right-Wing Anchored Find Popover (Desktop Only) */}
       {!isMobile && (
         <EditorToolbar
           ctx={ctx}
@@ -1577,6 +1668,7 @@ export const TiptapMarkdownEditor = forwardRef<
           readOnly={readOnly}
           layoutMode={layoutMode}
           findOpen={findOpen}
+          findPopover={findReplaceNode}
           onToggleFind={handleToggleFind}
           onRequestInsertImage={handleRequestInsertImage}
           onInsertImageUrl={handleInsertImageUrl}
@@ -1584,21 +1676,8 @@ export const TiptapMarkdownEditor = forwardRef<
         />
       )}
 
-      {/* 3. In-Note Find & Replace Bar (Ctrl+F / Ctrl+H, works in Rich + Markdown modes) */}
-      <FindReplaceBar
-        open={findOpen}
-        mode={mode}
-        readOnly={effectiveReadOnly}
-        editor={editor}
-        markdownValue={value}
-        textareaRef={textareaRef}
-        initialQuery={findInitialQuery}
-        focusTrigger={findFocusTrigger}
-        focusReplaceTrigger={findFocusReplaceTrigger}
-        docRevision={docRevision}
-        onChangeMarkdown={onChange}
-        onClose={() => setFindOpen(false)}
-      />
+      {/* 3. Mobile In-Note Find & Replace Bar (Desktop version is anchored under EditorToolbar) */}
+      {isMobile && findReplaceNode}
 
       {/* 5. Scrollable Paper Canvas (Title + Tags + Body) */}
       <div

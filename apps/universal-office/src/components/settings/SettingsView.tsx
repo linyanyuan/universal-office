@@ -67,6 +67,7 @@ import type {
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
+import { useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
   describePermission,
@@ -459,6 +460,9 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
   const [navSearch, setNavSearch] = useState("");
   const [mobileAiDetailOpen, setMobileAiDetailOpen] = useState(false);
   const [selectedProviderId, setSelectedProviderId] = useState<string>("");
+  const [providerGroupOpenOverrides, setProviderGroupOpenOverrides] = useState<
+    Partial<Record<"cloud" | "local" | "cli", boolean>>
+  >({});
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -557,6 +561,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
   useEffect(() => {
     if (!isMobile || !isActive) return;
     const onMobileSettingsBack = (event: Event) => {
+      if (event.defaultPrevented) return;
       if (addModalOpen) {
         event.preventDefault();
         setAddModalOpen(false);
@@ -591,19 +596,35 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
     setMobileSettingsSection,
   ]);
 
+  // Close keep-alive modal portals when switching away from Settings
+  useEffect(() => {
+    if (!isActive) {
+      setAddModalOpen(false);
+      setPickerState((prev) => (prev.open ? { ...prev, open: false } : prev));
+    }
+  }, [isActive]);
+
   // Escape key closes Add Custom Provider modal
   useEffect(() => {
-    if (!addModalOpen) return;
+    if (!addModalOpen || !isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) {
-        e.preventDefault();
-        e.stopPropagation();
-        setAddModalOpen(false);
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (
+        ws.commandPaletteOpen ||
+        ws.confirmDialog !== null ||
+        useUpdaterStore.getState().modalOpen
+      ) {
+        return;
       }
+      e.preventDefault();
+      e.stopPropagation();
+      setAddModalOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [addModalOpen]);
+  }, [addModalOpen, isActive]);
 
   // Sort providers: configured/enabled first, then mainstream builtins in familiar order, then custom
   const orderedProviders = useMemo(() => {
@@ -655,6 +676,92 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
       return { item, saved, status };
     });
   }, [isAndroid, providers, cliStatuses]);
+
+  const cloudReadyCount = useMemo(
+    () => cloudProviders.filter((p) => p.enabled && p.hasApiKey).length,
+    [cloudProviders]
+  );
+
+  const localReadyCount = useMemo(
+    () =>
+      localProviders.filter((p) => {
+        const disc = matchLocalDiscovery(p, localDiscoveries);
+        const savedInDb = providers.some((sp) => sp.id === p.id);
+        return Boolean(disc?.online) || (savedInDb && p.enabled);
+      }).length,
+    [localProviders, localDiscoveries, providers]
+  );
+
+  const cliReadyCount = useMemo(
+    () =>
+      cliEntries.filter(
+        ({ status, saved }) =>
+          Boolean(status?.installed && status?.loggedIn) || Boolean(saved?.enabled)
+      ).length,
+    [cliEntries]
+  );
+
+  const totalProviderCount =
+    cloudProviders.length + localProviders.length + cliEntries.length;
+  const totalReadyCount = cloudReadyCount + localReadyCount + cliReadyCount;
+
+  const isProviderGroupExpanded = (
+    group: "cloud" | "local" | "cli",
+    readyCount: number
+  ): boolean => {
+    if (isMobile) return true;
+    const override = providerGroupOpenOverrides[group];
+    if (override !== undefined) return override;
+    if (totalReadyCount === 0) return true;
+    return readyCount > 0;
+  };
+
+  const cloudGroupExpanded = isProviderGroupExpanded("cloud", cloudReadyCount);
+  const localGroupExpanded = isProviderGroupExpanded("local", localReadyCount);
+  const cliGroupExpanded = isProviderGroupExpanded("cli", cliReadyCount);
+
+  const toggleProviderGroup = (
+    group: "cloud" | "local" | "cli",
+    currentExpanded: boolean
+  ) => {
+    setProviderGroupOpenOverrides((prev) => ({
+      ...prev,
+      [group]: !currentExpanded,
+    }));
+  };
+
+  const visibleProviderGroups: Array<{
+    key: "cloud" | "local" | "cli";
+    expanded: boolean;
+    readyCount: number;
+  }> = [
+    ...(cloudProviders.length > 0
+      ? [{ key: "cloud" as const, expanded: cloudGroupExpanded, readyCount: cloudReadyCount }]
+      : []),
+    ...(localProviders.length > 0
+      ? [{ key: "local" as const, expanded: localGroupExpanded, readyCount: localReadyCount }]
+      : []),
+    ...(!isAndroid && cliEntries.length > 0
+      ? [{ key: "cli" as const, expanded: cliGroupExpanded, readyCount: cliReadyCount }]
+      : []),
+  ];
+
+  const hasCollapsedProviderGroup = visibleProviderGroups.some((g) => !g.expanded);
+  const hasUnusedProviderGroup = visibleProviderGroups.some((g) => g.readyCount === 0);
+
+  const handleBulkToggleProviderGroups = () => {
+    if (hasCollapsedProviderGroup) {
+      setProviderGroupOpenOverrides({ cloud: true, local: true, cli: true });
+    } else if (hasUnusedProviderGroup) {
+      setProviderGroupOpenOverrides({
+        cloud: cloudReadyCount > 0,
+        local: localReadyCount > 0,
+        cli: cliReadyCount > 0,
+      });
+    } else {
+      setProviderGroupOpenOverrides({ cloud: false, local: false, cli: false });
+    }
+  };
 
   // Keep a valid selected provider whenever providers / detections load or change
   useEffect(() => {
@@ -1231,6 +1338,15 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
         baseUrl: "https://api.openai.com/v1",
       });
       if (created) {
+        const createdGroup: "cloud" | "local" | "cli" = isCliProvider(created)
+          ? "cli"
+          : isLocalProvider(created)
+          ? "local"
+          : "cloud";
+        setProviderGroupOpenOverrides((prev) => ({
+          ...prev,
+          [createdGroup]: true,
+        }));
         handleSelectProvider(created);
       }
       addToast(t("settings.ai.toastCreated", { name }), "success");
@@ -1557,7 +1673,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
             <button
               type="button"
               onClick={handleMobileHeaderBack}
-              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 text-[14px] font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
+              className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 uo-m-body font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
               <span>
@@ -1566,7 +1682,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                   : t("mobile.backToMy")}
               </span>
             </button>
-            <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate max-w-[52vw]">
+            <h1 className="uo-m-nav font-semibold text-light-on-surface dark:text-dark-on-surface truncate max-w-[54vw]">
               {mobileSubPageTitle}
             </h1>
             <div />
@@ -1674,13 +1790,33 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
               } flex flex-col min-h-0`}
             >
               {!isMobile ? (
-                <div className="px-4 py-3.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
-                  <div className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-                    {t("settings.ai.masterTitle")}
+                <div className="px-3.5 py-3 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold leading-tight text-light-on-surface dark:text-dark-on-surface">
+                      {t("settings.ai.masterTitle")}
+                    </div>
+                    <div className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 truncate">
+                      {totalProviderCount > 0
+                        ? t("settings.ai.masterSummary", {
+                            ready: totalReadyCount,
+                            total: totalProviderCount,
+                          })
+                        : t("settings.ai.masterSubtitle")}
+                    </div>
                   </div>
-                  <div className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
-                    {t("settings.ai.masterSubtitle")}
-                  </div>
+                  {visibleProviderGroups.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleBulkToggleProviderGroups}
+                      className="px-2 py-1 rounded-md text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant bg-light-surface-container-low dark:bg-dark-surface-container-low hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {hasCollapsedProviderGroup
+                        ? t("settings.ai.expandAllGroups")
+                        : hasUnusedProviderGroup
+                        ? t("settings.ai.collapseUnusedGroups")
+                        : t("settings.ai.collapseAllGroups")}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="px-4 pt-3 pb-1 shrink-0 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -1688,185 +1824,306 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                 </div>
               )}
 
-              <div className={`flex-1 min-h-0 overflow-y-auto ${isMobile ? "px-3.5 py-2.5 gap-4" : "p-2 gap-3"} flex flex-col`}>
+              <div className={`flex-1 min-h-0 overflow-y-auto ${isMobile ? "px-3.5 py-2.5 gap-4" : "p-2 gap-1.5"} flex flex-col`}>
                 {/* Group 1: Cloud API Providers */}
                 {cloudProviders.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <div className={`${isMobile ? "px-1.5 text-[12px]" : "px-2.5 text-[11px]"} py-1 font-medium text-light-outline dark:text-dark-outline`}>
-                      {t("settings.ai.groupCloud")}
-                    </div>
-                    <div className={isMobile ? "uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant/80" : "flex flex-col gap-0.5"}>
-                      {cloudProviders.map((p) => {
-                        const selected = p.id === selectedProviderId;
-                        const ready = p.enabled && p.hasApiKey;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => handleSelectProvider(p)}
-                            className={`w-full text-left flex items-center justify-between gap-2 transition-colors ${
-                              isMobile
-                                ? "px-3.5 py-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
-                                : selected
-                                ? "px-3 py-2 rounded-[8px] bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
-                                : "px-3 py-2 rounded-[8px] text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                  <div className="flex flex-col gap-0.5">
+                    {isMobile ? (
+                      <div className="px-1.5 py-1 text-[12px] font-medium text-light-outline dark:text-dark-outline">
+                        {t("settings.ai.groupCloud")}
+                      </div>
+                    ) : (
+                      <div className="px-1 py-0.5 flex items-center justify-between gap-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleProviderGroup("cloud", cloudGroupExpanded)}
+                          aria-expanded={cloudGroupExpanded}
+                          aria-label={t("settings.ai.toggleGroupAria", {
+                            group: t("settings.ai.groupCloud"),
+                          })}
+                          className="flex-1 min-w-0 px-1.5 py-1 rounded-[6px] flex items-center gap-1.5 text-left text-[11px] font-medium text-light-outline dark:text-dark-outline hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface-variant dark:hover:text-dark-on-surface-variant transition-colors"
+                        >
+                          <ChevronRight
+                            className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                              cloudGroupExpanded ? "rotate-90" : ""
+                            }`}
+                          />
+                          <span className="truncate">{t("settings.ai.groupCloud")}</span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono tabular-nums leading-none shrink-0 ${
+                              cloudReadyCount > 0
+                                ? "bg-light-success/12 dark:bg-dark-success/18 text-light-success dark:text-dark-success font-semibold"
+                                : "bg-light-surface-container dark:bg-dark-surface-container text-light-outline dark:text-dark-outline"
                             }`}
                           >
-                            <div className="min-w-0 flex items-center gap-2.5">
-                              <span
-                                title={
-                                  ready
-                                    ? t("settings.ai.statusReady")
-                                    : p.enabled
-                                    ? t("settings.ai.statusNoKey")
-                                    : t("settings.ai.statusDisabled")
-                                }
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  ready
-                                    ? "bg-light-success dark:bg-dark-success"
-                                    : "bg-light-outline-variant dark:bg-dark-outline-variant"
-                                }`}
-                              />
-                              <div className="min-w-0">
-                                <div
-                                  className={`text-[14px] sm:text-[13.5px] leading-[19px] truncate ${
-                                    selected && !isMobile ? "font-semibold" : "font-medium"
+                            {cloudReadyCount}/{cloudProviders.length}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                    {cloudGroupExpanded && (
+                      <div className={isMobile ? "uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant/80" : "flex flex-col gap-0.5 pl-1"}>
+                        {cloudProviders.map((p) => {
+                          const selected = p.id === selectedProviderId;
+                          const ready = p.enabled && p.hasApiKey;
+                          const statusLabel = ready
+                            ? t("settings.ai.statusReady")
+                            : p.enabled
+                            ? t("settings.ai.statusNoKey")
+                            : t("settings.ai.statusDisabled");
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              title={!isMobile ? `${p.name} · ${statusLabel}` : undefined}
+                              onClick={() => handleSelectProvider(p)}
+                              className={`w-full text-left flex items-center justify-between gap-2 transition-colors ${
+                                isMobile
+                                  ? "px-3.5 py-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
+                                  : selected
+                                  ? "px-2.5 h-[34px] rounded-[8px] bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                                  : "px-2.5 h-[34px] rounded-[8px] text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                              }`}
+                            >
+                              <div className="min-w-0 flex items-center gap-2">
+                                <span
+                                  title={statusLabel}
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    ready
+                                      ? "bg-light-success dark:bg-dark-success"
+                                      : "bg-light-outline-variant dark:bg-dark-outline-variant"
                                   }`}
-                                >
-                                  {p.name}
-                                </div>
-                                <div className="text-[11.5px] sm:text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
-                                  {ready
-                                    ? t("common.enabled")
-                                    : t("settings.ai.statusUnconfigured")}
-                                </div>
+                                />
+                                {isMobile ? (
+                                  <div className="min-w-0">
+                                    <div className="text-[14px] leading-[19px] font-medium truncate">
+                                      {p.name}
+                                    </div>
+                                    <div className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                      {ready
+                                        ? t("common.enabled")
+                                        : t("settings.ai.statusUnconfigured")}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span
+                                    className={`text-[13px] leading-[18px] truncate ${
+                                      selected
+                                        ? "font-semibold text-light-on-surface dark:text-dark-on-surface"
+                                        : ready
+                                        ? "font-medium text-light-on-surface dark:text-dark-on-surface"
+                                        : "font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                                    }`}
+                                  >
+                                    {p.name}
+                                  </span>
+                                )}
                               </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {p.models.length > 0 && (
-                                <span className="font-mono text-[11.5px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
-                                  {p.models.length}
-                                </span>
-                              )}
-                              {isMobile && (
-                                <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {p.models.length > 0 && (
+                                  <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                                    {p.models.length}
+                                  </span>
+                                )}
+                                {isMobile && (
+                                  <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {/* Group 2: Local Model Services */}
                 {localProviders.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <div className={`${isMobile ? "px-1.5" : "px-2.5"} py-1 flex items-center justify-between gap-2`}>
-                      <span className={`${isMobile ? "text-[12px]" : "text-[11px]"} font-medium text-light-outline dark:text-dark-outline truncate`}>
-                        {t("settings.ai.groupLocal")}
-                      </span>
-                      {!isAndroid && (
+                  <div className="flex flex-col gap-0.5">
+                    {isMobile ? (
+                      <div className="px-1.5 py-1 flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-light-outline dark:text-dark-outline truncate">
+                          {t("settings.ai.groupLocal")}
+                        </span>
+                        {!isAndroid && (
+                          <button
+                            type="button"
+                            disabled={discoveringLocal}
+                            onClick={() => void handleScanLocalProviders()}
+                            title={t("settings.ai.scanLocalBtn")}
+                            className="text-[11px] text-office-blue dark:text-dark-primary hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${discoveringLocal ? "animate-spin" : ""}`}
+                            />
+                            <span>{t("settings.ai.scanLocalShort")}</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="px-1 py-0.5 flex items-center justify-between gap-1">
                         <button
                           type="button"
-                          disabled={discoveringLocal}
-                          onClick={() => void handleScanLocalProviders()}
-                          title={t("settings.ai.scanLocalBtn")}
-                          className="text-[11px] text-office-blue dark:text-dark-primary hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                          onClick={() => toggleProviderGroup("local", localGroupExpanded)}
+                          aria-expanded={localGroupExpanded}
+                          aria-label={t("settings.ai.toggleGroupAria", {
+                            group: t("settings.ai.groupLocal"),
+                          })}
+                          className="flex-1 min-w-0 px-1.5 py-1 rounded-[6px] flex items-center gap-1.5 text-left text-[11px] font-medium text-light-outline dark:text-dark-outline hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface-variant dark:hover:text-dark-on-surface-variant transition-colors"
                         >
-                          <RefreshCw
-                            className={`w-3 h-3 ${discoveringLocal ? "animate-spin" : ""}`}
+                          <ChevronRight
+                            className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                              localGroupExpanded ? "rotate-90" : ""
+                            }`}
                           />
-                          <span>{t("settings.ai.scanLocalShort")}</span>
-                        </button>
-                      )}
-                    </div>
-                    <div className={isMobile ? "uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant/80" : "flex flex-col gap-0.5"}>
-                      {localProviders.map((p) => {
-                        const selected = p.id === selectedProviderId;
-                        const disc = matchLocalDiscovery(p, localDiscoveries);
-                        const isOnline = Boolean(disc?.online);
-                        const detectedCount = disc?.online ? disc.models.length : 0;
-                        const savedInDb = providers.some((sp) => sp.id === p.id);
-                        const ready = savedInDb && p.enabled;
-                        const displayCount = detectedCount > 0 ? detectedCount : p.models.length;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => handleSelectProvider(p)}
-                            className={`w-full text-left flex items-center justify-between gap-2 transition-colors ${
-                              isMobile
-                                ? "px-3.5 py-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
-                                : selected
-                                ? "px-3 py-2 rounded-[8px] bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
-                                : "px-3 py-2 rounded-[8px] text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                          <span className="truncate">{t("settings.ai.groupLocal")}</span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono tabular-nums leading-none shrink-0 ${
+                              localReadyCount > 0
+                                ? "bg-light-success/12 dark:bg-dark-success/18 text-light-success dark:text-dark-success font-semibold"
+                                : "bg-light-surface-container dark:bg-dark-surface-container text-light-outline dark:text-dark-outline"
                             }`}
                           >
-                            <div className="min-w-0 flex items-center gap-2.5">
-                              <span
-                                title={
-                                  isOnline
-                                    ? t("settings.ai.localOnlineStatus", {
-                                        count: detectedCount,
-                                      })
-                                    : ready
-                                    ? t("settings.ai.statusReady")
-                                    : t("settings.ai.statusLocalDisabled")
-                                }
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  isOnline || ready
-                                    ? "bg-light-success dark:bg-dark-success"
-                                    : "bg-light-outline-variant dark:bg-dark-outline-variant"
-                                }`}
-                              />
-                              <div className="min-w-0">
-                                <div
-                                  className={`text-[14px] sm:text-[13.5px] leading-[19px] truncate ${
-                                    selected && !isMobile ? "font-semibold" : "font-medium"
-                                  }`}
-                                >
-                                  {p.name}
-                                </div>
-                                <div className="text-[11.5px] sm:text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
-                                  {ready
-                                    ? t("common.enabled")
-                                    : isOnline
-                                    ? t("settings.ai.statusReady")
-                                    : t("settings.ai.statusLocalDisabled")}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {displayCount > 0 && (
-                                <span
-                                  className={`font-mono text-[11.5px] tabular-nums shrink-0 ${
-                                    isOnline
-                                      ? "text-light-success dark:text-dark-success font-medium"
-                                      : "text-light-outline dark:text-dark-outline"
-                                  }`}
-                                >
-                                  {displayCount}
-                                </span>
-                              )}
-                              {isMobile && (
-                                <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
-                              )}
-                            </div>
+                            {localReadyCount}/{localProviders.length}
+                          </span>
+                        </button>
+                        {!isAndroid && (
+                          <button
+                            type="button"
+                            disabled={discoveringLocal}
+                            onClick={() => void handleScanLocalProviders()}
+                            title={t("settings.ai.scanLocalBtn")}
+                            className="px-1.5 py-1 rounded-[6px] text-[11px] text-office-blue dark:text-dark-primary hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${discoveringLocal ? "animate-spin" : ""}`}
+                            />
+                            <span>{t("settings.ai.scanLocalShort")}</span>
                           </button>
-                        );
-                      })}
-                    </div>
+                        )}
+                      </div>
+                    )}
+                    {localGroupExpanded && (
+                      <div className={isMobile ? "uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant/80" : "flex flex-col gap-0.5 pl-1"}>
+                        {localProviders.map((p) => {
+                          const selected = p.id === selectedProviderId;
+                          const disc = matchLocalDiscovery(p, localDiscoveries);
+                          const isOnline = Boolean(disc?.online);
+                          const detectedCount = disc?.online ? disc.models.length : 0;
+                          const savedInDb = providers.some((sp) => sp.id === p.id);
+                          const ready = savedInDb && p.enabled;
+                          const active = isOnline || ready;
+                          const displayCount = detectedCount > 0 ? detectedCount : p.models.length;
+                          const statusLabel = isOnline
+                            ? t("settings.ai.localOnlineStatus", {
+                                count: detectedCount,
+                              })
+                            : ready
+                            ? t("settings.ai.statusReady")
+                            : t("settings.ai.statusLocalDisabled");
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              title={!isMobile ? `${p.name} · ${statusLabel}` : undefined}
+                              onClick={() => handleSelectProvider(p)}
+                              className={`w-full text-left flex items-center justify-between gap-2 transition-colors ${
+                                isMobile
+                                  ? "px-3.5 py-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
+                                  : selected
+                                  ? "px-2.5 h-[34px] rounded-[8px] bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                                  : "px-2.5 h-[34px] rounded-[8px] text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                              }`}
+                            >
+                              <div className="min-w-0 flex items-center gap-2">
+                                <span
+                                  title={statusLabel}
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    active
+                                      ? "bg-light-success dark:bg-dark-success"
+                                      : "bg-light-outline-variant dark:bg-dark-outline-variant"
+                                  }`}
+                                />
+                                {isMobile ? (
+                                  <div className="min-w-0">
+                                    <div className="text-[14px] leading-[19px] font-medium truncate">
+                                      {p.name}
+                                    </div>
+                                    <div className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                      {ready
+                                        ? t("common.enabled")
+                                        : isOnline
+                                        ? t("settings.ai.statusReady")
+                                        : t("settings.ai.statusLocalDisabled")}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span
+                                    className={`text-[13px] leading-[18px] truncate ${
+                                      selected
+                                        ? "font-semibold text-light-on-surface dark:text-dark-on-surface"
+                                        : active
+                                        ? "font-medium text-light-on-surface dark:text-dark-on-surface"
+                                        : "font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                                    }`}
+                                  >
+                                    {p.name}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {displayCount > 0 && (
+                                  <span
+                                    className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                                      isOnline
+                                        ? "text-light-success dark:text-dark-success font-medium"
+                                        : "text-light-outline dark:text-dark-outline"
+                                    }`}
+                                  >
+                                    {displayCount}
+                                  </span>
+                                )}
+                                {isMobile && (
+                                  <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {/* Group 3: Local Subscription CLIs (Desktop Only) */}
                 {!isAndroid && cliEntries.length > 0 && (
                   <div className="flex flex-col gap-0.5">
-                    <div className="px-2.5 py-1 flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-light-outline dark:text-dark-outline truncate">
-                        {t("settings.ai.groupCli")}
-                      </span>
+                    <div className="px-1 py-0.5 flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleProviderGroup("cli", cliGroupExpanded)}
+                        aria-expanded={cliGroupExpanded}
+                        aria-label={t("settings.ai.toggleGroupAria", {
+                          group: t("settings.ai.groupCli"),
+                        })}
+                        className="flex-1 min-w-0 px-1.5 py-1 rounded-[6px] flex items-center gap-1.5 text-left text-[11px] font-medium text-light-outline dark:text-dark-outline hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface-variant dark:hover:text-dark-on-surface-variant transition-colors"
+                      >
+                        <ChevronRight
+                          className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                            cliGroupExpanded ? "rotate-90" : ""
+                          }`}
+                        />
+                        <span className="truncate">{t("settings.ai.groupCli")}</span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono tabular-nums leading-none shrink-0 ${
+                            cliReadyCount > 0
+                              ? "bg-light-success/12 dark:bg-dark-success/18 text-light-success dark:text-dark-success font-semibold"
+                              : "bg-light-surface-container dark:bg-dark-surface-container text-light-outline dark:text-dark-outline"
+                          }`}
+                        >
+                          {cliReadyCount}/{cliEntries.length}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         disabled={detectingCli}
@@ -1879,63 +2136,69 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                         />
                       </button>
                     </div>
-                    {cliEntries.map(({ item, saved, status }) => {
-                      const selected = selectedProviderId === item.providerId;
-                      const installed = Boolean(status?.installed);
-                      const loggedIn = Boolean(status?.installed && status?.loggedIn);
-                      const enabled = Boolean(saved?.enabled);
-                      const dotClass = loggedIn
-                        ? "bg-light-success dark:bg-dark-success"
-                        : installed
-                        ? "bg-amber-500 dark:bg-amber-400"
-                        : "bg-light-outline-variant dark:bg-dark-outline-variant";
-                      const subLabel = loggedIn
-                        ? enabled
-                          ? t("common.enabled")
-                          : t("settings.ai.cliStatusLoggedIn")
-                        : installed
-                        ? t("settings.ai.cliStatusNeedsLogin")
-                        : t("settings.ai.cliStatusNotInstalled");
-                      const modelCount =
-                        saved?.models.length ?? status?.defaultModels.length ?? item.defaultModels.length;
+                    {cliGroupExpanded && (
+                      <div className="flex flex-col gap-0.5 pl-1">
+                        {cliEntries.map(({ item, saved, status }) => {
+                          const selected = selectedProviderId === item.providerId;
+                          const installed = Boolean(status?.installed);
+                          const loggedIn = Boolean(status?.installed && status?.loggedIn);
+                          const enabled = Boolean(saved?.enabled);
+                          const active = loggedIn || enabled;
+                          const dotClass = loggedIn
+                            ? "bg-light-success dark:bg-dark-success"
+                            : installed
+                            ? "bg-amber-500 dark:bg-amber-400"
+                            : "bg-light-outline-variant dark:bg-dark-outline-variant";
+                          const subLabel = loggedIn
+                            ? enabled
+                              ? t("common.enabled")
+                              : t("settings.ai.cliStatusLoggedIn")
+                            : installed
+                            ? t("settings.ai.cliStatusNeedsLogin")
+                            : t("settings.ai.cliStatusNotInstalled");
+                          const modelCount =
+                            saved?.models.length ?? status?.defaultModels.length ?? item.defaultModels.length;
+                          const displayName = saved?.name || item.name;
 
-                      return (
-                        <button
-                          key={item.providerId}
-                          type="button"
-                          onClick={() => handleSelectCliProvider(item, status, saved)}
-                          className={`w-full px-3 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
-                            selected && !isMobile
-                              ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
-                              : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
-                          }`}
-                        >
-                          <div className="min-w-0 flex items-center gap-2.5">
-                            <span
-                              title={subLabel}
-                              className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
-                            />
-                            <div className="min-w-0">
-                              <div
-                                className={`text-[13.5px] leading-[18px] truncate ${
-                                  selected && !isMobile ? "font-semibold" : "font-medium"
-                                }`}
-                              >
-                                {saved?.name || item.name}
+                          return (
+                            <button
+                              key={item.providerId}
+                              type="button"
+                              title={!isMobile ? `${displayName} · ${subLabel}` : undefined}
+                              onClick={() => handleSelectCliProvider(item, status, saved)}
+                              className={`w-full px-2.5 h-[34px] rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
+                                selected && !isMobile
+                                  ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                                  : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                              }`}
+                            >
+                              <div className="min-w-0 flex items-center gap-2">
+                                <span
+                                  title={subLabel}
+                                  className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
+                                />
+                                <span
+                                  className={`text-[13px] leading-[18px] truncate ${
+                                    selected && !isMobile
+                                      ? "font-semibold text-light-on-surface dark:text-dark-on-surface"
+                                      : active
+                                      ? "font-medium text-light-on-surface dark:text-dark-on-surface"
+                                      : "font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                                  }`}
+                                >
+                                  {displayName}
+                                </span>
                               </div>
-                              <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
-                                {subLabel}
-                              </div>
-                            </div>
-                          </div>
-                          {modelCount > 0 && (
-                            <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
-                              {modelCount}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                              {modelCount > 0 && (
+                                <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                                  {modelCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -3046,9 +3309,9 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
           }`}
         >
           <div className="w-full max-w-[780px] mx-auto pb-12">
-            {section === "general" && <GeneralSettingsSection />}
+            {section === "general" && <GeneralSettingsSection isActive={isActive} />}
 
-            {section === "appearance" && <AppearanceSettingsSection />}
+            {section === "appearance" && <AppearanceSettingsSection isActive={isActive} />}
 
             {section === "shortcuts" && <ShortcutsSettingsSection isActive={isActive} />}
 

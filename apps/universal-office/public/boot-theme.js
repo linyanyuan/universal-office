@@ -45,7 +45,8 @@
     var themePref = null;
     var lightPalette = "paper";
     var accentColor = null;
-    var mobileReadingFont = "sans";
+    var mobileFontScale = "standard";
+    var mobileScaleMap = { compact: 0.94, standard: 1, large: 1.08, xlarge: 1.15 };
     var parsed = null;
 
     var mirrorRaw = window.localStorage.getItem("uoffice:preferences_mirror_v1");
@@ -72,8 +73,13 @@
         ) {
           accentColor = parsed.accentColor;
         }
-        if (parsed.mobileReadingFont === "sans" || parsed.mobileReadingFont === "serif") {
-          mobileReadingFont = parsed.mobileReadingFont;
+        if (
+          parsed.mobileFontScale === "compact" ||
+          parsed.mobileFontScale === "standard" ||
+          parsed.mobileFontScale === "large" ||
+          parsed.mobileFontScale === "xlarge"
+        ) {
+          mobileFontScale = parsed.mobileFontScale;
         }
         if (parsed.locale === "en-US" || parsed.locale === "zh-CN") {
           root.lang = parsed.locale;
@@ -105,7 +111,9 @@
     if (accentColor) {
       root.setAttribute("data-uo-accent", accentColor);
     }
-    root.setAttribute("data-uo-mobile-font", mobileReadingFont);
+    root.removeAttribute("data-uo-mobile-font");
+    root.setAttribute("data-uo-mobile-scale", mobileFontScale);
+    root.style.setProperty("--uo-mobile-scale", String(mobileScaleMap[mobileFontScale] || 1));
 
     if (isOverlay) {
       root.style.backgroundColor = "transparent";

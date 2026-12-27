@@ -283,6 +283,7 @@ pub fn run() {
             commands::overlay_close_all,
             commands::overlay_list_for_plugin,
             commands::overlay_set_click_through,
+            commands::overlay_set_hit_regions,
             commands::overlay_set_always_on_top,
             commands::overlay_set_bounds,
             commands::overlay_start_dragging,

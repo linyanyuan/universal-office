@@ -177,7 +177,7 @@ impl TrayController {
         let mut builder = TrayIconBuilder::with_id(TRAY_ID)
             .menu(&menu)
             .show_menu_on_left_click(false)
-            .tooltip("Universal Office")
+            .tooltip("万能办公")
             .on_menu_event(move |app_handle, event| match event.id().as_ref() {
                 MENU_SHOW_ID => {
                     show_and_focus_main_window(app_handle);

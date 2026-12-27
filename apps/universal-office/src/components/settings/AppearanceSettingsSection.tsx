@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Image as ImageIcon,
   Loader2,
   Palette,
@@ -19,6 +20,8 @@ import { tauriBridge, type SystemFontInfo } from "@/services/tauriBridge";
 import { extractErrorMessage, usePluginStore } from "@/stores/pluginStore";
 import {
   CODE_FONT_PRESETS,
+  MOBILE_CODE_FONT_PRESETS,
+  MOBILE_UI_FONT_PRESETS,
   REPLY_FONT_PRESETS,
   UI_FONT_PRESETS,
   resolveFontStack,
@@ -26,9 +29,11 @@ import {
   type AccentColor,
   type FontPresetOption,
   type LightPalette,
+  type MobileFontScale,
   type ThemePreference,
   type UiZoomLevel,
 } from "@/stores/settingsStore";
+import { useUpdaterStore } from "@/stores/updaterStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
   SettingsDisclosure,
@@ -60,6 +65,21 @@ const ZOOM_OPTIONS: UiZoomLevel[] = [90, 100, 110, 120];
 const UI_FONT_SIZES = [13, 14, 15, 16] as const;
 const REPLY_FONT_SIZES = [12, 13, 14, 15, 16] as const;
 const CODE_FONT_SIZES = [11, 12, 13, 14, 15] as const;
+
+const MOBILE_FONT_SCALE_OPTIONS: {
+  value: MobileFontScale;
+  pxLabel: string;
+  i18nKey:
+    | "settings.appearance.scaleCompact"
+    | "settings.appearance.scaleStandard"
+    | "settings.appearance.scaleLarge"
+    | "settings.appearance.scaleXlarge";
+}[] = [
+  { value: "compact", pxLabel: "14px", i18nKey: "settings.appearance.scaleCompact" },
+  { value: "standard", pxLabel: "15px", i18nKey: "settings.appearance.scaleStandard" },
+  { value: "large", pxLabel: "16.5px", i18nKey: "settings.appearance.scaleLarge" },
+  { value: "xlarge", pxLabel: "18px", i18nKey: "settings.appearance.scaleXlarge" },
+];
 
 export interface MarketplaceDeepLinkTarget {
   nav: "themes" | "dev" | "installed";
@@ -715,7 +735,11 @@ function FontPicker({
   );
 }
 
-export function AppearanceSettingsSection() {
+export function AppearanceSettingsSection({
+  isActive = true,
+}: {
+  isActive?: boolean;
+}) {
   const { t, locale } = useT();
   const isAndroid = useIsAndroid();
   const isMobile = useLayoutMode() === "mobile";
@@ -775,6 +799,57 @@ export function AppearanceSettingsSection() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [applyingThemeKey, setApplyingThemeKey] = useState<string | null>(null);
   const [themeArtworkMap, setThemeArtworkMap] = useState<Record<string, boolean>>({});
+  const [mobileFontSheetSlot, setMobileFontSheetSlot] = useState<
+    "ui" | "code" | "reply" | null
+  >(null);
+  const [mobileFontSearch, setMobileFontSearch] = useState("");
+
+  const closeMobileFontSheet = useCallback(() => {
+    setMobileFontSheetSlot(null);
+    setMobileFontSearch("");
+  }, []);
+
+  useEffect(() => {
+    if ((!isActive || !isMobile) && mobileFontSheetSlot !== null) {
+      closeMobileFontSheet();
+    }
+  }, [isActive, isMobile, mobileFontSheetSlot, closeMobileFontSheet]);
+
+  useEffect(() => {
+    if (!isMobile || !isActive || mobileFontSheetSlot === null) return;
+    const onMobileBack = (e: Event) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeMobileFontSheet();
+    };
+    window.addEventListener("uoffice:mobile-settings-back", onMobileBack, true);
+    return () => {
+      window.removeEventListener("uoffice:mobile-settings-back", onMobileBack, true);
+    };
+  }, [isMobile, isActive, mobileFontSheetSlot, closeMobileFontSheet]);
+
+  useEffect(() => {
+    if (!isMobile || !isActive || mobileFontSheetSlot === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
+      const ws = useWorkspaceStore.getState();
+      if (
+        ws.commandPaletteOpen ||
+        ws.confirmDialog !== null ||
+        useUpdaterStore.getState().modalOpen
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      closeMobileFontSheet();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isMobile, isActive, mobileFontSheetSlot, closeMobileFontSheet]);
 
   const openMarketplaceTarget = useCallback(
     (target: MarketplaceDeepLinkTarget) => {
@@ -960,6 +1035,1061 @@ export function AppearanceSettingsSection() {
     { value: "light", label: t("settings.appearance.modeLight") },
     { value: "dark", label: t("settings.appearance.modeDark") },
   ];
+
+  const mobileUiPresets = isAndroid ? MOBILE_UI_FONT_PRESETS : UI_FONT_PRESETS;
+  const mobileCodePresets = isAndroid ? MOBILE_CODE_FONT_PRESETS : CODE_FONT_PRESETS;
+
+  const getMobileFontLabel = useCallback(
+    (slot: "ui" | "code" | "reply", family: string) => {
+      const presets =
+        slot === "ui"
+          ? mobileUiPresets
+          : slot === "code"
+          ? mobileCodePresets
+          : REPLY_FONT_PRESETS;
+      const preset = presets.find((p) => p.value === family);
+      if (preset) {
+        return locale === "en-US" ? preset.labelEn : preset.labelZh;
+      }
+      const fallbackPreset = (
+        slot === "ui"
+          ? [...UI_FONT_PRESETS, ...MOBILE_UI_FONT_PRESETS]
+          : slot === "code"
+          ? [...CODE_FONT_PRESETS, ...MOBILE_CODE_FONT_PRESETS]
+          : REPLY_FONT_PRESETS
+      ).find((p) => p.value === family);
+      if (fallbackPreset) {
+        return locale === "en-US" ? fallbackPreset.labelEn : fallbackPreset.labelZh;
+      }
+      if (family === "system") return t("settings.appearance.followSystemDefault");
+      if (family === "inherit") return t("settings.appearance.followUiFont");
+      return family;
+    },
+    [locale, mobileCodePresets, mobileUiPresets, t]
+  );
+
+  const openMobileFontSheet = useCallback(
+    (slot: "ui" | "code" | "reply") => {
+      setMobileFontSearch("");
+      setMobileFontSheetSlot(slot);
+      handleOpenLoadFonts();
+    },
+    [handleOpenLoadFonts]
+  );
+
+  const activeMobileScale =
+    MOBILE_FONT_SCALE_OPTIONS.find((opt) => opt.value === preferences.mobileFontScale) ??
+    MOBILE_FONT_SCALE_OPTIONS[1];
+  const activeModeChoice =
+    themeChoices.find((opt) => opt.value === preferences.themePreference) ??
+    themeChoices[0];
+  const activeAccentOption =
+    ACCENT_OPTIONS.find((opt) => opt.value === preferences.accentColor) ??
+    ACCENT_OPTIONS[0];
+
+  const mobileSheetMeta = useMemo(() => {
+    if (!mobileFontSheetSlot) return null;
+    if (mobileFontSheetSlot === "ui") {
+      return {
+        slot: "ui" as const,
+        title: t("settings.appearance.uiFontLabel"),
+        value: preferences.uiFontFamily,
+        presets: mobileUiPresets,
+        sample: t("settings.appearance.previewUiSample"),
+        onSelect: (uiFontFamily: string) => updatePreferences({ uiFontFamily }),
+      };
+    }
+    if (mobileFontSheetSlot === "code") {
+      return {
+        slot: "code" as const,
+        title: t("settings.appearance.codeFontLabel"),
+        value: preferences.codeFontFamily,
+        presets: mobileCodePresets,
+        sample: t("settings.appearance.previewCodeSample"),
+        onSelect: (codeFontFamily: string) => updatePreferences({ codeFontFamily }),
+      };
+    }
+    return {
+      slot: "reply" as const,
+      title: t("settings.appearance.replyFontLabel"),
+      value: preferences.replyFontFamily,
+      presets: REPLY_FONT_PRESETS,
+      sample: t("settings.appearance.previewReplySample"),
+      onSelect: (replyFontFamily: string) => updatePreferences({ replyFontFamily }),
+    };
+  }, [
+    mobileFontSheetSlot,
+    mobileUiPresets,
+    mobileCodePresets,
+    preferences.uiFontFamily,
+    preferences.codeFontFamily,
+    preferences.replyFontFamily,
+    t,
+    updatePreferences,
+  ]);
+
+  const mobileSheetQuery = mobileFontSearch.trim().toLowerCase();
+
+  const mobileFilteredPresets = useMemo(() => {
+    if (!mobileSheetMeta) return [];
+    if (!mobileSheetQuery) return mobileSheetMeta.presets;
+    return mobileSheetMeta.presets.filter(
+      (p) =>
+        p.value.toLowerCase().includes(mobileSheetQuery) ||
+        p.labelZh.toLowerCase().includes(mobileSheetQuery) ||
+        p.labelEn.toLowerCase().includes(mobileSheetQuery)
+    );
+  }, [mobileSheetMeta, mobileSheetQuery]);
+
+  const mobileFilteredLocalFonts = useMemo(() => {
+    if (!mobileSheetMeta) return [];
+    const presetSet = new Set(
+      mobileSheetMeta.presets.map((p) => p.value.toLowerCase())
+    );
+    const base = systemFonts.filter((f) => !presetSet.has(f.family.toLowerCase()));
+    const matched = mobileSheetQuery
+      ? base.filter((f) => f.family.toLowerCase().includes(mobileSheetQuery))
+      : base;
+    return [...matched].sort((a, b) => {
+      if (mobileSheetMeta.slot === "code") {
+        if (a.isMono !== b.isMono) return a.isMono ? -1 : 1;
+        return a.family.localeCompare(b.family);
+      }
+      if (a.isMono !== b.isMono) return a.isMono ? 1 : -1;
+      if (a.isCjk !== b.isCjk) return a.isCjk ? -1 : 1;
+      return a.family.localeCompare(b.family);
+    });
+  }, [mobileSheetMeta, mobileSheetQuery, systemFonts]);
+
+  if (isMobile) {
+    const mobileFontSlots: Array<{
+      slot: "ui" | "code" | "reply";
+      title: string;
+      desc: string;
+      family: string;
+    }> = [
+      {
+        slot: "ui",
+        title: t("settings.appearance.uiFontLabel"),
+        desc: t("settings.appearance.uiFontDesc"),
+        family: preferences.uiFontFamily,
+      },
+      {
+        slot: "code",
+        title: t("settings.appearance.codeFontLabel"),
+        desc: t("settings.appearance.codeFontDesc"),
+        family: preferences.codeFontFamily,
+      },
+      {
+        slot: "reply",
+        title: t("settings.appearance.replyFontLabel"),
+        desc: t("settings.appearance.replyFontDesc"),
+        family: preferences.replyFontFamily,
+      },
+    ];
+
+    const lightPaletteCards: Array<{
+      value: LightPalette;
+      label: string;
+      desc: string;
+      swatchBg: string;
+      swatchBorder: string;
+      swatchLine: string;
+    }> = [
+      {
+        value: "paper",
+        label: t("settings.appearance.palettePaper"),
+        desc: t("settings.appearance.palettePaperDesc"),
+        swatchBg: "#FFFFFF",
+        swatchBorder: "rgba(15, 23, 42, 0.14)",
+        swatchLine: "rgba(15, 23, 42, 0.22)",
+      },
+      {
+        value: "eyecare",
+        label: t("settings.appearance.paletteEyecare"),
+        desc: t("settings.appearance.paletteEyecareDesc"),
+        swatchBg: "#FAF6EC",
+        swatchBorder: "rgba(92, 74, 46, 0.22)",
+        swatchLine: "rgba(92, 74, 46, 0.28)",
+      },
+    ];
+
+    return (
+      <div className="flex flex-col gap-5">
+        {/* Section 1: Colors & Appearance */}
+        <section className="flex flex-col gap-2">
+          <div className="px-1 flex items-center justify-between gap-2">
+            <h2 className="uo-m-sub font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.appearance.mobileVisualSection")}
+            </h2>
+            <span className="uo-m-meta text-light-outline dark:text-dark-outline">
+              {t("settings.appearance.mobileInstantHint")}
+            </span>
+          </div>
+
+          <div className="uo-mobile-inset-card rounded-[18px] p-4 flex flex-col gap-4">
+            {/* Color Mode */}
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.appearance.colorModeLabel")}
+                </span>
+                <span className="uo-m-sub font-medium text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                  {activeModeChoice.label}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                {themeChoices.map(({ value, label }) => {
+                  const active = preferences.themePreference === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-label={label}
+                      aria-pressed={active}
+                      onClick={() => setThemePreference(value)}
+                      className="flex flex-col items-center focus:outline-none active:scale-[0.98] transition-transform"
+                    >
+                      <span
+                        className={`relative w-full h-[68px] rounded-[12px] overflow-hidden border-2 transition-all block ${
+                          active
+                            ? "border-office-blue dark:border-dark-primary ring-[3px] ring-office-blue/15 dark:ring-dark-primary/20"
+                            : "border-light-outline-variant dark:border-dark-outline-variant"
+                        }`}
+                      >
+                        <ThemeMiniPreview mode={value} />
+                        {active && (
+                          <span className="absolute top-1.5 right-1.5 w-[18px] h-[18px] rounded-full bg-office-blue dark:bg-dark-primary text-white shadow-xs flex items-center justify-center">
+                            <Check className="w-3 h-3 stroke-[2.5]" />
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`mt-1.5 uo-m-sub truncate max-w-full ${
+                          active
+                            ? "font-semibold text-office-blue dark:text-dark-primary"
+                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        }`}
+                      >
+                        {label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
+
+            {/* Light Surface Palette */}
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.appearance.lightPaletteLabel")}
+                </span>
+                {hasActiveExternalTheme ? (
+                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                    {t("settings.appearance.controlledByThemeBadge")}
+                  </span>
+                ) : resolvedTheme === "dark" ? (
+                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                    {t("settings.appearance.lightModeOnlyBadge")}
+                  </span>
+                ) : null}
+              </div>
+
+              <div
+                className={`grid grid-cols-2 gap-2.5 ${
+                  hasActiveExternalTheme
+                    ? "opacity-45"
+                    : resolvedTheme === "dark"
+                    ? "opacity-75"
+                    : ""
+                }`}
+              >
+                {lightPaletteCards.map((opt) => {
+                  const active =
+                    !hasActiveExternalTheme && preferences.lightPalette === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={hasActiveExternalTheme}
+                      aria-pressed={active}
+                      onClick={() => updatePreferences({ lightPalette: opt.value })}
+                      className={`p-2.5 rounded-[14px] border-2 text-left flex flex-col items-start gap-2 transition-all active:scale-[0.98] disabled:cursor-not-allowed ${
+                        active
+                          ? "border-office-blue dark:border-dark-primary bg-light-secondary-container/40 dark:bg-dark-secondary-container/35"
+                          : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/50"
+                      }`}
+                    >
+                      <div className="w-full flex items-center justify-between gap-2">
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            backgroundColor: opt.swatchBg,
+                            borderColor: opt.swatchBorder,
+                          }}
+                          className="w-8 h-7 rounded-lg border shrink-0 p-1 flex flex-col justify-center gap-1"
+                        >
+                          <span
+                            className="h-[2.5px] w-full rounded-full"
+                            style={{ backgroundColor: opt.swatchLine }}
+                          />
+                          <span
+                            className="h-[2.5px] w-[70%] rounded-full"
+                            style={{ backgroundColor: opt.swatchLine }}
+                          />
+                        </span>
+                        {active && (
+                          <span className="w-5 h-5 rounded-full bg-office-blue dark:bg-dark-primary text-white flex items-center justify-center shrink-0">
+                            <Check className="w-3 h-3" strokeWidth={2.5} />
+                          </span>
+                        )}
+                      </div>
+                      <span className="min-w-0 w-full flex flex-col">
+                        <span
+                          className={`uo-m-sub font-semibold truncate ${
+                            active
+                              ? "text-office-blue dark:text-dark-primary"
+                              : "text-light-on-surface dark:text-dark-on-surface"
+                          }`}
+                        >
+                          {opt.label}
+                        </span>
+                        <span className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          {opt.desc}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
+
+            {/* Theme Accent Color */}
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.appearance.accentLabel")}
+                </span>
+                {hasActiveExternalTheme && !preferences.keepCustomAccent ? (
+                  <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                    {t("settings.appearance.controlledByThemeBadge")}
+                  </span>
+                ) : (
+                  <span className="uo-m-sub font-medium text-office-blue dark:text-dark-primary whitespace-nowrap shrink-0">
+                    {t(activeAccentOption.i18nKey)}
+                  </span>
+                )}
+              </div>
+
+              {hasActiveExternalTheme && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {t("settings.appearance.overrideThemeAccent")}
+                  </span>
+                  <SettingsToggle
+                    checked={preferences.keepCustomAccent}
+                    onChange={(keepCustomAccent) =>
+                      updatePreferences({ keepCustomAccent })
+                    }
+                    ariaLabel={t("settings.appearance.overrideThemeAccent")}
+                  />
+                </div>
+              )}
+
+              <div
+                role="group"
+                aria-label={t("settings.appearance.accentLabel")}
+                className={`grid grid-cols-5 gap-2 ${
+                  hasActiveExternalTheme && !preferences.keepCustomAccent
+                    ? "opacity-45"
+                    : ""
+                }`}
+              >
+                {ACCENT_OPTIONS.map((opt) => {
+                  const disabled =
+                    hasActiveExternalTheme && !preferences.keepCustomAccent;
+                  const active =
+                    (!hasActiveExternalTheme || preferences.keepCustomAccent) &&
+                    preferences.accentColor === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={disabled}
+                      aria-label={t(opt.i18nKey)}
+                      aria-pressed={active}
+                      onClick={() => updatePreferences({ accentColor: opt.value })}
+                      className={`h-11 rounded-xl border flex items-center justify-center transition-all active:scale-95 disabled:cursor-not-allowed ${
+                        active
+                          ? "border-office-blue dark:border-dark-primary bg-light-secondary-container/45 dark:bg-dark-secondary-container/40"
+                          : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/50"
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: opt.swatchHex }}
+                        className="w-6 h-6 rounded-full flex items-center justify-center ring-1 ring-black/10 dark:ring-white/15"
+                      >
+                        {active && (
+                          <Check className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Theme Artwork Toggle */}
+            {hasActiveThemeArtwork && (
+              <>
+                <div className="h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                      {t("settings.appearance.showArtworkLabel")}
+                    </div>
+                    <div className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                      {t("settings.appearance.showArtworkDesc")}
+                    </div>
+                  </div>
+                  <SettingsToggle
+                    checked={preferences.showThemeArtwork}
+                    onChange={(showThemeArtwork) =>
+                      updatePreferences({ showThemeArtwork })
+                    }
+                    ariaLabel={t("settings.appearance.showArtworkLabel")}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+
+        {/* Section 2: Installed Theme Packs */}
+        <section className="flex flex-col gap-2">
+          <div className="px-1 flex items-center justify-between gap-2">
+            <h2 className="uo-m-sub font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.appearance.mobileThemePacksSection")}
+            </h2>
+            <button
+              type="button"
+              onClick={() => openMarketplaceTarget({ nav: "themes" })}
+              className="inline-flex items-center gap-0.5 uo-m-sub font-medium text-office-blue dark:text-dark-primary active:opacity-75 whitespace-nowrap shrink-0"
+            >
+              <span>{t("settings.appearance.mobileThemeMarketLink")}</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
+
+          {hasActiveExternalTheme && !activeThemeItem && (
+            <div className="uo-mobile-inset-card rounded-[14px] px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                {preferences.activeThemeRef?.pluginId} (
+                {preferences.activeThemeRef?.themeId})
+              </span>
+              <button
+                type="button"
+                onClick={() => clearCustomTheme()}
+                className="px-2.5 py-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap shrink-0"
+              >
+                {t("settings.appearance.customThemeResetBtn")}
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar py-1 px-0.5">
+            {/* System Default Card */}
+            <button
+              type="button"
+              aria-pressed={!hasActiveExternalTheme}
+              onClick={() => clearCustomTheme()}
+              className={`w-[128px] shrink-0 uo-mobile-inset-card rounded-[14px] p-2 text-left flex flex-col gap-2 transition-all active:scale-[0.98] ${
+                !hasActiveExternalTheme
+                  ? "ring-2 ring-office-blue dark:ring-dark-primary"
+                  : ""
+              }`}
+            >
+              <ThemeSwatchThumbnail
+                swatches={defaultThemeSwatches}
+                active={!hasActiveExternalTheme}
+              />
+              <span
+                className={`px-0.5 uo-m-sub truncate block ${
+                  !hasActiveExternalTheme
+                    ? "font-semibold text-office-blue dark:text-dark-primary"
+                    : "font-medium text-light-on-surface dark:text-dark-on-surface"
+                }`}
+              >
+                {t("settings.appearance.customThemeDefault")}
+              </span>
+            </button>
+
+            {/* Installed Theme Pack Cards */}
+            {installedThemes.map((th) => {
+              const themeKey = `${th.pluginId}:${th.themeId}`;
+              const active =
+                preferences.activeThemeRef?.pluginId === th.pluginId &&
+                preferences.activeThemeRef?.themeId === th.themeId;
+              const cardHasArtwork = active
+                ? hasActiveThemeArtwork
+                : Boolean(themeArtworkMap[themeKey]);
+              const isApplying = applyingThemeKey === themeKey;
+
+              return (
+                <div
+                  key={themeKey}
+                  className={`w-[128px] shrink-0 uo-mobile-inset-card rounded-[14px] p-2 relative flex flex-col gap-2 transition-all ${
+                    active ? "ring-2 ring-office-blue dark:ring-dark-primary" : ""
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    disabled={isApplying}
+                    onClick={() => void handleApplyThemeCard(th.pluginId, th.themeId)}
+                    className="w-full text-left flex flex-col gap-2 active:opacity-85"
+                  >
+                    <ThemeSwatchThumbnail
+                      swatches={th.swatches}
+                      active={active}
+                      hasArtwork={cardHasArtwork}
+                      artworkLabel={t("settings.appearance.themeArtworkBadge")}
+                      loading={isApplying}
+                    />
+                    <span
+                      className={`px-0.5 pr-6 uo-m-sub truncate block ${
+                        active
+                          ? "font-semibold text-office-blue dark:text-dark-primary"
+                          : "font-medium text-light-on-surface dark:text-dark-on-surface"
+                      }`}
+                    >
+                      {th.label}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    title={t("settings.appearance.manageThemeAction")}
+                    aria-label={`${t("settings.appearance.manageThemeAction")}: ${th.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openMarketplaceTarget({
+                        nav: "themes",
+                        detailPluginId: th.pluginId,
+                      });
+                    }}
+                    className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {/* Dashed More Themes / Theme Studio Card */}
+            <div className="w-[116px] shrink-0 rounded-[14px] p-2 border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/45 dark:bg-dark-surface-container-low/35 flex flex-col justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => openMarketplaceTarget({ nav: "themes" })}
+                className="flex-1 w-full rounded-[8px] px-1.5 py-1.5 flex flex-col items-center justify-center gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/60"
+              >
+                <Palette className="w-4 h-4 shrink-0" />
+                <span className="uo-m-meta font-medium text-center leading-tight">
+                  {t("settings.appearance.getMoreThemes")}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openMarketplaceTarget({ nav: "dev", devMode: "theme" })
+                }
+                className="w-full pt-1.5 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 inline-flex items-center justify-center gap-1 uo-m-meta font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:text-office-blue dark:active:text-dark-primary whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {t("settings.appearance.openThemeStudio")}
+                </span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 3: Text Size & Application Fonts */}
+        <section className="flex flex-col gap-2">
+          <div className="px-1 flex items-center justify-between gap-2">
+            <h2 className="uo-m-sub font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.appearance.mobileFontsSection")}
+            </h2>
+            <span className="uo-m-meta text-light-outline dark:text-dark-outline">
+              {t("settings.appearance.mobileSyncAllHint")}
+            </span>
+          </div>
+
+          <div className="uo-mobile-inset-card rounded-[18px] overflow-hidden divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+            {/* Global Mobile Font Size */}
+            <div className="p-4 flex flex-col gap-3">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                    {t("settings.appearance.mobileScaleLabel")}
+                  </div>
+                  <div className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                    {t("settings.appearance.mobileScaleDesc")}
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary uo-m-meta font-medium whitespace-nowrap shrink-0 uo-tabular">
+                  {t(activeMobileScale.i18nKey)} · {activeMobileScale.pxLabel}
+                </span>
+              </div>
+
+              <div
+                role="group"
+                aria-label={t("settings.appearance.mobileScaleLabel")}
+                className="grid grid-cols-4 p-1 rounded-xl bg-light-surface-container dark:bg-dark-surface-container gap-1"
+              >
+                {MOBILE_FONT_SCALE_OPTIONS.map((opt) => {
+                  const active = preferences.mobileFontScale === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updatePreferences({ mobileFontScale: opt.value })}
+                      className={`min-w-0 py-1.5 px-1 rounded-lg flex flex-col items-center justify-center transition-all ${
+                        active
+                          ? "bg-[var(--uo-mobile-surface)] text-office-blue dark:text-dark-primary font-semibold shadow-xs"
+                          : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      }`}
+                    >
+                      <span className="uo-m-meta font-medium leading-tight truncate max-w-full">
+                        {locale === "en-US" && opt.value === "xlarge"
+                          ? "XL"
+                          : t(opt.i18nKey)}
+                      </span>
+                      <span className="uo-m-meta opacity-75 uo-tabular">
+                        {opt.pxLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3 Software Font Slot Rows */}
+            {mobileFontSlots.map((item) => {
+              const currentLabel = getMobileFontLabel(item.slot, item.family);
+              const currentStack =
+                item.family === "system" || item.family === "inherit"
+                  ? undefined
+                  : resolveFontStack(item.slot, item.family) ?? undefined;
+
+              return (
+                <button
+                  key={item.slot}
+                  type="button"
+                  onClick={() => openMobileFontSheet(item.slot)}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70 transition-colors"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                      {item.title}
+                    </div>
+                    <div className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                      {item.desc}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 max-w-[44%]">
+                    <span
+                      className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant truncate"
+                      style={{ fontFamily: currentStack }}
+                    >
+                      {currentLabel}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Section 4: Live Typography Preview Card */}
+        <section className="uo-mobile-inset-card rounded-[18px] p-4 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="uo-m-sub font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.appearance.previewTitle")}
+            </span>
+            <span className="uo-m-meta font-mono uo-tabular text-light-outline dark:text-dark-outline whitespace-nowrap shrink-0">
+              {t(activeMobileScale.i18nKey)} · {activeMobileScale.pxLabel}
+            </span>
+          </div>
+
+          <div
+            style={{ fontFamily: "var(--uo-font-ui)" }}
+            className="uo-m-sec font-semibold text-light-on-surface dark:text-dark-on-surface"
+          >
+            {t("settings.appearance.previewUiSample")}
+          </div>
+
+          <p
+            style={{ fontFamily: "var(--uo-font-reply)" }}
+            className="uo-m-body text-light-on-surface-variant dark:text-dark-on-surface-variant"
+          >
+            {t("settings.appearance.previewReplySample")}
+          </p>
+
+          <pre
+            style={{ fontFamily: "var(--uo-font-mono)" }}
+            className="px-3 py-2 rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/70 dark:border-dark-outline-variant/70 uo-m-sub font-mono text-light-on-surface dark:text-dark-on-surface overflow-x-auto"
+          >
+            <code>{t("settings.appearance.previewCodeSample")}</code>
+          </pre>
+        </section>
+
+        {/* Section 5: Motion & Reset */}
+        <section className="flex flex-col gap-2">
+          <div className="px-1">
+            <h2 className="uo-m-sub font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t("settings.appearance.mobileOtherSection")}
+            </h2>
+          </div>
+
+          <div className="uo-mobile-inset-card rounded-[18px] overflow-hidden divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+            {!isAndroid && (
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                    {t("settings.appearance.zoomLabel")}
+                  </div>
+                  <div className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                    {t("settings.appearance.zoomDesc")}
+                  </div>
+                </div>
+                <SettingsPillSelect
+                  value={String(preferences.uiZoom)}
+                  onChange={(val) =>
+                    updatePreferences({
+                      uiZoom: (Number.parseInt(val, 10) || 100) as UiZoomLevel,
+                    })
+                  }
+                  options={zoomSelectOptions}
+                  ariaLabel={t("settings.appearance.zoomLabel")}
+                  minWidth={96}
+                />
+              </div>
+            )}
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                  {t("settings.appearance.reduceMotionLabel")}
+                </div>
+                <div className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                  {t("settings.appearance.reduceMotionDesc")}
+                </div>
+              </div>
+              <SettingsToggle
+                checked={preferences.reduceMotion}
+                onChange={(reduceMotion) => updatePreferences({ reduceMotion })}
+                ariaLabel={t("settings.appearance.reduceMotionLabel")}
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              onClick={handleResetAppearance}
+              className="px-4 py-2 rounded-full uo-m-sub font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors"
+            >
+              {t("settings.appearance.resetAppearanceBtn")}
+            </button>
+          </div>
+        </section>
+
+        {/* Mobile Font Picker Portal Bottom Sheet */}
+        {mobileSheetMeta &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("settings.appearance.mobileFontSheetTitle", {
+                slot: mobileSheetMeta.title,
+              })}
+              onClick={closeMobileFontSheet}
+              className="fixed inset-0 z-[75] flex flex-col justify-end bg-black/45 backdrop-blur-[2px]"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-h-[84dvh] rounded-t-[24px] bg-[var(--uo-mobile-surface)] border-t border-light-outline-variant dark:border-dark-outline-variant shadow-2xl flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom,0px)]"
+              >
+                {/* Drag Handle */}
+                <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+                  <span className="w-10 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant" />
+                </div>
+
+                {/* Sticky Header */}
+                <div className="px-4 pt-1.5 pb-3 flex items-center justify-between gap-3 shrink-0">
+                  <h3 className="uo-m-sec font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                    {t("settings.appearance.mobileFontSheetTitle", {
+                      slot: mobileSheetMeta.title,
+                    })}
+                  </h3>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={loadingSystemFonts}
+                      onClick={handleRefreshFonts}
+                      aria-label={t("settings.appearance.refreshFonts")}
+                      className="w-8 h-8 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-center active:opacity-75 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 ${loadingSystemFonts ? "animate-spin" : ""}`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closeMobileFontSheet}
+                      aria-label={t("common.close")}
+                      className="w-8 h-8 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-center active:opacity-75"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search Bar when local fonts exist */}
+                {systemFonts.length > 0 && (
+                  <div className="px-4 pb-3 shrink-0">
+                    <div className="relative">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-light-outline dark:text-dark-outline" />
+                      <input
+                        type="text"
+                        value={mobileFontSearch}
+                        onChange={(e) => setMobileFontSearch(e.target.value)}
+                        placeholder={t("settings.appearance.fontSearchPlaceholder")}
+                        className="w-full h-9 pl-9 pr-8 rounded-xl bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant uo-m-body text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-office-blue dark:focus:border-dark-primary"
+                      />
+                      {mobileFontSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setMobileFontSearch("")}
+                          aria-label={t("common.close")}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-light-outline dark:text-dark-outline"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Scrollable Font List */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4 flex flex-col gap-4">
+                  {/* Presets */}
+                  {mobileFilteredPresets.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <div className="px-0.5 uo-m-meta font-semibold text-light-outline dark:text-dark-outline">
+                        {t("settings.appearance.presetsGroup")}
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        {mobileFilteredPresets.map((preset) => {
+                          const active = mobileSheetMeta.value === preset.value;
+                          const label =
+                            locale === "en-US" ? preset.labelEn : preset.labelZh;
+                          const previewFamily =
+                            preset.value === "system"
+                              ? mobileSheetMeta.slot === "code"
+                                ? "ui-monospace, monospace"
+                                : "var(--uo-mobile-font-sans)"
+                              : preset.value === "inherit"
+                              ? "var(--uo-font-ui)"
+                              : preset.stack ?? undefined;
+
+                          return (
+                            <button
+                              key={`m-preset-${preset.value}`}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => {
+                                mobileSheetMeta.onSelect(preset.value);
+                                closeMobileFontSheet();
+                              }}
+                              className={`w-full px-3.5 py-3 rounded-[14px] border text-left flex items-center justify-between gap-3 transition-colors active:opacity-85 ${
+                                active
+                                  ? "border-office-blue dark:border-dark-primary bg-light-secondary-container/50 dark:bg-dark-secondary-container/45"
+                                  : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/55"
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  className={`uo-m-body font-medium truncate ${
+                                    active
+                                      ? "text-office-blue dark:text-dark-primary"
+                                      : "text-light-on-surface dark:text-dark-on-surface"
+                                  }`}
+                                >
+                                  {label}
+                                </div>
+                                <div
+                                  style={{ fontFamily: previewFamily }}
+                                  className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5"
+                                >
+                                  {mobileSheetMeta.sample}
+                                </div>
+                              </div>
+                              {active && (
+                                <span className="w-5 h-5 rounded-full bg-office-blue dark:bg-dark-primary text-white flex items-center justify-center shrink-0">
+                                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Installed Local Fonts */}
+                  {(loadingSystemFonts || mobileFilteredLocalFonts.length > 0) && (
+                    <div className="flex flex-col gap-2">
+                      <div className="px-0.5 flex items-center justify-between uo-m-meta font-semibold text-light-outline dark:text-dark-outline">
+                        <span>{t("settings.appearance.localFontsGroup")}</span>
+                        {systemFonts.length > 0 && (
+                          <span className="font-mono uo-tabular">
+                            {mobileFilteredLocalFonts.length}
+                          </span>
+                        )}
+                      </div>
+
+                      {loadingSystemFonts && systemFonts.length === 0 ? (
+                        <div className="py-5 flex items-center justify-center gap-2 uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>{t("settings.appearance.loadingFonts")}</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {mobileFilteredLocalFonts.map((font) => {
+                            const active = mobileSheetMeta.value === font.family;
+                            const previewFamily =
+                              mobileSheetMeta.slot === "code"
+                                ? `"${font.family}", ui-monospace, monospace`
+                                : `"${font.family}", var(--uo-font-ui)`;
+
+                            return (
+                              <button
+                                key={`m-local-${font.family}`}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => {
+                                  mobileSheetMeta.onSelect(font.family);
+                                  closeMobileFontSheet();
+                                }}
+                                className={`w-full px-3.5 py-3 rounded-[14px] border text-left flex items-center justify-between gap-3 transition-colors active:opacity-85 ${
+                                  active
+                                    ? "border-office-blue dark:border-dark-primary bg-light-secondary-container/50 dark:bg-dark-secondary-container/45"
+                                    : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/65 dark:bg-dark-surface-container-low/55"
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={`uo-m-body font-medium truncate ${
+                                        active
+                                          ? "text-office-blue dark:text-dark-primary"
+                                          : "text-light-on-surface dark:text-dark-on-surface"
+                                      }`}
+                                    >
+                                      {font.family}
+                                    </span>
+                                    {font.isMono && (
+                                      <span className="px-1.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container font-mono text-[10px] leading-none text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                                        Mono
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    style={{ fontFamily: previewFamily }}
+                                    className="uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5"
+                                  >
+                                    {mobileSheetMeta.sample}
+                                  </div>
+                                </div>
+                                {active && (
+                                  <span className="w-5 h-5 rounded-full bg-office-blue dark:bg-dark-primary text-white flex items-center justify-center shrink-0">
+                                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!loadingSystemFonts &&
+                    mobileFilteredPresets.length === 0 &&
+                    mobileFilteredLocalFonts.length === 0 && (
+                      <div className="py-8 text-center uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {t("settings.appearance.noMatchingFonts")}
+                      </div>
+                    )}
+                </div>
+
+                {/* Compact Font Size Pill Bar for Code / Reply Slots */}
+                {(mobileSheetMeta.slot === "code" ||
+                  mobileSheetMeta.slot === "reply") && (
+                  <div className="px-4 py-3 border-t border-light-outline-variant dark:border-dark-outline-variant bg-[var(--uo-mobile-surface)] flex items-center justify-between gap-2.5 shrink-0">
+                    <span className="uo-m-sub font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                      {mobileSheetMeta.slot === "code"
+                        ? t("settings.appearance.codeFontSizeLabel")
+                        : t("settings.appearance.replyFontSizeLabel")}
+                    </span>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {(mobileSheetMeta.slot === "code"
+                        ? CODE_FONT_SIZES
+                        : REPLY_FONT_SIZES
+                      ).map((sz) => {
+                        const active =
+                          mobileSheetMeta.slot === "code"
+                            ? preferences.codeFontSize === sz
+                            : preferences.replyFontSize === sz;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              mobileSheetMeta.slot === "code"
+                                ? updatePreferences({ codeFontSize: sz })
+                                : updatePreferences({ replyFontSize: sz })
+                            }
+                            className={`h-8 px-2.5 rounded-full uo-m-meta font-mono uo-tabular whitespace-nowrap shrink-0 transition-colors ${
+                              active
+                                ? "bg-office-blue dark:bg-dark-primary text-white font-semibold"
+                                : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                            }`}
+                          >
+                            {sz}px
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>,
+            document.body
+          )}
+      </div>
+    );
+  }
 
   const resetDefaultsButton = (
     <button

@@ -354,6 +354,8 @@ export function createHostContext(
             y: opts.y,
             alwaysOnTop: opts.alwaysOnTop,
             clickThrough: opts.clickThrough,
+            selectiveClickThrough: opts.selectiveClickThrough,
+            hitRegions: opts.hitRegions,
             skipTaskbar: opts.skipTaskbar,
             focusable: opts.focusable,
             params: opts.params,
@@ -381,6 +383,16 @@ export function createHostContext(
           );
           if (!overlaySupported) return;
           await tauriBridge.overlaySetClickThrough(pluginId, id, enabled);
+        },
+        async setHitRegions(id: string, regions): Promise<void> {
+          assertPermission(
+            pluginId,
+            permissions,
+            "ui:overlay-window",
+            `ui.overlay.setHitRegions(${id})`
+          );
+          if (!overlaySupported) return;
+          await tauriBridge.overlaySetHitRegions(pluginId, id, regions);
         },
         async setAlwaysOnTop(id: string, enabled: boolean): Promise<void> {
           assertPermission(

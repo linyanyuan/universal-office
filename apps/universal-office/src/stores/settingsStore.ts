@@ -56,6 +56,14 @@ export type CopilotStartupMode = "auto" | "open" | "closed";
 export type AiSendShortcut = "enter" | "ctrl_enter";
 export type UiZoomLevel = 90 | 100 | 110 | 120;
 export type MobileReadingFont = "sans" | "serif";
+export type MobileFontScale = "compact" | "standard" | "large" | "xlarge";
+
+export const MOBILE_FONT_SCALE_FACTORS: Record<MobileFontScale, number> = {
+  compact: 0.94,
+  standard: 1,
+  large: 1.08,
+  xlarge: 1.15,
+};
 
 export interface PreviewThemeArtworkOverride {
   mode: ThemeMode;
@@ -86,6 +94,7 @@ export interface AppPreferences {
   bootThemeArtwork: CompiledThemeArtwork | null;
   showThemeArtwork: boolean;
   mobileReadingFont: MobileReadingFont;
+  mobileFontScale: MobileFontScale;
   uiFontFamily: string;
   codeFontFamily: string;
   replyFontFamily: string;
@@ -129,6 +138,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   bootThemeArtwork: null,
   showThemeArtwork: true,
   mobileReadingFont: "sans",
+  mobileFontScale: "standard",
   uiFontFamily: "system",
   codeFontFamily: "system",
   replyFontFamily: "inherit",
@@ -190,12 +200,34 @@ export const UI_FONT_PRESETS: FontPresetOption[] = [
     stack: `"Inter", ${UI_FALLBACK_STACK}`,
   },
   {
+    value: "serif",
+    labelZh: "优雅衬线宋体 · Serif",
+    labelEn: "Elegant Serif",
+    stack:
+      '"Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif',
+  },
+  {
     value: "LXGW WenKai",
     labelZh: "霞鹜文楷 · LXGW WenKai",
     labelEn: "LXGW WenKai",
-    stack: `"LXGW WenKai", "LXGW WenKai Screen", ${UI_FALLBACK_STACK}`,
+    stack: `"LXGW WenKai", "LXGW WenKai Screen", "Kaiti SC", "STKaiti", "KaiTi", ${UI_FALLBACK_STACK}`,
+  },
+  {
+    value: "monospace",
+    labelZh: "系统等宽风格 · Monospace",
+    labelEn: "System Monospace",
+    stack: `"Cascadia Mono", "Roboto Mono", "Droid Sans Mono", ui-monospace, monospace`,
   },
 ];
+
+export const MOBILE_UI_FONT_PRESETS: FontPresetOption[] = UI_FONT_PRESETS.filter(
+  (p) =>
+    p.value === "system" ||
+    p.value === "serif" ||
+    p.value === "LXGW WenKai" ||
+    p.value === "monospace" ||
+    p.value === "Noto Sans SC"
+);
 
 export const CODE_FONT_PRESETS: FontPresetOption[] = [
   {
@@ -234,6 +266,18 @@ export const CODE_FONT_PRESETS: FontPresetOption[] = [
     labelEn: "Sarasa Mono SC",
     stack: `"Sarasa Mono SC", ${CODE_FALLBACK_STACK}`,
   },
+];
+
+export const MOBILE_CODE_FONT_PRESETS: FontPresetOption[] = [
+  CODE_FONT_PRESETS[0],
+  {
+    value: "Roboto Mono",
+    labelZh: "Roboto / 系统等宽",
+    labelEn: "Roboto / System Mono",
+    stack: '"Roboto Mono", "Droid Sans Mono", ui-monospace, monospace',
+  },
+  CODE_FONT_PRESETS[1],
+  CODE_FONT_PRESETS[3],
 ];
 
 export const REPLY_FONT_PRESETS: FontPresetOption[] = [
@@ -285,7 +329,9 @@ export function resolveFontStack(
   }
   if (slot === "code") {
     if (!cleaned || cleaned === "system") return null;
-    const preset = CODE_FONT_PRESETS.find((p) => p.value === cleaned);
+    const preset =
+      CODE_FONT_PRESETS.find((p) => p.value === cleaned) ??
+      MOBILE_CODE_FONT_PRESETS.find((p) => p.value === cleaned);
     return preset?.stack ?? `"${cleaned}", ${CODE_FALLBACK_STACK}`;
   }
   // reply slot
@@ -312,6 +358,12 @@ const VALID_THEMES = new Set<ThemePreference>(["system", "light", "dark"]);
 const VALID_PALETTES = new Set<LightPalette>(["paper", "eyecare"]);
 const VALID_ACCENTS = new Set<AccentColor>(["blue", "emerald", "indigo", "amber", "slate"]);
 const VALID_MOBILE_FONTS = new Set<MobileReadingFont>(["sans", "serif"]);
+const VALID_MOBILE_FONT_SCALES = new Set<MobileFontScale>([
+  "compact",
+  "standard",
+  "large",
+  "xlarge",
+]);
 const VALID_ZOOMS = new Set<UiZoomLevel>([90, 100, 110, 120]);
 const VALID_STARTUP_BEHAVIORS = new Set<StartupBehavior>(["restore", "plugin"]);
 const VALID_COPILOT_MODES = new Set<CopilotStartupMode>(["auto", "open", "closed"]);
@@ -481,6 +533,12 @@ function sanitizePreferences(
       ? (obj.mobileReadingFont as MobileReadingFont)
       : base.mobileReadingFont;
 
+  const mobileFontScale =
+    typeof obj.mobileFontScale === "string" &&
+    VALID_MOBILE_FONT_SCALES.has(obj.mobileFontScale as MobileFontScale)
+      ? (obj.mobileFontScale as MobileFontScale)
+      : base.mobileFontScale;
+
   const uiFontFamily =
     typeof obj.uiFontFamily === "string" && sanitizeFontFamilyName(obj.uiFontFamily)
       ? sanitizeFontFamilyName(obj.uiFontFamily)
@@ -630,6 +688,7 @@ function sanitizePreferences(
     bootThemeArtwork,
     showThemeArtwork,
     mobileReadingFont,
+    mobileFontScale,
     uiFontFamily,
     codeFontFamily,
     replyFontFamily,
@@ -727,7 +786,12 @@ function applyPreferencesToDom(
   // Light palette & accent tokens
   root.setAttribute("data-uo-light-palette", prefs.lightPalette);
   root.setAttribute("data-uo-accent", prefs.accentColor);
-  root.dataset.uoMobileFont = prefs.mobileReadingFont;
+  root.removeAttribute("data-uo-mobile-font");
+  root.setAttribute("data-uo-mobile-scale", prefs.mobileFontScale);
+  root.style.setProperty(
+    "--uo-mobile-scale",
+    String(MOBILE_FONT_SCALE_FACTORS[prefs.mobileFontScale] ?? 1)
+  );
   const activeArtworkCfg =
     prefs.activeThemeRef && prefs.showThemeArtwork
       ? prefs.bootThemeArtwork?.[resolvedTheme]
@@ -896,7 +960,6 @@ export interface SettingsState {
   clearCustomTheme: () => void;
   setPreviewArtworkOverride: (override: PreviewThemeArtworkOverride | null) => void;
   restoreThemeDom: () => void;
-  setMobileReadingFont: (font: MobileReadingFont) => void;
   subscribeTheme: (cb: (theme: ThemeMode) => void) => Disposable;
   setLocalePreference: (pref: LocalePreference) => void;
   subscribeLocale: (cb: (locale: ResolvedLocale) => void) => Disposable;
@@ -1087,6 +1150,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       bootThemeArtwork: null,
       showThemeArtwork: DEFAULT_APP_PREFERENCES.showThemeArtwork,
       mobileReadingFont: DEFAULT_APP_PREFERENCES.mobileReadingFont,
+      mobileFontScale: DEFAULT_APP_PREFERENCES.mobileFontScale,
       uiFontFamily: DEFAULT_APP_PREFERENCES.uiFontFamily,
       codeFontFamily: DEFAULT_APP_PREFERENCES.codeFontFamily,
       replyFontFamily: DEFAULT_APP_PREFERENCES.replyFontFamily,
@@ -1101,6 +1165,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   resetFontPreferences() {
     get().updatePreferences({
       mobileReadingFont: DEFAULT_APP_PREFERENCES.mobileReadingFont,
+      mobileFontScale: DEFAULT_APP_PREFERENCES.mobileFontScale,
       uiFontFamily: DEFAULT_APP_PREFERENCES.uiFontFamily,
       codeFontFamily: DEFAULT_APP_PREFERENCES.codeFontFamily,
       replyFontFamily: DEFAULT_APP_PREFERENCES.replyFontFamily,
@@ -1232,10 +1297,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   toggleTheme() {
     const next: ThemeMode = get().theme === "light" ? "dark" : "light";
     get().setThemePreference(next);
-  },
-
-  setMobileReadingFont(font) {
-    get().updatePreferences({ mobileReadingFont: font });
   },
 
   subscribeTheme(cb) {

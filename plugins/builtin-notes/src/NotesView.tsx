@@ -2368,7 +2368,9 @@ export const NotesView: React.FC<PluginViewProps> = ({
             : activeNoteRef.current ?? curState.notes.find((n) => n.id === targetId);
           if (!targetNote || notesStore.isNoteLocked(targetNote)) break;
           getActiveEditorRef().current?.openFindBar(
-            cmd === "notes.replace" ? { focusReplace: true } : undefined
+            cmd === "notes.replace"
+              ? { focusReplace: true, toggle: true }
+              : { toggle: true }
           );
           break;
         }

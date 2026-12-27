@@ -955,7 +955,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
         }}
         aria-label={t("sidebar.renameNoteAria")}
         className={`w-full px-2 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-office-blue dark:border-dark-primary font-semibold text-light-on-surface dark:text-dark-on-surface focus:outline-none ${
-          compact ? "h-6 text-[13.5px]" : "h-7 text-[15px]"
+          compact ? "min-h-8 py-1 uo-m-body" : "min-h-9 py-1 uo-m-title"
         }`}
       />
     </form>
@@ -1026,7 +1026,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             {isRenamingThis ? (
               renderInlineRenameInput(note, true)
             ) : (
-              <span className="text-[14px] leading-[19px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface line-clamp-2 flex-1 min-w-0">
+              <span className="uo-m-title font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface line-clamp-2 flex-1 min-w-0">
                 {note.title || t("common.untitledNote")}
               </span>
             )}
@@ -1039,7 +1039,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
           </div>
 
           <p
-            className={`mt-1.5 mb-0 text-[12px] leading-[17px] line-clamp-2 uo-mobile-reading-font ${
+            className={`mt-1.5 mb-0 uo-m-sub line-clamp-2 uo-mobile-reading-font ${
               isLocked
                 ? "text-light-outline dark:text-dark-outline italic"
                 : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -1052,18 +1052,18 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
         <div className="mt-2.5 flex items-center justify-between gap-1.5 min-w-0">
           <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
             {firstTag ? (
-              <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10.5px] font-medium truncate max-w-[82px]">
+              <span className="inline-flex items-center min-h-[20px] py-0.5 px-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary uo-m-meta font-medium truncate max-w-[82px]">
                 #{firstTag}
               </span>
             ) : folderLabel ? (
-              <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10.5px] truncate max-w-[82px]">
+              <span className="inline-flex items-center min-h-[20px] py-0.5 px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant uo-m-meta truncate max-w-[82px]">
                 {folderLabel}
               </span>
             ) : null}
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            <span className="text-[10.5px] tabular-nums text-light-outline dark:text-dark-outline">
+            <span className="uo-m-meta tabular-nums text-light-outline dark:text-dark-outline">
               {formatRelativeTime(getDisplayTimestamp(note), locale)}
             </span>
             {renderContextMenuBtn(note, true)}
@@ -1099,10 +1099,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             if (onRestoreNote) onRestoreNote(note);
             else notesStore.restoreNote(note.id);
           }}
-          className="w-[72px] shrink-0 bg-office-blue dark:bg-dark-primary text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+          className="w-[72px] shrink-0 bg-office-blue dark:bg-dark-primary text-white flex flex-col items-center justify-center gap-1 uo-m-meta font-medium active:opacity-85 transition-opacity select-none"
         >
           <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={2} />
-          <span className="leading-none">{t("mobile.swipeRestore")}</span>
+          <span className="leading-none truncate max-w-full px-1">{t("mobile.swipeRestore")}</span>
         </button>
         <button
           type="button"
@@ -1111,10 +1111,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             setSwipedNoteId(null);
             if (onDeleteNotePermanently) onDeleteNotePermanently(note);
           }}
-          className="w-[72px] shrink-0 bg-light-error dark:bg-dark-error text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+          className="w-[72px] shrink-0 bg-light-error dark:bg-dark-error text-white flex flex-col items-center justify-center gap-1 uo-m-meta font-medium active:opacity-85 transition-opacity select-none"
         >
           <Trash2 className="w-4 h-4 shrink-0" strokeWidth={2} />
-          <span className="leading-none">{t("mobile.swipeDeleteForever")}</span>
+          <span className="leading-none truncate max-w-full px-1">{t("mobile.swipeDeleteForever")}</span>
         </button>
       </>
     ) : (
@@ -1127,14 +1127,14 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             if (onTogglePinNote) onTogglePinNote(note);
             else notesStore.togglePin(note.id);
           }}
-          className="w-[64px] shrink-0 bg-office-blue dark:bg-dark-primary text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+          className="w-[64px] shrink-0 bg-office-blue dark:bg-dark-primary text-white flex flex-col items-center justify-center gap-1 uo-m-meta font-medium active:opacity-85 transition-opacity select-none"
         >
           <Pin
             className="w-4 h-4 shrink-0"
             strokeWidth={2}
             fill={note.pinned ? "currentColor" : "none"}
           />
-          <span className="leading-none">
+          <span className="leading-none truncate max-w-full px-1">
             {note.pinned ? t("mobile.swipeUnpin") : t("mobile.swipePin")}
           </span>
         </button>
@@ -1145,10 +1145,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             setSwipedNoteId(null);
             setMovingNoteId(note.id);
           }}
-          className="w-[64px] shrink-0 bg-light-on-surface-variant dark:bg-dark-surface-container-highest text-white dark:text-dark-on-surface flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+          className="w-[64px] shrink-0 bg-light-on-surface-variant dark:bg-dark-surface-container-highest text-white dark:text-dark-on-surface flex flex-col items-center justify-center gap-1 uo-m-meta font-medium active:opacity-85 transition-opacity select-none"
         >
           <FolderInput className="w-4 h-4 shrink-0" strokeWidth={2} />
-          <span className="leading-none">{t("mobile.swipeMove")}</span>
+          <span className="leading-none truncate max-w-full px-1">{t("mobile.swipeMove")}</span>
         </button>
         <button
           type="button"
@@ -1158,10 +1158,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             if (onTrashNote) onTrashNote(note);
             else notesStore.trashNote(note.id);
           }}
-          className="w-[64px] shrink-0 bg-light-error dark:bg-dark-error text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium active:opacity-85 transition-opacity select-none"
+          className="w-[64px] shrink-0 bg-light-error dark:bg-dark-error text-white flex flex-col items-center justify-center gap-1 uo-m-meta font-medium active:opacity-85 transition-opacity select-none"
         >
           <Trash2 className="w-4 h-4 shrink-0" strokeWidth={2} />
-          <span className="leading-none">{t("mobile.swipeDelete")}</span>
+          <span className="leading-none truncate max-w-full px-1">{t("mobile.swipeDelete")}</span>
         </button>
       </>
     );
@@ -1189,7 +1189,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 {isRenamingThis ? (
                   renderInlineRenameInput(note)
                 ) : (
-                  <span className="text-[15px] leading-[21px] font-semibold tracking-[-0.012em] text-light-on-surface dark:text-dark-on-surface truncate flex-1 min-w-0">
+                  <span className="uo-m-title font-semibold tracking-[-0.012em] text-light-on-surface dark:text-dark-on-surface truncate flex-1 min-w-0">
                     {note.title || t("common.untitledNote")}
                   </span>
                 )}
@@ -1203,7 +1203,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
 
               {/* 2-Line Excerpt */}
               <p
-                className={`mt-1 mb-0 text-[13px] leading-[19.5px] line-clamp-2 uo-mobile-reading-font ${
+                className={`mt-1 mb-0 uo-m-sub line-clamp-2 uo-mobile-reading-font ${
                   isLocked
                     ? "text-light-outline dark:text-dark-outline italic"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -1215,7 +1215,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               {/* Compact Meta Footer */}
               <div className="mt-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                  <span className="text-[11px] leading-[16px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                  <span className="uo-m-meta tabular-nums text-light-outline dark:text-dark-outline shrink-0">
                     {formatRelativeTime(getDisplayTimestamp(note), locale)}
                   </span>
 
@@ -1223,7 +1223,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     note.tags.slice(0, 2).map((tag, idx) => (
                       <span
                         key={tag}
-                        className={`inline-flex items-center h-[19px] px-1.5 rounded-full text-[10.5px] font-medium truncate max-w-[82px] ${
+                        className={`inline-flex items-center min-h-[20px] py-0.5 px-1.5 rounded-full uo-m-meta font-medium truncate max-w-[82px] ${
                           idx === 0
                             ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                             : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -1234,7 +1234,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     ))}
 
                   {folderLabel && (
-                    <span className="inline-flex items-center gap-1 h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[10.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[104px]">
+                    <span className="inline-flex items-center gap-1 min-h-[20px] py-0.5 px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[104px]">
                       <Folder className="w-2.5 h-2.5 shrink-0 opacity-75" strokeWidth={1.7} />
                       <span className="truncate">{folderLabel}</span>
                     </span>
@@ -1318,7 +1318,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             {isRenamingThis ? (
               renderInlineRenameInput(note, true)
             ) : (
-              <span className="text-[14px] leading-[19.5px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface line-clamp-2 flex-1 min-w-0">
+              <span className="uo-m-title font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface line-clamp-2 flex-1 min-w-0">
                 {note.title || t("common.untitledNote")}
               </span>
             )}
@@ -1331,7 +1331,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
           </div>
 
           <p
-            className={`mt-1.5 mb-0 text-[12px] leading-[18px] line-clamp-3 uo-mobile-reading-font ${
+            className={`mt-1.5 mb-0 uo-m-sub line-clamp-3 uo-mobile-reading-font ${
               isLocked
                 ? "text-light-outline dark:text-dark-outline italic"
                 : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -1343,18 +1343,18 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
           <div className="mt-2.5 flex items-center justify-between gap-1.5 min-w-0">
             <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
               {firstTag ? (
-                <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[10.5px] font-medium truncate max-w-[78px]">
+                <span className="inline-flex items-center min-h-[20px] py-0.5 px-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary uo-m-meta font-medium truncate max-w-[78px]">
                   #{firstTag}
                 </span>
               ) : folderLabel ? (
-                <span className="inline-flex items-center h-[19px] px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-[10.5px] truncate max-w-[78px]">
+                <span className="inline-flex items-center min-h-[20px] py-0.5 px-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant uo-m-meta truncate max-w-[78px]">
                   {folderLabel}
                 </span>
               ) : null}
             </div>
 
             <div className="flex items-center gap-0.5 shrink-0">
-              <span className="text-[10.5px] tabular-nums text-light-outline dark:text-dark-outline">
+              <span className="uo-m-meta tabular-nums text-light-outline dark:text-dark-outline">
                 {formatRelativeTime(getDisplayTimestamp(note), locale)}
               </span>
               {renderContextMenuBtn(note, true)}
@@ -1381,14 +1381,14 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             aria-label={t("mobile.manageFolders")}
             className="flex items-center gap-1.5 min-w-0 max-w-[58%] active:opacity-75 transition-opacity select-none"
           >
-            <h1 className="m-0 text-[23px] leading-[29px] font-bold tracking-[-0.025em] text-light-on-surface dark:text-dark-on-surface truncate">
+            <h1 className="m-0 uo-m-display font-bold text-light-on-surface dark:text-dark-on-surface truncate">
               {headerScopeLabel}
             </h1>
             <ChevronDown
               className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0 mt-0.5"
               strokeWidth={2.1}
             />
-            <span className="text-[12px] font-medium tabular-nums text-light-outline dark:text-dark-outline shrink-0 mt-0.5">
+            <span className="uo-m-meta font-medium tabular-nums text-light-outline dark:text-dark-outline shrink-0 mt-0.5">
               {visibleNotes.length}
             </span>
           </button>
@@ -1491,7 +1491,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 onChange={(e) => notesStore.setSearchQuery(e.target.value)}
                 placeholder={t("mobile.searchPlaceholder")}
                 aria-label={t("sidebar.searchAria")}
-                className="flex-1 min-w-0 bg-transparent border-0 p-0 text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent border-0 p-0 uo-m-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none"
               />
               {state.searchQuery && (
                 <button
@@ -1511,7 +1511,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               onClick={handleCycleSort}
               title={t("sidebar.sortTooltip", { label: sortLabel })}
               aria-label={t("sidebar.sortTooltip", { label: sortLabel })}
-              className="h-9 px-3 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[12px] font-medium shrink-0 whitespace-nowrap"
+              className="h-9 px-3 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 uo-m-meta font-medium shrink-0 whitespace-nowrap"
             >
               <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.75} />
               <span>{sortLabel}</span>
@@ -1527,14 +1527,14 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={tab.onSelect}
-                className={`h-[30px] px-3 rounded-full text-[12.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors select-none border ${
+                className={`min-h-[30px] py-1 px-3 rounded-full uo-m-sub whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors select-none border ${
                   tab.active
                     ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent font-semibold"
                     : "bg-[var(--uo-mobile-surface)]/80 text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant font-medium"
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className="text-[11px] tabular-nums opacity-65">
+                <span className="uo-m-meta tabular-nums opacity-65">
                   {tab.count}
                 </span>
               </button>
@@ -1548,7 +1548,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             <button
               type="button"
               onClick={() => notesStore.setActiveFolderId(null)}
-              className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
+              className={`min-h-[28px] py-1 px-2.5 rounded-full uo-m-meta whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
                 !state.activeFolderId
                   ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
                   : "bg-[var(--uo-mobile-surface)]/75 border border-light-outline-variant/80 dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -1565,7 +1565,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   key={folder.id}
                   type="button"
                   onClick={() => notesStore.setActiveFolderId(folder.id)}
-                  className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
+                  className={`min-h-[28px] py-1 px-2.5 rounded-full uo-m-meta whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none ${
                     isSelected
                       ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
                       : "bg-[var(--uo-mobile-surface)]/75 border border-light-outline-variant/80 dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant"
@@ -1579,7 +1579,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   <span className="max-w-[110px] truncate">
                     {depth > 0 ? `↳ ${folder.name}` : folder.name}
                   </span>
-                  <span className="text-[10.5px] tabular-nums opacity-70">{count}</span>
+                  <span className="uo-m-meta tabular-nums opacity-70">{count}</span>
                 </button>
               );
             })}
@@ -1588,7 +1588,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               type="button"
               onClick={() => setFolderManagerOpen(true)}
               aria-label={t("mobile.manageFolders")}
-              className="h-7 px-2.5 rounded-full border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none"
+              className="min-h-[28px] py-1 px-2.5 rounded-full border border-dashed border-light-outline-variant dark:border-dark-outline-variant uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors select-none"
             >
               <SlidersHorizontal className="w-3 h-3 shrink-0" strokeWidth={1.7} />
               <span>{t("mobile.manageChip")}</span>
@@ -1600,13 +1600,13 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
       {/* Active Tag Filter Strip */}
       {state.activeTag && (
         <div className="shrink-0 mx-3.5 mb-2 px-3.5 py-2 rounded-[14px] bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
-          <span className="text-[12.5px] font-semibold text-office-blue dark:text-dark-primary truncate">
+          <span className="uo-m-sub font-semibold text-office-blue dark:text-dark-primary truncate">
             #{state.activeTag}
           </span>
           <button
             type="button"
             onClick={() => notesStore.setActiveTag(null)}
-            className="text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1 shrink-0"
+            className="uo-m-meta font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1 shrink-0"
           >
             <span>{t("sidebar.resetFilter")}</span>
             <X className="w-3.5 h-3.5" />
@@ -1617,13 +1617,13 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
       {/* Contextual Utility Strip for Trash */}
       {state.quickFilter === "trash" && trashedCount > 0 && (
         <div className="shrink-0 mx-3.5 mb-2 px-3.5 py-2.5 rounded-[14px] border border-light-error/25 dark:border-dark-error/30 bg-light-error-container/30 dark:bg-dark-error-container/25 flex items-center justify-between gap-2">
-          <span className="text-[12.5px] font-medium text-light-error dark:text-dark-error tabular-nums truncate">
+          <span className="uo-m-sub font-medium text-light-error dark:text-dark-error tabular-nums truncate">
             {t("sidebar.trashBannerCount", { count: trashedCount })}
           </span>
           <button
             type="button"
             onClick={() => void handleEmptyTrash()}
-            className="h-7 px-3 rounded-full shrink-0 whitespace-nowrap text-[11.5px] font-semibold text-light-error dark:text-dark-error bg-[var(--uo-mobile-surface)] border border-light-error/25 dark:border-dark-error/30 active:opacity-80 inline-flex items-center gap-1"
+            className="min-h-[28px] py-1 px-3 rounded-full shrink-0 whitespace-nowrap uo-m-meta font-semibold text-light-error dark:text-dark-error bg-[var(--uo-mobile-surface)] border border-light-error/25 dark:border-dark-error/30 active:opacity-80 inline-flex items-center gap-1"
           >
             <Trash2 className="w-3 h-3 shrink-0" strokeWidth={1.8} />
             <span>{t("sidebar.emptyTrashBtn")}</span>
@@ -1634,13 +1634,13 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
       {/* Contextual Utility Strip for Unlocked Private Notes */}
       {state.quickFilter === "private" && state.unlockedNoteIds.length > 0 && (
         <div className="shrink-0 mx-3.5 mb-2 px-3.5 py-2 rounded-[14px] bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
-          <span className="text-[12px] text-light-outline dark:text-dark-outline tabular-nums">
+          <span className="uo-m-meta text-light-outline dark:text-dark-outline tabular-nums">
             {t("mobile.tabPrivate")} · {privateCount}
           </span>
           <button
             type="button"
             onClick={handleLockAllPrivate}
-            className="text-[12px] font-semibold text-office-blue dark:text-dark-primary inline-flex items-center gap-1"
+            className="uo-m-meta font-semibold text-office-blue dark:text-dark-primary inline-flex items-center gap-1"
           >
             <Lock className="w-3.5 h-3.5" strokeWidth={1.8} />
             <span>{t("sidebar.lockAll")}</span>
@@ -1679,13 +1679,13 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 }}
                 placeholder={t("mobile.quickCaptureTextareaPlaceholder")}
                 aria-label={t("mobile.quickCapturePlaceholder")}
-                className="w-full min-h-[72px] max-h-[180px] resize-none bg-transparent border-0 p-0 text-[15px] leading-[22px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none uo-mobile-reading-font"
+                className="w-full min-h-[72px] max-h-[180px] resize-none bg-transparent border-0 p-0 uo-m-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none uo-mobile-reading-font"
               />
               <div className="pt-2 border-t border-light-outline-variant/70 dark:border-dark-outline-variant flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={handleExpandQuickCaptureAction}
-                  className="h-8 px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:opacity-80 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                  className="h-8 px-2.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:opacity-80 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
                 >
                   <Maximize2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />
                   <span>{t("mobile.quickCaptureExpand")}</span>
@@ -1695,7 +1695,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   <button
                     type="button"
                     onClick={handleCloseQuickCapture}
-                    className="h-8 px-3 rounded-full text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap"
+                    className="h-8 px-3 rounded-full uo-m-sub font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container dark:active:bg-dark-surface-container whitespace-nowrap"
                   >
                     {t("common.cancel")}
                   </button>
@@ -1703,7 +1703,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     type="button"
                     disabled={!quickCaptureText.trim()}
                     onClick={handleSubmitQuickCapture}
-                    className="h-8 px-4 rounded-full bg-office-blue dark:bg-dark-primary text-white text-[12.5px] font-semibold disabled:opacity-40 active:opacity-90 transition-opacity whitespace-nowrap inline-flex items-center gap-1"
+                    className="h-8 px-4 rounded-full bg-office-blue dark:bg-dark-primary text-white uo-m-sub font-semibold disabled:opacity-40 active:opacity-90 transition-opacity whitespace-nowrap inline-flex items-center gap-1"
                   >
                     <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
                     <span>{t("mobile.quickCaptureSave")}</span>
@@ -1729,7 +1729,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     strokeWidth={1.85}
                   />
                 )}
-                <span className="text-[13px] text-light-outline dark:text-dark-outline truncate">
+                <span className="uo-m-sub text-light-outline dark:text-dark-outline truncate">
                   {isPrivateFilter
                     ? t("mobile.quickCapturePrivatePlaceholder")
                     : t("mobile.quickCapturePlaceholder")}
@@ -1743,7 +1743,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     onClick={onOpenTemplates}
                     title={t("mobile.templates")}
                     aria-label={t("mobile.templates")}
-                    className="h-7 px-2.5 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 text-[11.5px] font-medium shrink-0"
+                    className="min-h-[28px] py-1 px-2.5 rounded-full bg-[var(--uo-mobile-canvas)] text-light-on-surface-variant dark:text-dark-on-surface-variant active:bg-light-surface-container-high dark:active:bg-dark-surface-container-high transition-colors inline-flex items-center gap-1 uo-m-meta font-medium shrink-0"
                   >
                     <LayoutTemplate className="w-3 h-3 shrink-0" strokeWidth={1.8} />
                     <span>{t("mobile.templates")}</span>
@@ -1775,14 +1775,14 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               )}
             </div>
             <div className="flex flex-col gap-1 max-w-[270px]">
-              <p className="m-0 text-[15.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+              <p className="m-0 uo-m-title font-semibold text-light-on-surface dark:text-dark-on-surface">
                 {state.quickFilter === "trash"
                   ? t("view.emptyTrashTitle")
                   : state.quickFilter === "private"
                     ? t("view.emptyPrivateTitle")
                     : t("view.emptyNotesTitle")}
               </p>
-              <p className="m-0 text-[13px] leading-[20px] text-light-outline dark:text-dark-outline">
+              <p className="m-0 uo-m-sub text-light-outline dark:text-dark-outline">
                 {state.quickFilter === "trash"
                   ? t("view.emptyTrashDesc")
                   : state.quickFilter === "private"
@@ -1805,7 +1805,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     notesStore.setQuickFilter("all");
                     setSearchOpen(false);
                   }}
-                  className="h-9 px-4 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface"
+                  className="h-9 px-4 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant uo-m-sub font-medium text-light-on-surface dark:text-dark-on-surface"
                 >
                   {t("view.viewAllNotes")}
                 </button>
@@ -1813,7 +1813,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 <button
                   type="button"
                   onClick={onCreatePrivateNote}
-                  className="h-10 px-4 rounded-full bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                  className="h-10 px-4 rounded-full bg-office-blue text-white uo-m-body font-semibold inline-flex items-center gap-1.5"
                 >
                   <Lock className="w-4 h-4" strokeWidth={1.8} />
                   <span>{t("view.newPrivateNote")}</span>
@@ -1823,7 +1823,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   <button
                     type="button"
                     onClick={() => onCreateNote(state.activeFolderId ?? undefined)}
-                    className="h-10 px-4 rounded-full bg-office-blue text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                    className="h-10 px-4 rounded-full bg-office-blue text-white uo-m-body font-semibold inline-flex items-center gap-1.5"
                   >
                     <Plus className="w-4 h-4" strokeWidth={2} />
                     <span>{t("view.newNoteAction")}</span>
@@ -1832,7 +1832,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                     <button
                       type="button"
                       onClick={onOpenTemplates}
-                      className="h-10 px-3.5 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1.5"
+                      className="h-10 px-3.5 rounded-full bg-[var(--uo-mobile-surface)] border border-light-outline-variant dark:border-dark-outline-variant uo-m-body font-medium text-light-on-surface dark:text-dark-on-surface inline-flex items-center gap-1.5"
                     >
                       <LayoutTemplate className="w-4 h-4" strokeWidth={1.7} />
                       <span>{t("mobile.templates")}</span>
@@ -1861,7 +1861,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
             {/* Craft-Style 2-Column Pinned Cards Grid */}
             {pinnedNotes.length > 0 && (
               <section aria-label={t("mobile.pinnedFeatured")}>
-                <div className="px-5 pt-1.5 pb-1.5 flex items-center justify-between text-[12px] font-semibold text-light-outline dark:text-dark-outline select-none">
+                <div className="px-5 pt-1.5 pb-1.5 flex items-center justify-between uo-m-sub font-semibold text-light-outline dark:text-dark-outline select-none">
                   <span className="inline-flex items-center gap-1">
                     <Pin
                       className="w-3 h-3 text-office-blue dark:text-dark-primary"
@@ -1887,7 +1887,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 <section key={group.key} aria-label={group.label || undefined}>
                   {showHeader && (
                     <div
-                      className={`px-5 pb-1.5 flex items-center justify-between text-[12px] font-semibold text-light-outline dark:text-dark-outline select-none ${
+                      className={`px-5 pb-1.5 flex items-center justify-between uo-m-sub font-semibold text-light-outline dark:text-dark-outline select-none ${
                         groupIdx === 0 && pinnedNotes.length === 0 ? "pt-1.5" : "pt-3.5"
                       }`}
                     >
@@ -1935,7 +1935,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
               <div className="px-5 py-2.5 flex items-center justify-between gap-2 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
                 <h2
                   id="mobile-folder-manager-title"
-                  className="m-0 text-[16px] leading-[22px] font-semibold text-light-on-surface dark:text-dark-on-surface"
+                  className="m-0 uo-m-sec font-semibold text-light-on-surface dark:text-dark-on-surface"
                 >
                   {t("mobile.foldersTitle")}
                 </h2>
@@ -1960,12 +1960,12 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value)}
                   placeholder={t("mobile.newFolderPlaceholder")}
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container text-[14px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container uo-m-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
                 />
                 <button
                   type="submit"
                   disabled={!newFolderName.trim()}
-                  className="h-10 px-4 rounded-xl bg-office-blue text-white text-[13.5px] font-semibold shrink-0 disabled:opacity-45 active:opacity-90 transition-opacity"
+                  className="h-10 px-4 rounded-xl bg-office-blue text-white uo-m-body font-semibold shrink-0 disabled:opacity-45 active:opacity-90 transition-opacity"
                 >
                   {t("mobile.createFolder")}
                 </button>
@@ -1992,11 +1992,11 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <FolderOpen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-                    <span className="text-[14.5px] font-medium truncate">
+                    <span className="uo-m-body font-medium truncate">
                       {t("mobile.allNotesScope")}
                     </span>
                   </span>
-                  <span className="text-[12px] tabular-nums opacity-75">
+                  <span className="uo-m-meta tabular-nums opacity-75">
                     {liveNotes.length}
                   </span>
                 </button>
@@ -2004,7 +2004,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 {orderedFolders.length === 0 ? (
                   <div className="py-10 px-4 text-center flex flex-col items-center gap-2 text-light-outline dark:text-dark-outline">
                     <Folder className="w-7 h-7 opacity-55" strokeWidth={1.5} />
-                    <p className="m-0 text-[13px]">{t("mobile.foldersEmpty")}</p>
+                    <p className="m-0 uo-m-sub">{t("mobile.foldersEmpty")}</p>
                   </div>
                 ) : (
                   orderedFolders.map(({ folder, depth }) => {
@@ -2054,7 +2054,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                                   }
                                 }}
                                 aria-label={t("sidebar.renameFolder")}
-                                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-light-background dark:bg-dark-background border border-office-blue dark:border-dark-primary text-[14px] text-light-on-surface dark:text-dark-on-surface focus:outline-none"
+                                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-light-background dark:bg-dark-background border border-office-blue dark:border-dark-primary uo-m-body text-light-on-surface dark:text-dark-on-surface focus:outline-none"
                               />
                               <button
                                 type="submit"
@@ -2087,10 +2087,10 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                                   }`}
                                   strokeWidth={1.7}
                                 />
-                                <span className="text-[14.5px] font-medium truncate">
+                                <span className="uo-m-body font-medium truncate">
                                   {folder.name}
                                 </span>
-                                <span className="text-[12px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                                <span className="uo-m-meta tabular-nums text-light-outline dark:text-dark-outline shrink-0">
                                   {count}
                                 </span>
                               </div>
@@ -2149,12 +2149,12 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                               placeholder={t("mobile.newSubfolderPlaceholder", {
                                 parent: folder.name,
                               })}
-                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container uo-m-sub text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
                             />
                             <button
                               type="submit"
                               disabled={!subfolderNameDraft.trim()}
-                              className="h-8 px-3 rounded-lg bg-office-blue text-white text-[12.5px] font-medium shrink-0 disabled:opacity-45"
+                              className="h-8 px-3 rounded-lg bg-office-blue text-white uo-m-sub font-medium shrink-0 disabled:opacity-45"
                             >
                               {t("mobile.createFolder")}
                             </button>
@@ -2207,11 +2207,11 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 <div className="min-w-0 flex-1">
                   <h2
                     id="mobile-move-folder-title"
-                    className="m-0 text-[16px] leading-[22px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate"
+                    className="m-0 uo-m-sec font-semibold text-light-on-surface dark:text-dark-on-surface truncate"
                   >
                     {t("mobile.moveFolderSheetTitle")}
                   </h2>
-                  <p className="m-0 text-[12px] text-light-outline dark:text-dark-outline truncate mt-0.5">
+                  <p className="m-0 uo-m-meta text-light-outline dark:text-dark-outline truncate mt-0.5">
                     {movingNote.title || t("common.untitledNote")}
                   </p>
                 </div>
@@ -2235,12 +2235,12 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                   value={moveNewFolderName}
                   onChange={(e) => setMoveNewFolderName(e.target.value)}
                   placeholder={t("mobile.moveFolderNewPlaceholder")}
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container text-[14px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container uo-m-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:ring-1 focus:ring-office-blue dark:focus:ring-dark-primary"
                 />
                 <button
                   type="submit"
                   disabled={!moveNewFolderName.trim()}
-                  className="h-10 px-4 rounded-xl bg-office-blue dark:bg-dark-primary text-white text-[13.5px] font-semibold shrink-0 disabled:opacity-45 active:opacity-90 transition-opacity"
+                  className="h-10 px-4 rounded-xl bg-office-blue dark:bg-dark-primary text-white uo-m-body font-semibold shrink-0 disabled:opacity-45 active:opacity-90 transition-opacity"
                 >
                   {t("mobile.createFolder")}
                 </button>
@@ -2253,7 +2253,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                 {orderedFolders.length === 0 ? (
                   <div className="py-10 px-4 text-center flex flex-col items-center gap-2 text-light-outline dark:text-dark-outline">
                     <Folder className="w-7 h-7 opacity-55" strokeWidth={1.5} />
-                    <p className="m-0 text-[13px]">{t("mobile.moveFolderEmpty")}</p>
+                    <p className="m-0 uo-m-sub">{t("mobile.moveFolderEmpty")}</p>
                   </div>
                 ) : (
                   orderedFolders.map(({ folder, depth }) => {
@@ -2274,7 +2274,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                           }
                           setMovingNoteId(null);
                         }}
-                        className={`w-full min-h-[46px] pr-3.5 py-2 rounded-xl text-left text-[14.5px] flex items-center justify-between gap-2 transition-colors ${
+                        className={`w-full min-h-[46px] pr-3.5 py-2 rounded-xl text-left uo-m-body flex items-center justify-between gap-2 transition-colors ${
                           isCurrent
                             ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary font-semibold"
                             : "text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container"
@@ -2283,7 +2283,7 @@ export const MobileNotesList: React.FC<MobileNotesListProps> = ({
                         <span className="flex items-center gap-2.5 min-w-0 flex-1">
                           <Folder className="w-4 h-4 shrink-0 opacity-75" strokeWidth={1.7} />
                           <span className="truncate">{folder.name}</span>
-                          <span className="text-[12px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                          <span className="uo-m-meta tabular-nums text-light-outline dark:text-dark-outline shrink-0">
                             {count}
                           </span>
                         </span>

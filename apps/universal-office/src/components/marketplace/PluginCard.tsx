@@ -14,6 +14,7 @@ import {
 } from "@/components/marketplace/marketplaceConstants";
 import { parseColorToRgbTuple } from "@/components/marketplace/themePresets";
 import { PluginIcon, resolveImageCandidates } from "@/components/shell/PluginIcon";
+import { useLayoutMode } from "@/hooks/useLayoutMode";
 import { type ResolvedLocale, useT } from "@/i18n";
 import { isSafeColorLiteral } from "@/runtime/themeLoader";
 import type { CatalogPluginItem } from "@/stores/pluginStore";
@@ -488,6 +489,7 @@ export function PluginCard({
   onPrimaryAction,
 }: PluginCardProps) {
   const { t, locale } = useT();
+  const isMobile = useLayoutMode() === "mobile";
   const activeThemePluginId = useSettingsStore(
     (s) => s.preferences.activeThemeRef?.pluginId ?? null
   );
@@ -524,7 +526,11 @@ export function PluginCard({
       {/* Middle: 3-line App-Store hierarchy */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 min-w-0">
-          <h3 className="text-[14px] leading-[19px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+          <h3
+            className={`${
+              isMobile ? "uo-m-title" : "text-[14px] leading-[19px]"
+            } font-semibold text-light-on-surface dark:text-dark-on-surface truncate`}
+          >
             {displayName}
           </h3>
           {p.trustTier === "official" && (
@@ -543,11 +549,19 @@ export function PluginCard({
           )}
         </div>
 
-        <p className="mt-0.5 text-[12.5px] leading-[17.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+        <p
+          className={`mt-0.5 ${
+            isMobile ? "uo-m-sub" : "text-[12.5px] leading-[17.5px]"
+          } text-light-on-surface-variant dark:text-dark-on-surface-variant truncate`}
+        >
           {summaryText}
         </p>
 
-        <div className="mt-1 flex items-center gap-1.5 text-[11.5px] leading-[15px] text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 truncate tabular-nums">
+        <div
+          className={`mt-1 flex items-center gap-1.5 ${
+            isMobile ? "uo-m-meta" : "text-[11.5px] leading-[15px]"
+          } text-light-on-surface-variant/75 dark:text-dark-on-surface-variant/75 truncate tabular-nums`}
+        >
           <span className="truncate">{authorOrTrust}</span>
           <span className="opacity-45 shrink-0">·</span>
           <span className="shrink-0">{kindLabel}</span>
@@ -570,7 +584,9 @@ export function PluginCard({
 
         {warningText && (
           <div
-            className={`mt-1 flex items-center gap-1 text-[11px] leading-[15px] truncate ${
+            className={`mt-1 flex items-center gap-1 ${
+              isMobile ? "uo-m-meta" : "text-[11px] leading-[15px]"
+            } truncate ${
               p.loadError || isYanked || p.healthStatus === "broken"
                 ? "text-red-600 dark:text-red-400"
                 : "text-amber-600 dark:text-amber-400"
@@ -588,7 +604,9 @@ export function PluginCard({
         disabled={isDownloading}
         title={actionMeta.title}
         onClick={(e) => onPrimaryAction(e, p)}
-        className={`h-[28px] px-3.5 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
+        className={`${
+          isMobile ? "h-8 px-3.5 uo-m-sub" : "h-[28px] px-3.5 text-[12px]"
+        } rounded-full font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
       >
         {isDownloading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
         <span>{actionMeta.label}</span>
@@ -608,6 +626,7 @@ export function PluginListRow({
   onCustomizeAppearance,
 }: PluginListRowProps) {
   const { t, locale } = useT();
+  const isMobile = useLayoutMode() === "mobile";
   const activeThemePluginId = useSettingsStore(
     (s) => s.preferences.activeThemeRef?.pluginId ?? null
   );
@@ -627,6 +646,188 @@ export function PluginListRow({
   const warningText = resolveWarningText(p, t);
   const summaryText = p.tagline?.trim() || p.description?.trim() || "";
   const isYanked = p.status === "yanked" || p.healthStatus === "yanked";
+
+  if (isMobile && showInstalledControls && p.installed) {
+    const rawThemeSwatches = isTheme
+      ? p.manifest?.contributes?.themes?.[0]?.previewSwatches ??
+        p.previewSwatches
+      : undefined;
+    const themeSwatches = Array.isArray(rawThemeSwatches)
+      ? rawThemeSwatches.filter((hex) => isSafeColorLiteral(hex)).slice(0, 3)
+      : [];
+
+    return (
+      <article
+        onClick={() => onSelect(p.id)}
+        className={`uo-mobile-inset-card overflow-hidden transition-colors cursor-pointer ${
+          isYanked ? "opacity-75" : ""
+        }`}
+      >
+        {/* Top Tier: Icon + Full-width Info Hierarchy */}
+        <div className="p-3.5 flex items-start gap-3">
+          <MarketplaceIcon plugin={p} size="md" />
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="uo-m-title font-semibold text-light-on-surface dark:text-dark-on-surface line-clamp-1">
+                  {displayName}
+                </h3>
+                {p.trustTier === "official" && (
+                  <BadgeCheck
+                    className="w-4 h-4 text-office-blue dark:text-dark-primary shrink-0"
+                    aria-label={t("marketplace.trustOfficial")}
+                  />
+                )}
+              </div>
+
+              {(isActiveTheme || !p.enabled || health.isAlert || p.loadError) && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {isActiveTheme && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 uo-m-meta font-medium whitespace-nowrap shrink-0">
+                      {t("marketplace.themeActiveBtn")}
+                    </span>
+                  )}
+                  {!p.enabled && (
+                    <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container uo-m-meta font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                      {t("common.disabled")}
+                    </span>
+                  )}
+                  {(health.isAlert || p.loadError) && (
+                    <span
+                      title={warningText ?? health.label}
+                      className={`px-2 py-0.5 rounded-full uo-m-meta font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+                        p.loadError || isYanked || p.healthStatus === "broken"
+                          ? "bg-red-500/10 text-red-600 dark:text-red-400"
+                          : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          p.loadError ? "bg-red-500" : health.dotClass
+                        }`}
+                      />
+                      <span>
+                        {p.loadError
+                          ? t("marketplace.loadErrorTitle")
+                          : health.label}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {summaryText && (
+              <p className="mt-1 uo-m-sub text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-2">
+                {summaryText}
+              </p>
+            )}
+
+            <div className="mt-2 flex items-center flex-wrap gap-x-2 gap-y-1 uo-m-meta text-light-outline dark:text-dark-outline tabular-nums">
+              {isTheme && themeSwatches.length > 0 && (
+                <span
+                  className="inline-flex items-center -space-x-1 shrink-0"
+                  aria-hidden="true"
+                >
+                  {themeSwatches.map((hex, idx) => (
+                    <span
+                      key={`${p.id}-m-sw-${idx}`}
+                      className="w-3 h-3 rounded-full ring-1 ring-black/15 dark:ring-white/20"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </span>
+              )}
+              <span>
+                {kindLabel} · {catLabel} · v{p.version}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Tier: Dedicated Action Bar */}
+        <div className="px-3.5 py-2.5 border-t border-light-outline-variant/75 dark:border-dark-outline-variant/75 bg-light-surface-container-low/55 dark:bg-dark-surface-container-low/55 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            {p.hasUpdate && (
+              <button
+                type="button"
+                disabled={isDownloading}
+                onClick={(e) => onPrimaryAction(e, p)}
+                className="h-9 px-3.5 rounded-full bg-office-blue text-white uo-m-sub font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-55 max-w-full"
+              >
+                {isDownloading && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                )}
+                <span className="truncate">
+                  {t("marketplace.updateBtn")} v{p.latestVersion}
+                </span>
+              </button>
+            )}
+            {isTheme && p.enabled && !isActiveTheme && (
+              <button
+                type="button"
+                onClick={(e) => onPrimaryAction(e, p)}
+                className="h-9 px-4 rounded-full bg-office-blue text-white uo-m-sub font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity max-w-full"
+              >
+                <span className="truncate">{t("marketplace.themeApplyBtn")}</span>
+              </button>
+            )}
+            {isActiveTheme && onCustomizeAppearance && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCustomizeAppearance();
+                }}
+                className="h-9 px-3.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container uo-m-sub font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors max-w-full"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {locale === "en-US"
+                    ? "Customize"
+                    : t("marketplace.customizeAppearanceBtn")}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            <button
+              type="button"
+              onClick={(e) => onToggleEnabled?.(e, p)}
+              title={
+                p.enabled
+                  ? t("marketplace.disablePluginBtn")
+                  : t("marketplace.enablePluginBtn")
+              }
+              className={`h-9 px-3.5 rounded-full uo-m-sub font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                p.enabled
+                  ? "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  : "bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/18"
+              }`}
+            >
+              <Power className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {p.enabled
+                  ? t("marketplace.disableBtn")
+                  : t("marketplace.enableBtn")}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => onUninstall?.(e, p)}
+              aria-label={t("marketplace.uninstallBtn")}
+              title={t("marketplace.uninstallBtn")}
+              className="w-9 h-9 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center shrink-0 transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  }
 
   return (
     <article

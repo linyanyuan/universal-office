@@ -489,6 +489,13 @@ export interface OverlayWindowMeta {
   params: Record<string, unknown>;
 }
 
+export interface OverlayHitRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface OverlayOpenRequest {
   pluginId: string;
   id: string;
@@ -500,6 +507,8 @@ export interface OverlayOpenRequest {
   y?: number;
   alwaysOnTop?: boolean;
   clickThrough?: boolean;
+  selectiveClickThrough?: boolean;
+  hitRegions?: OverlayHitRegion[];
   skipTaskbar?: boolean;
   focusable?: boolean;
   params?: Record<string, unknown>;
@@ -3852,6 +3861,15 @@ export const tauriBridge = {
   ): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke<void>("overlay_set_click_through", { pluginId, overlayId, enabled });
+  },
+
+  async overlaySetHitRegions(
+    pluginId: string,
+    overlayId: string,
+    regions: OverlayHitRegion[] | null
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("overlay_set_hit_regions", { pluginId, overlayId, regions });
   },
 
   async overlaySetAlwaysOnTop(
