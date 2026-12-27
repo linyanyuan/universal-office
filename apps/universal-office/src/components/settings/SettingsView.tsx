@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronRight,
   Cloud,
   Code2,
   Copy,
@@ -588,6 +590,20 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
     mobileAiDetailOpen,
     setMobileSettingsSection,
   ]);
+
+  // Escape key closes Add Custom Provider modal
+  useEffect(() => {
+    if (!addModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAddModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [addModalOpen]);
 
   // Sort providers: configured/enabled first, then mainstream builtins in familiar order, then custom
   const orderedProviders = useMemo(() => {
@@ -1657,82 +1673,97 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                   : "w-[224px] shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-background"
               } flex flex-col min-h-0`}
             >
-              <div className="px-4 py-3.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
-                <div className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-                  {t("settings.ai.masterTitle")}
+              {!isMobile ? (
+                <div className="px-4 py-3.5 border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+                  <div className="text-[14px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                    {t("settings.ai.masterTitle")}
+                  </div>
+                  <div className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                    {t("settings.ai.masterSubtitle")}
+                  </div>
                 </div>
-                <div className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+              ) : (
+                <div className="px-4 pt-3 pb-1 shrink-0 text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   {t("settings.ai.masterSubtitle")}
                 </div>
-              </div>
+              )}
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-3">
+              <div className={`flex-1 min-h-0 overflow-y-auto ${isMobile ? "px-3.5 py-2.5 gap-4" : "p-2 gap-3"} flex flex-col`}>
                 {/* Group 1: Cloud API Providers */}
                 {cloudProviders.length > 0 && (
-                  <div className="flex flex-col gap-0.5">
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-light-outline dark:text-dark-outline">
+                  <div className="flex flex-col gap-1">
+                    <div className={`${isMobile ? "px-1.5 text-[12px]" : "px-2.5 text-[11px]"} py-1 font-medium text-light-outline dark:text-dark-outline`}>
                       {t("settings.ai.groupCloud")}
                     </div>
-                    {cloudProviders.map((p) => {
-                      const selected = p.id === selectedProviderId;
-                      const ready = p.enabled && p.hasApiKey;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => handleSelectProvider(p)}
-                          className={`w-full px-3 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
-                            selected && !isMobile
-                              ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
-                              : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
-                          }`}
-                        >
-                          <div className="min-w-0 flex items-center gap-2.5">
-                            <span
-                              title={
-                                ready
-                                  ? t("settings.ai.statusReady")
-                                  : p.enabled
-                                  ? t("settings.ai.statusNoKey")
-                                  : t("settings.ai.statusDisabled")
-                              }
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                ready
-                                  ? "bg-light-success dark:bg-dark-success"
-                                  : "bg-light-outline-variant dark:bg-dark-outline-variant"
-                              }`}
-                            />
-                            <div className="min-w-0">
-                              <div
-                                className={`text-[13.5px] leading-[18px] truncate ${
-                                  selected && !isMobile ? "font-semibold" : "font-medium"
+                    <div className={isMobile ? "uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant/80" : "flex flex-col gap-0.5"}>
+                      {cloudProviders.map((p) => {
+                        const selected = p.id === selectedProviderId;
+                        const ready = p.enabled && p.hasApiKey;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => handleSelectProvider(p)}
+                            className={`w-full text-left flex items-center justify-between gap-2 transition-colors ${
+                              isMobile
+                                ? "px-3.5 py-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
+                                : selected
+                                ? "px-3 py-2 rounded-[8px] bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                                : "px-3 py-2 rounded-[8px] text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-2.5">
+                              <span
+                                title={
+                                  ready
+                                    ? t("settings.ai.statusReady")
+                                    : p.enabled
+                                    ? t("settings.ai.statusNoKey")
+                                    : t("settings.ai.statusDisabled")
+                                }
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  ready
+                                    ? "bg-light-success dark:bg-dark-success"
+                                    : "bg-light-outline-variant dark:bg-dark-outline-variant"
                                 }`}
-                              >
-                                {p.name}
-                              </div>
-                              <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
-                                {ready
-                                  ? t("common.enabled")
-                                  : t("settings.ai.statusUnconfigured")}
+                              />
+                              <div className="min-w-0">
+                                <div
+                                  className={`text-[14px] sm:text-[13.5px] leading-[19px] truncate ${
+                                    selected && !isMobile ? "font-semibold" : "font-medium"
+                                  }`}
+                                >
+                                  {p.name}
+                                </div>
+                                <div className="text-[11.5px] sm:text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                  {ready
+                                    ? t("common.enabled")
+                                    : t("settings.ai.statusUnconfigured")}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                          {p.models.length > 0 && (
-                            <span className="font-mono text-[11px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
-                              {p.models.length}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {p.models.length > 0 && (
+                                <span className="font-mono text-[11.5px] tabular-nums text-light-outline dark:text-dark-outline shrink-0">
+                                  {p.models.length}
+                                </span>
+                              )}
+                              {isMobile && (
+                                <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
                 {/* Group 2: Local Model Services */}
                 {localProviders.length > 0 && (
-                  <div className="flex flex-col gap-0.5">
-                    <div className="px-2.5 py-1 flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-light-outline dark:text-dark-outline truncate">
+                  <div className="flex flex-col gap-1">
+                    <div className={`${isMobile ? "px-1.5" : "px-2.5"} py-1 flex items-center justify-between gap-2`}>
+                      <span className={`${isMobile ? "text-[12px]" : "text-[11px]"} font-medium text-light-outline dark:text-dark-outline truncate`}>
                         {t("settings.ai.groupLocal")}
                       </span>
                       {!isAndroid && (
@@ -1750,73 +1781,82 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                         </button>
                       )}
                     </div>
-                    {localProviders.map((p) => {
-                      const selected = p.id === selectedProviderId;
-                      const disc = matchLocalDiscovery(p, localDiscoveries);
-                      const isOnline = Boolean(disc?.online);
-                      const detectedCount = disc?.online ? disc.models.length : 0;
-                      const savedInDb = providers.some((sp) => sp.id === p.id);
-                      const ready = savedInDb && p.enabled;
-                      const displayCount = detectedCount > 0 ? detectedCount : p.models.length;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => handleSelectProvider(p)}
-                          className={`w-full px-3 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
-                            selected && !isMobile
-                              ? "bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
-                              : "text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
-                          }`}
-                        >
-                          <div className="min-w-0 flex items-center gap-2.5">
-                            <span
-                              title={
-                                isOnline
-                                  ? t("settings.ai.localOnlineStatus", {
-                                      count: detectedCount,
-                                    })
-                                  : ready
-                                  ? t("settings.ai.statusReady")
-                                  : t("settings.ai.statusLocalDisabled")
-                              }
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                isOnline || ready
-                                  ? "bg-light-success dark:bg-dark-success"
-                                  : "bg-light-outline-variant dark:bg-dark-outline-variant"
-                              }`}
-                            />
-                            <div className="min-w-0">
-                              <div
-                                className={`text-[13.5px] leading-[18px] truncate ${
-                                  selected && !isMobile ? "font-semibold" : "font-medium"
+                    <div className={isMobile ? "uo-mobile-inset-card overflow-hidden divide-y divide-light-outline-variant/80 dark:divide-dark-outline-variant/80" : "flex flex-col gap-0.5"}>
+                      {localProviders.map((p) => {
+                        const selected = p.id === selectedProviderId;
+                        const disc = matchLocalDiscovery(p, localDiscoveries);
+                        const isOnline = Boolean(disc?.online);
+                        const detectedCount = disc?.online ? disc.models.length : 0;
+                        const savedInDb = providers.some((sp) => sp.id === p.id);
+                        const ready = savedInDb && p.enabled;
+                        const displayCount = detectedCount > 0 ? detectedCount : p.models.length;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => handleSelectProvider(p)}
+                            className={`w-full text-left flex items-center justify-between gap-2 transition-colors ${
+                              isMobile
+                                ? "px-3.5 py-3 bg-transparent active:bg-light-surface-container/70 dark:active:bg-dark-surface-container/70"
+                                : selected
+                                ? "px-3 py-2 rounded-[8px] bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface"
+                                : "px-3 py-2 rounded-[8px] text-[#1F1F1F] dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low"
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-2.5">
+                              <span
+                                title={
+                                  isOnline
+                                    ? t("settings.ai.localOnlineStatus", {
+                                        count: detectedCount,
+                                      })
+                                    : ready
+                                    ? t("settings.ai.statusReady")
+                                    : t("settings.ai.statusLocalDisabled")
+                                }
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  isOnline || ready
+                                    ? "bg-light-success dark:bg-dark-success"
+                                    : "bg-light-outline-variant dark:bg-dark-outline-variant"
                                 }`}
-                              >
-                                {p.name}
-                              </div>
-                              <div className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
-                                {ready
-                                  ? t("common.enabled")
-                                  : isOnline
-                                  ? t("settings.ai.statusReady")
-                                  : t("settings.ai.statusLocalDisabled")}
+                              />
+                              <div className="min-w-0">
+                                <div
+                                  className={`text-[14px] sm:text-[13.5px] leading-[19px] truncate ${
+                                    selected && !isMobile ? "font-semibold" : "font-medium"
+                                  }`}
+                                >
+                                  {p.name}
+                                </div>
+                                <div className="text-[11.5px] sm:text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                                  {ready
+                                    ? t("common.enabled")
+                                    : isOnline
+                                    ? t("settings.ai.statusReady")
+                                    : t("settings.ai.statusLocalDisabled")}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                          {displayCount > 0 && (
-                            <span
-                              className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                                isOnline
-                                  ? "text-light-success dark:text-dark-success font-medium"
-                                  : "text-light-outline dark:text-dark-outline"
-                              }`}
-                            >
-                              {displayCount}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {displayCount > 0 && (
+                                <span
+                                  className={`font-mono text-[11.5px] tabular-nums shrink-0 ${
+                                    isOnline
+                                      ? "text-light-success dark:text-dark-success font-medium"
+                                      : "text-light-outline dark:text-dark-outline"
+                                  }`}
+                                >
+                                  {displayCount}
+                                </span>
+                              )}
+                              {isMobile && (
+                                <ChevronRight className="w-4 h-4 text-light-outline dark:text-dark-outline shrink-0" />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -1928,28 +1968,30 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                     : "bg-light-surface dark:bg-dark-background"
                 }`}
               >
-                {/* Sticky Detail Header */}
+                {/* Sticky Detail Header (compact status strip on mobile since top bar already shows provider name) */}
                 <div
-                  className={`px-5 sm:px-8 py-4 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+                  className={`px-4 sm:px-8 ${
                     isMobile
-                      ? "bg-[var(--uo-mobile-surface)]"
-                      : "bg-light-surface dark:bg-dark-background"
-                  }`}
+                      ? "py-2.5 bg-[var(--uo-mobile-surface)]"
+                      : "py-4 bg-light-surface dark:bg-dark-background"
+                  } border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-2.5 shrink-0`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <h2 className="text-[20px] leading-[26px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
-                      {draft.name.trim() || draft.id}
-                    </h2>
                     {!isMobile && (
-                      <button
-                        type="button"
-                        onClick={handleFocusRename}
-                        title={t("settings.ai.renameTooltip")}
-                        className="h-[26px] px-2.5 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:bg-light-surface-container dark:hover:bg-dark-surface-container text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
-                      >
-                        <Pencil className="w-3 h-3 shrink-0" />
-                        <span>{t("common.rename")}</span>
-                      </button>
+                      <>
+                        <h2 className="text-[20px] leading-[26px] font-semibold tracking-[-0.01em] text-light-on-surface dark:text-dark-on-surface truncate">
+                          {draft.name.trim() || draft.id}
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={handleFocusRename}
+                          title={t("settings.ai.renameTooltip")}
+                          className="h-[26px] px-2.5 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:bg-light-surface-container dark:hover:bg-dark-surface-container text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          <Pencil className="w-3 h-3 shrink-0" />
+                          <span>{t("common.rename")}</span>
+                        </button>
+                      </>
                     )}
                     <span className="px-2.5 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-mono text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
                       {protocolBadgeLabel(draft.protocol, t)}
@@ -2771,13 +2813,14 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                             </div>
                           ) : (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                              <div className="flex flex-col gap-1.5">
+                              <div className="flex flex-col gap-1.5 min-w-0">
                                 <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                                   {t("settings.ai.protocolLabel")}
                                 </label>
                                 <SettingsPillSelect<AiProtocol>
                                   value={draft.protocol}
                                   ariaLabel={t("settings.ai.protocolLabel")}
+                                  fullWidth={isMobile}
                                   minWidth={200}
                                   onChange={(nextProtocol) =>
                                     updateDraft({ protocol: nextProtocol })
@@ -2798,13 +2841,14 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                                   ]}
                                 />
                               </div>
-                              <div className="flex flex-col gap-1.5">
+                              <div className="flex flex-col gap-1.5 min-w-0">
                                 <label className="text-[12.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                                   {t("settings.ai.modeLabel")}
                                 </label>
                                 <SettingsPillSelect<"cloud" | "local">
                                   value={draft.mode === "local" ? "local" : "cloud"}
                                   ariaLabel={t("settings.ai.modeLabel")}
+                                  fullWidth={isMobile}
                                   minWidth={200}
                                   onChange={(nextMode) => updateDraft({ mode: nextMode })}
                                   options={[
@@ -2903,7 +2947,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                             {draft.headers.length > 0 && (
                               <div className="flex flex-col gap-2">
                                 {draft.headers.map((row) => (
-                                  <div key={row.id} className="flex items-center gap-2">
+                                  <div key={row.id} className="flex items-center gap-2 min-w-0">
                                     <input
                                       type="text"
                                       value={row.key}
@@ -2919,7 +2963,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                                           ? activeCliCatalog.configDirEnvVar
                                           : "Header Name"
                                       }
-                                      className={`w-2/5 font-mono text-[12.5px] ${inputClass}`}
+                                      className={`w-[38%] min-w-0 font-mono text-[12.5px] ${inputClass}`}
                                     />
                                     <input
                                       type="text"
@@ -2936,7 +2980,7 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                                           ? "/path/to/profile-dir"
                                           : "Header Value"
                                       }
-                                      className={`flex-1 font-mono text-[12.5px] ${inputClass}`}
+                                      className={`flex-1 min-w-0 font-mono text-[12.5px] ${inputClass}`}
                                     />
                                     <button
                                       type="button"
@@ -2995,10 +3039,10 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
         </div>
       ) : (
         <div
-          className={`flex-1 min-w-0 overflow-y-auto px-5 sm:px-8 lg:px-14 py-6 sm:py-9 ${
+          className={`flex-1 min-w-0 overflow-y-auto ${
             isMobile
-              ? "bg-transparent uo-mobile-dock-pad"
-              : "bg-light-surface dark:bg-dark-background"
+              ? "px-4 py-4 bg-transparent uo-mobile-dock-pad"
+              : "px-5 sm:px-8 lg:px-14 py-6 sm:py-9 bg-light-surface dark:bg-dark-background"
           }`}
         >
           <div className="w-full max-w-[780px] mx-auto pb-12">
@@ -3283,13 +3327,13 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                     </p>
 
                     <div className="mt-4 flex flex-col gap-3.5">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <input
                           type="text"
                           value={newDirInput}
                           onChange={(e) => setNewDirInput(e.target.value)}
                           placeholder={t("settings.storage.newDirPlaceholder")}
-                          className={`flex-1 font-mono text-[13px] ${inputClass}`}
+                          className={`flex-1 min-w-0 font-mono text-[13px] ${inputClass}`}
                         />
                         <SettingsPillButton onClick={() => void handlePickDataDir()}>
                           <FolderOpen className="w-3.5 h-3.5 shrink-0" />
@@ -3354,137 +3398,154 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
         </div>
       )}
 
-      {/* Lightweight Add Custom Provider Dialog */}
-      {addModalOpen && (
-        <div
-          onClick={() => setAddModalOpen(false)}
-          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center px-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={(e) => void handleCreateCustomProvider(e)}
-            style={{ backgroundColor: "var(--uo-bg-surface)" }}
-            className="w-full max-w-md rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl p-6 flex flex-col gap-4 animate-fade-slide"
+      {/* Lightweight Add Custom Provider Dialog (Portal Bottom Sheet on Mobile) */}
+      {addModalOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="uo-add-provider-title"
+            onClick={() => setAddModalOpen(false)}
+            className="fixed inset-0 z-[75] bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:px-4"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[17px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-                {t("settings.ai.modalTitle")}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(false)}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                {t("settings.ai.modalNameLabel")}
-              </label>
-              <input
-                autoFocus
-                type="text"
-                required
-                value={addForm.name}
-                onChange={(e) => setAddForm({ ...addForm, name: e.target.value })}
-                placeholder={t("settings.ai.modalNamePlaceholder")}
-                className={inputClass}
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {t("settings.ai.modalProtocolLabel")}
-                </label>
-                <SettingsPillSelect<AiProtocol>
-                  value={addForm.protocol}
-                  ariaLabel={t("settings.ai.modalProtocolLabel")}
-                  minWidth={160}
-                  onChange={(nextProtocol) =>
-                    setAddForm({ ...addForm, protocol: nextProtocol })
-                  }
-                  options={[
-                    {
-                      value: "openai_compatible",
-                      label: t("settings.ai.protocolOpenai"),
-                    },
-                    {
-                      value: "anthropic",
-                      label: t("settings.ai.protocolAnthropic"),
-                    },
-                    {
-                      value: "google",
-                      label: t("settings.ai.protocolGoogle"),
-                    },
-                  ]}
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => void handleCreateCustomProvider(e)}
+              style={{ backgroundColor: "var(--uo-bg-surface)" }}
+              className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border-t sm:border border-light-outline-variant dark:border-dark-outline-variant shadow-xl px-5 pt-2.5 sm:p-6 pb-[max(20px,env(safe-area-inset-bottom,0px))] sm:pb-6 max-h-[88dvh] overflow-y-auto flex flex-col gap-4 animate-fade-slide"
+            >
+              <div className="sm:hidden pb-0.5 flex justify-center shrink-0">
+                <span
+                  aria-hidden="true"
+                  className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
                 />
               </div>
-              <div className="flex flex-col gap-1.5">
+
+              <div className="flex items-center justify-between gap-3">
+                <h3
+                  id="uo-add-provider-title"
+                  className="text-[17px] font-semibold text-light-on-surface dark:text-dark-on-surface"
+                >
+                  {t("settings.ai.modalTitle")}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  aria-label={t("common.close")}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1.5 min-w-0">
                 <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {t("settings.ai.modeLabel")}
+                  {t("settings.ai.modalNameLabel")}
                 </label>
-                <SettingsPillSelect<"cloud" | "local">
-                  value={addForm.mode}
-                  ariaLabel={t("settings.ai.modeLabel")}
-                  minWidth={160}
-                  onChange={(mode) => {
-                    setAddForm({
-                      ...addForm,
-                      mode,
-                      baseUrl:
-                        mode === "local" && addForm.baseUrl === "https://api.openai.com/v1"
-                          ? "http://localhost:1234/v1"
-                          : addForm.baseUrl,
-                    });
-                  }}
-                  options={[
-                    {
-                      value: "cloud",
-                      label: t("settings.ai.modeCloud"),
-                    },
-                    {
-                      value: "local",
-                      label: t("settings.ai.modeLocalShort"),
-                    },
-                  ]}
+                <input
+                  autoFocus={!isMobile}
+                  type="text"
+                  required
+                  value={addForm.name}
+                  onChange={(e) => setAddForm({ ...addForm, name: e.target.value })}
+                  placeholder={t("settings.ai.modalNamePlaceholder")}
+                  className={`w-full min-w-0 ${inputClass}`}
                 />
               </div>
-            </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Base URL
-              </label>
-              <input
-                type="text"
-                required
-                value={addForm.baseUrl}
-                onChange={(e) => setAddForm({ ...addForm, baseUrl: e.target.value })}
-                placeholder="https://api.example.com/v1"
-                className={`font-mono ${inputClass}`}
-              />
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5 min-w-0">
+                  <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {t("settings.ai.modalProtocolLabel")}
+                  </label>
+                  <SettingsPillSelect<AiProtocol>
+                    value={addForm.protocol}
+                    ariaLabel={t("settings.ai.modalProtocolLabel")}
+                    fullWidth
+                    onChange={(nextProtocol) =>
+                      setAddForm({ ...addForm, protocol: nextProtocol })
+                    }
+                    options={[
+                      {
+                        value: "openai_compatible",
+                        label: t("settings.ai.protocolOpenai"),
+                      },
+                      {
+                        value: "anthropic",
+                        label: t("settings.ai.protocolAnthropic"),
+                      },
+                      {
+                        value: "google",
+                        label: t("settings.ai.protocolGoogle"),
+                      },
+                    ]}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5 min-w-0">
+                  <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {t("settings.ai.modeLabel")}
+                  </label>
+                  <SettingsPillSelect<"cloud" | "local">
+                    value={addForm.mode}
+                    ariaLabel={t("settings.ai.modeLabel")}
+                    fullWidth
+                    onChange={(mode) => {
+                      setAddForm({
+                        ...addForm,
+                        mode,
+                        baseUrl:
+                          mode === "local" && addForm.baseUrl === "https://api.openai.com/v1"
+                            ? "http://localhost:1234/v1"
+                            : addForm.baseUrl,
+                      });
+                    }}
+                    options={[
+                      {
+                        value: "cloud",
+                        label: t("settings.ai.modeCloud"),
+                      },
+                      {
+                        value: "local",
+                        label: t("settings.ai.modeLocalShort"),
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <SettingsPillButton onClick={() => setAddModalOpen(false)}>
-                {t("common.cancel")}
-              </SettingsPillButton>
-              <SettingsPillButton
-                type="submit"
-                variant="primary"
-                disabled={creatingCustom}
-              >
-                {creatingCustom
-                  ? t("settings.ai.modalCreating")
-                  : t("settings.ai.modalCreateBtn")}
-              </SettingsPillButton>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="flex flex-col gap-1.5 min-w-0">
+                <label className="text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Base URL
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={addForm.baseUrl}
+                  onChange={(e) => setAddForm({ ...addForm, baseUrl: e.target.value })}
+                  placeholder="https://api.example.com/v1"
+                  className={`w-full min-w-0 font-mono ${inputClass}`}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <SettingsPillButton onClick={() => setAddModalOpen(false)}>
+                  {t("common.cancel")}
+                </SettingsPillButton>
+                <SettingsPillButton
+                  type="submit"
+                  variant="primary"
+                  disabled={creatingCustom}
+                >
+                  {creatingCustom
+                    ? t("settings.ai.modalCreating")
+                    : t("settings.ai.modalCreateBtn")}
+                </SettingsPillButton>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
       {/* Remote Model Picker Modal */}
       {draft && (

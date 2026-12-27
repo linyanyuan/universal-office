@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertCircle, Globe, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { SettingsToggle } from "@/components/settings/SettingsPrimitives";
 import { useT } from "@/i18n";
@@ -26,7 +27,20 @@ export function RegistrySourcesModal({
   const [url, setUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open || typeof document === "undefined") return null;
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,16 +58,24 @@ export function RegistrySourcesModal({
     }
   };
 
-  return (
+  return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center px-4"
+      className="fixed inset-0 z-[75] bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:px-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{ backgroundColor: "var(--uo-bg-surface)" }}
-        className="w-full max-w-lg rounded-xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl p-5 flex flex-col gap-4 max-h-[85vh] overflow-y-auto"
+        className="w-full sm:max-w-lg rounded-t-2xl sm:rounded-xl border-t sm:border border-light-outline-variant dark:border-dark-outline-variant shadow-xl px-5 pt-2.5 sm:pt-5 pb-[max(20px,env(safe-area-inset-bottom,0px))] sm:pb-5 flex flex-col gap-4 max-h-[88dvh] overflow-y-auto animate-fade-slide"
       >
+        <div className="sm:hidden pb-1 flex justify-center shrink-0">
+          <span
+            aria-hidden="true"
+            className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+          />
+        </div>
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-[16px] font-semibold text-light-on-surface dark:text-dark-on-surface">
@@ -162,7 +184,7 @@ export function RegistrySourcesModal({
             <button
               type="submit"
               disabled={submitting || !url.trim()}
-              className="h-8 px-3.5 rounded-full bg-office-blue text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-45"
+              className="h-9 sm:h-8 px-4 sm:px-3.5 rounded-full bg-office-blue text-white text-[13px] sm:text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t("marketplace.addSourceBtn")}</span>
@@ -170,6 +192,7 @@ export function RegistrySourcesModal({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

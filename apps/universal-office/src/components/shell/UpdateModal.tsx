@@ -489,7 +489,7 @@ export function UpdateModal() {
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
           onClick={handleBackdropClick}
-          className="fixed inset-0 z-[70] bg-black/40 flex items-center justify-center px-4 py-6"
+          className="fixed inset-0 z-[70] bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:px-4 sm:py-6"
         >
           <motion.div
             role="dialog"
@@ -500,10 +500,18 @@ export function UpdateModal() {
             exit={{ opacity: 0, scale: 0.97, y: 4 }}
             transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] max-h-[calc(100dvh-32px)] rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl overflow-hidden flex flex-col"
+            className="w-full sm:max-w-[540px] max-h-[88dvh] sm:max-h-[calc(100dvh-32px)] rounded-t-2xl sm:rounded-xl bg-light-surface dark:bg-dark-surface border-t sm:border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl overflow-hidden flex flex-col pb-[env(safe-area-inset-bottom,0px)] sm:pb-0"
           >
+            {/* Mobile Sheet Handle */}
+            <div className="sm:hidden pt-2.5 pb-0.5 flex justify-center shrink-0">
+              <span
+                aria-hidden="true"
+                className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+              />
+            </div>
+
             {/* Header */}
-            <div className="px-6 pt-5 pb-4 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-start gap-3.5">
+            <div className="px-4 sm:px-6 pt-3.5 sm:pt-5 pb-3.5 sm:pb-4 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-start gap-3 sm:gap-3.5">
               <div className="w-10 h-10 rounded-md bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary flex items-center justify-center shrink-0 mt-0.5">
                 <ArrowUpCircle className="w-5 h-5" />
               </div>
@@ -567,7 +575,7 @@ export function UpdateModal() {
             </div>
 
             {/* Body: Release Notes */}
-            <div className="flex-1 min-h-0 max-h-[340px] overflow-y-auto px-6 py-4 selectable-text">
+            <div className="flex-1 min-h-0 max-h-[340px] overflow-y-auto px-4 sm:px-6 py-4 selectable-text">
               <div className="text-[11.5px] font-medium uppercase tracking-wide text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 mb-2.5">
                 {t("updater.releaseNotesTitle")}
               </div>
@@ -596,7 +604,7 @@ export function UpdateModal() {
             </div>
 
             {/* Footer: In-Place Checking / 3-State + Error Transition */}
-            <div className="px-6 py-4 border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/70 dark:bg-dark-surface-container-lowest/70">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/70 dark:bg-dark-surface-container-lowest/70">
               {isChecking ? (
                 <div className="flex items-center justify-end gap-2">
                   <button

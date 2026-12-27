@@ -12,7 +12,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useIsAndroid } from "@/hooks/useLayoutMode";
+import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT } from "@/i18n";
 import { isSafeColorLiteral } from "@/runtime/themeLoader";
 import { tauriBridge, type SystemFontInfo } from "@/services/tauriBridge";
@@ -252,7 +252,7 @@ function AccentPicker({
     const rect = trigger.getBoundingClientRect();
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
-    const width = Math.max(rect.width, 176);
+    const width = Math.min(Math.max(rect.width, 176), viewportW - 16);
     const left = Math.max(8, Math.min(rect.right - width, viewportW - width - 8));
     const estHeight = 200;
     const spaceBelow = viewportH - rect.bottom - 10;
@@ -268,7 +268,7 @@ function AccentPicker({
     if (!open) return;
     updatePosition();
 
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: Event) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
@@ -284,13 +284,13 @@ function AccentPicker({
 
     const handleReposition = () => updatePosition();
 
-    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", handleReposition);
     window.addEventListener("scroll", handleReposition, true);
 
     return () => {
-      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, true);
@@ -424,7 +424,7 @@ function FontPicker({
     const rect = trigger.getBoundingClientRect();
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
-    const width = Math.max(rect.width, 280);
+    const width = Math.min(Math.max(rect.width, 260), viewportW - 16);
     const left = Math.max(8, Math.min(rect.right - width, viewportW - width - 8));
     const spaceBelow = viewportH - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
@@ -455,7 +455,7 @@ function FontPicker({
       searchInputRef.current?.focus();
     });
 
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: Event) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
@@ -471,13 +471,13 @@ function FontPicker({
 
     const handleReposition = () => updatePosition();
 
-    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", handleReposition);
     window.addEventListener("scroll", handleReposition, true);
 
     return () => {
-      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, true);
@@ -549,7 +549,7 @@ function FontPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="h-[34px] w-[216px] pl-3.5 pr-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/60 dark:hover:border-dark-primary/60 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2 whitespace-nowrap transition-colors shrink-0"
+        className="h-[34px] w-[196px] max-w-[calc(100vw-136px)] sm:w-[216px] sm:max-w-none pl-3.5 pr-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-office-blue/60 dark:hover:border-dark-primary/60 focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2 whitespace-nowrap transition-colors shrink-0"
       >
         <span className="truncate" style={{ fontFamily: selectedFontStack }}>
           {selectedLabel}
@@ -718,6 +718,7 @@ function FontPicker({
 export function AppearanceSettingsSection() {
   const { t, locale } = useT();
   const isAndroid = useIsAndroid();
+  const isMobile = useLayoutMode() === "mobile";
 
   const preferences = useSettingsStore((s) => s.preferences);
   const resolvedTheme = useSettingsStore((s) => s.theme);
@@ -1100,7 +1101,7 @@ export function AppearanceSettingsSection() {
                       });
                     }}
                     className={`absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-office-blue dark:hover:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-opacity whitespace-nowrap shrink-0 ${
-                      active || isAndroid
+                      active || isMobile || isAndroid
                         ? "opacity-90"
                         : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                     }`}

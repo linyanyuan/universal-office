@@ -482,12 +482,30 @@ impl OfficeCore {
         self.plugins.install_local_preview(file_path)
     }
 
+    pub fn plugin_install_local_base64(
+        &self,
+        file_name: &str,
+        base64_data: &str,
+    ) -> AppResult<PluginInstallPreview> {
+        self.plugins
+            .install_local_base64_preview(file_name, base64_data)
+    }
+
     pub fn plugin_install_dir_preview(&self, dir_path: &Path) -> AppResult<PluginInstallPreview> {
         self.plugins.install_dir_preview(dir_path)
     }
 
     pub fn plugin_install_skill_md(&self, file_path: &Path) -> AppResult<PluginInstallPreview> {
         self.plugins.install_skill_md_preview(file_path)
+    }
+
+    pub fn plugin_install_skill_md_base64(
+        &self,
+        file_name: &str,
+        base64_data: &str,
+    ) -> AppResult<PluginInstallPreview> {
+        self.plugins
+            .install_skill_md_base64_preview(file_name, base64_data)
     }
 
     pub async fn plugin_fetch_registry(&self, url: &str) -> AppResult<RegistryFetchResult> {

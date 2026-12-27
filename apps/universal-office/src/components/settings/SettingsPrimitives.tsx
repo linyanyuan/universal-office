@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import { useLayoutMode } from "@/hooks/useLayoutMode";
 
 export function SettingsPageHeader({
   title,
@@ -18,6 +19,22 @@ export function SettingsPageHeader({
   subtitle?: string;
   action?: ReactNode;
 }) {
+  const isMobile = useLayoutMode() === "mobile";
+
+  if (isMobile) {
+    if (!subtitle && !action) return null;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-1">
+        {subtitle && (
+          <p className="text-[13px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant flex-1 min-w-[200px]">
+            {subtitle}
+          </p>
+        )}
+        {action && <div className="shrink-0">{action}</div>}
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
@@ -44,10 +61,11 @@ export function SettingsGroupHeading({
   first?: boolean;
   action?: ReactNode;
 }) {
+  const isMobile = useLayoutMode() === "mobile";
   return (
     <div
       className={`${
-        first ? "mt-7" : "mt-9"
+        first ? (isMobile ? "mt-3" : "mt-7") : isMobile ? "mt-7" : "mt-9"
       } pb-2.5 border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3`}
     >
       <h2 className="text-[14px] leading-[20px] font-semibold text-light-on-surface dark:text-dark-on-surface">
@@ -148,6 +166,7 @@ export function SettingsPillSelect<T extends string = string>({
   disabled = false,
   ariaLabel,
   minWidth = 148,
+  fullWidth = false,
 }: {
   value: T;
   onChange: (value: T) => void;
@@ -155,14 +174,16 @@ export function SettingsPillSelect<T extends string = string>({
   disabled?: boolean;
   ariaLabel?: string;
   minWidth?: number;
+  fullWidth?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{
     top: number;
     left: number;
     minWidth: number;
+    maxWidth: number;
     maxHeight: number;
-  }>({ top: 0, left: 0, minWidth: 168, maxHeight: 280 });
+  }>({ top: 0, left: 0, minWidth: 168, maxWidth: 300, maxHeight: 280 });
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -178,7 +199,11 @@ export function SettingsPillSelect<T extends string = string>({
     const rect = trigger.getBoundingClientRect();
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
-    const targetWidth = Math.max(rect.width, minWidth, 168);
+    const safeMaxWidth = Math.max(160, Math.min(340, viewportW - 16));
+    const targetWidth = Math.min(
+      safeMaxWidth,
+      Math.max(rect.width, fullWidth ? rect.width : minWidth, 168)
+    );
     const estHeight = Math.min(280, options.length * 36 + 14);
     const spaceBelow = viewportH - rect.bottom - 10;
     const spaceAbove = rect.top - 10;
@@ -193,15 +218,16 @@ export function SettingsPillSelect<T extends string = string>({
       top,
       left,
       minWidth: targetWidth,
+      maxWidth: safeMaxWidth,
       maxHeight,
     });
-  }, [minWidth, options.length]);
+  }, [fullWidth, minWidth, options.length]);
 
   useEffect(() => {
     if (!open) return;
     updatePosition();
 
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: Event) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
@@ -218,13 +244,13 @@ export function SettingsPillSelect<T extends string = string>({
 
     const handleReposition = () => updatePosition();
 
-    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", handleReposition);
     window.addEventListener("scroll", handleReposition, true);
 
     return () => {
-      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, true);
@@ -248,8 +274,12 @@ export function SettingsPillSelect<T extends string = string>({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        style={{ minWidth }}
-        className="h-[34px] max-w-[260px] px-3.5 rounded-full border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C] focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        style={fullWidth ? undefined : { minWidth: `min(${minWidth}px, 100%)` }}
+        className={`${
+          fullWidth
+            ? "w-full min-w-0 max-w-none h-[38px] sm:h-[34px] rounded-xl sm:rounded-full"
+            : "max-w-full sm:max-w-[260px] h-[34px] rounded-full shrink-0"
+        } px-3.5 border border-[#E2E2E2] dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface-container-low hover:border-[#C8C8CC] dark:hover:border-[#4B4F5C] focus:outline-none focus:border-office-blue dark:focus:border-dark-primary text-[13.5px] leading-[20px] text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-between gap-2.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <span className="truncate">{selectedOption?.label ?? ""}</span>
         <ChevronDown
@@ -271,10 +301,11 @@ export function SettingsPillSelect<T extends string = string>({
               top: menuPos.top,
               left: menuPos.left,
               minWidth: menuPos.minWidth,
+              maxWidth: menuPos.maxWidth,
               maxHeight: menuPos.maxHeight,
               backgroundColor: "var(--uo-bg-surface)",
             }}
-            className="z-[85] max-w-[300px] overflow-y-auto rounded-[12px] border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.12),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.48)] p-1.5 flex flex-col gap-0.5"
+            className="z-[85] overflow-y-auto rounded-[12px] border border-light-outline-variant dark:border-dark-outline-variant shadow-[0_10px_28px_rgba(15,23,42,0.12),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.48)] p-1.5 flex flex-col gap-0.5"
           >
             {options.map((opt) => {
               const active = opt.value === value;

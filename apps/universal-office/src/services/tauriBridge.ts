@@ -2019,6 +2019,16 @@ async function invokeOrFallback<T>(
 // Strongly-Typed Tauri Bridge API
 // ============================================================================
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x8000;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return btoa(chunks.join(""));
+}
+
 export const tauriBridge = {
   isTauri: isTauriRuntime,
 
@@ -2055,15 +2065,29 @@ export const tauriBridge = {
           description: `从本地包 ${filename} 解析的 Universal Office 插件包（浏览器预览模拟）。`,
           category: "其他",
           sizeLabel: "125 KB",
-          platforms: ["windows", "macos"],
+          platforms: ["windows", "macos", "android"],
           entry: { module: "ui/index.js" },
           permissions: ["storage:self", "ai:register-tools"],
         },
         sourceLabel: "local-uop",
-        warnings: ["当前运行在浏览器预览模式，仅模拟 .uop 清单解析与权限确认流程（真实安装请在桌面端执行）。"],
+        warnings: ["当前运行在浏览器预览模式，仅模拟 .uop 清单解析与权限确认流程（真实安装请在客户端执行）。"],
       };
     }
     return invoke<PluginInstallPreview>("plugin_install_local", { filePath });
+  },
+
+  async pluginInstallLocalBytes(
+    fileName: string,
+    bytes: Uint8Array
+  ): Promise<PluginInstallPreview> {
+    if (!isTauriRuntime()) {
+      return this.pluginInstallLocal(fileName);
+    }
+    const base64Data = uint8ArrayToBase64(bytes);
+    return invoke<PluginInstallPreview>("plugin_install_local_bytes", {
+      fileName,
+      base64Data,
+    });
   },
 
   async pluginInstallDirPreview(dirPath: string): Promise<PluginInstallPreview> {
@@ -2334,9 +2358,46 @@ export const tauriBridge = {
 
   async pluginInstallSkillMd(filePath: string): Promise<PluginInstallPreview> {
     if (!isTauriRuntime()) {
-      throw new Error("浏览器预览模式不支持直接导入 SKILL.md 文件，请在桌面客户端中操作。");
+      throw new Error("浏览器预览模式不支持直接导入 SKILL.md 文件，请在客户端中操作。");
     }
     return invoke<PluginInstallPreview>("plugin_install_skill_md", { filePath });
+  },
+
+  async pluginInstallSkillMdBytes(
+    fileName: string,
+    bytes: Uint8Array
+  ): Promise<PluginInstallPreview> {
+    if (!isTauriRuntime()) {
+      const slug =
+        fileName
+          .replace(/\.(md|markdown)$/i, "")
+          .replace(/[^a-z0-9-]/gi, "-")
+          .toLowerCase() || "local-skill";
+      return {
+        stagingId: `staging-skill-${Date.now()}`,
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        sizeBytes: bytes.byteLength,
+        manifest: {
+          schemaVersion: 1,
+          kind: "skill",
+          id: `com.local.skill.${slug}`,
+          name: fileName.replace(/\.(md|markdown)$/i, "") || "本地技能",
+          version: "1.0.0",
+          minHostVersion: "0.1.0",
+          description: `从本地文件 ${fileName} 导入的 AI 技能规范（浏览器预览模拟）。`,
+          category: "通用效率",
+          platforms: ["windows", "macos", "android"],
+          permissions: ["ai:register-skills"],
+        },
+        sourceLabel: "local-skill-md",
+        warnings: ["当前运行在浏览器预览模式，仅模拟 SKILL.md 导入预览。"],
+      };
+    }
+    const base64Data = uint8ArrayToBase64(bytes);
+    return invoke<PluginInstallPreview>("plugin_install_skill_md_bytes", {
+      fileName,
+      base64Data,
+    });
   },
 
   async pluginPublishPrepareSkill(

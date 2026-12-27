@@ -2,6 +2,7 @@ package com.uoffice.desktop
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -23,7 +24,7 @@ object ReminderStore {
   private const val KEY_REMINDERS_MAP = "reminders_by_plugin"
   private const val KEY_LAUNCH_TOKEN = "launch_token"
 
-  const val CHANNEL_ID = "uoffice_reminders"
+  const val CHANNEL_ID = "uoffice_reminders_v2"
   const val ACTION_FIRE_REMINDER = "com.uoffice.desktop.ACTION_FIRE_REMINDER"
   const val REMINDER_URI_SCHEME = "uoffice-reminder"
 
@@ -285,8 +286,10 @@ object ReminderStore {
       NotificationManager.IMPORTANCE_HIGH
     ).apply {
       description = "万能办公本地定时提醒与日程通知"
+      enableLights(true)
       enableVibration(true)
       setShowBadge(true)
+      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
     }
     nm.createNotificationChannel(channel)
   }
@@ -574,19 +577,48 @@ object ReminderStore {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
+    val effectiveBody = reminder.body?.takeIf { it.isNotBlank() } ?: reminder.title
+    val tickerText = if (effectiveBody == reminder.title) {
+      reminder.title
+    } else {
+      "${reminder.title} · $effectiveBody"
+    }
+
+    val publicNotification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_stat_reminder)
+      .setSubText("待办提醒")
+      .setContentTitle(reminder.title)
+      .setContentText(effectiveBody)
+      .setStyle(
+        NotificationCompat.BigTextStyle()
+          .setBigContentTitle(reminder.title)
+          .bigText(effectiveBody)
+      )
+      .setCategory(NotificationCompat.CATEGORY_REMINDER)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setAutoCancel(true)
+      .build()
+
     val builder = NotificationCompat.Builder(appCtx, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_reminder)
+      .setSubText("待办提醒")
+      .setTicker(tickerText)
       .setContentTitle(reminder.title)
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setContentText(effectiveBody)
+      .setStyle(
+        NotificationCompat.BigTextStyle()
+          .setBigContentTitle(reminder.title)
+          .bigText(effectiveBody)
+      )
+      .setWhen(System.currentTimeMillis())
+      .setShowWhen(true)
+      .setPriority(NotificationCompat.PRIORITY_MAX)
       .setCategory(NotificationCompat.CATEGORY_REMINDER)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setPublicVersion(publicNotification)
       .setAutoCancel(true)
       .setDefaults(NotificationCompat.DEFAULT_ALL)
       .setContentIntent(contentIntent)
-
-    if (!reminder.body.isNullOrBlank()) {
-      builder.setContentText(reminder.body)
-      builder.setStyle(NotificationCompat.BigTextStyle().bigText(reminder.body))
-    }
 
     try {
       NotificationManagerCompat.from(appCtx).notify(notifId, builder.build())
@@ -641,6 +673,31 @@ object ReminderStore {
     }
 
     if (canExact) {
+      // Prefer setAlarmClock() on Android 5+ so reminders penetrate Doze mode and aggressive
+      // Chinese OEM background throttling (HyperOS/MIUI, HarmonyOS, ColorOS, OriginOS) on exact time.
+      val showIntent = Intent(context, MainActivity::class.java).apply {
+        action = Intent.ACTION_MAIN
+        addCategory(Intent.CATEGORY_LAUNCHER)
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+      val showPi = PendingIntent.getActivity(
+        context,
+        requestCode(reminder.pluginId, "show::${reminder.id}"),
+        showIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+      try {
+        val info = AlarmManager.AlarmClockInfo(triggerAtMs, showPi)
+        alarmManager.setAlarmClock(info, pi)
+        return true
+      } catch (_: SecurityException) {
+        // Fall back to setExactAndAllowWhileIdle below
+      } catch (_: IllegalStateException) {
+        return false
+      } catch (_: Throwable) {
+        // Fall back to setExactAndAllowWhileIdle below
+      }
+
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         try {
           alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)

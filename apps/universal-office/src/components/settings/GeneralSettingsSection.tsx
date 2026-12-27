@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Info, Loader2, RefreshCw, RotateCcw, Upload } from "lucide-react";
-import { useIsAndroid } from "@/hooks/useLayoutMode";
+import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey, type LocalePreference } from "@/i18n";
 import type {
   CloseBehavior,
@@ -43,6 +43,7 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 export function GeneralSettingsSection() {
   const { t, locale } = useT();
   const isAndroid = useIsAndroid();
+  const isMobile = useLayoutMode() === "mobile";
 
   const preferences = useSettingsStore((s) => s.preferences);
   const localePreference = useSettingsStore((s) => s.localePreference);
@@ -548,19 +549,21 @@ export function GeneralSettingsSection() {
           </SettingsRow>
         )}
 
-        {/* AI Copilot on Startup */}
-        <SettingsRow
-          title={t("settings.general.copilotStartupLabel")}
-          description={t("settings.general.copilotStartupDesc")}
-        >
-          <SettingsPillSelect<CopilotStartupMode>
-            value={preferences.copilotStartup}
-            onChange={(copilotStartup) => updatePreferences({ copilotStartup })}
-            options={copilotStartupOptions}
-            ariaLabel={t("settings.general.copilotStartupLabel")}
-            minWidth={172}
-          />
-        </SettingsRow>
+        {/* AI Copilot on Startup (Desktop split-pane only) */}
+        {!isMobile && (
+          <SettingsRow
+            title={t("settings.general.copilotStartupLabel")}
+            description={t("settings.general.copilotStartupDesc")}
+          >
+            <SettingsPillSelect<CopilotStartupMode>
+              value={preferences.copilotStartup}
+              onChange={(copilotStartup) => updatePreferences({ copilotStartup })}
+              options={copilotStartupOptions}
+              ariaLabel={t("settings.general.copilotStartupLabel")}
+              minWidth={172}
+            />
+          </SettingsRow>
+        )}
 
         {/* AI Message Send Shortcut */}
         <SettingsRow
@@ -738,7 +741,7 @@ export function GeneralSettingsSection() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".json,application/json"
+              accept={isAndroid ? "*/*" : ".json,application/json"}
               onChange={(e) => void handleImportFileChange(e)}
               className="hidden"
             />

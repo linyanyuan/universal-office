@@ -819,7 +819,7 @@ export function FeedbackSettingsSection() {
     : t("settings.feedback.logsEmpty");
 
   const pillInputClass =
-    "h-[34px] w-full sm:w-[260px] px-3.5 rounded-full bg-light-surface dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[13.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors";
+    "h-[36px] sm:h-[34px] w-full sm:w-[260px] max-w-full px-3.5 rounded-full bg-light-surface dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[13.5px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-office-blue dark:focus:border-dark-primary transition-colors";
 
   return (
     <div className="flex flex-col">
@@ -960,14 +960,16 @@ export function FeedbackSettingsSection() {
                 title={t("settings.feedback.sdkRefLabel")}
                 description={t("settings.feedback.sdkRefDesc")}
               >
-                <input
-                  type="text"
-                  maxLength={120}
-                  value={sdkRef}
-                  onChange={(e) => setSdkRef(e.target.value)}
-                  placeholder={t("settings.feedback.sdkRefPlaceholder")}
-                  className={pillInputClass}
-                />
+                <div className="w-[min(100vw-32px,320px)] sm:w-auto">
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={sdkRef}
+                    onChange={(e) => setSdkRef(e.target.value)}
+                    placeholder={t("settings.feedback.sdkRefPlaceholder")}
+                    className={pillInputClass}
+                  />
+                </div>
               </SettingsRow>
             )}
 
@@ -1092,14 +1094,16 @@ export function FeedbackSettingsSection() {
               title={t("settings.feedback.contactLabel")}
               description={t("settings.feedback.contactDesc")}
             >
-              <input
-                type="text"
-                maxLength={120}
-                value={contact}
-                onChange={(e) => setContact(e.target.value)}
-                placeholder={t("settings.feedback.contactPlaceholder")}
-                className={pillInputClass}
-              />
+              <div className="w-[min(100vw-32px,320px)] sm:w-auto">
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={contact}
+                  onChange={(e) => setContact(e.target.value)}
+                  placeholder={t("settings.feedback.contactPlaceholder")}
+                  className={pillInputClass}
+                />
+              </div>
             </SettingsRow>
           </div>
 
@@ -1327,13 +1331,14 @@ export function FeedbackSettingsSection() {
                   <SettingsPillButton
                     disabled={loadingLogs}
                     onClick={() => void loadDiagnosticLogs()}
+                    title={t("settings.feedback.modalRefreshBtn")}
                   >
                     <RefreshCw
                       className={`w-3.5 h-3.5 shrink-0 ${
                         loadingLogs ? "animate-spin" : ""
                       }`}
                     />
-                    <span>{t("settings.feedback.modalRefreshBtn")}</span>
+                    <span className="hidden sm:inline">{t("settings.feedback.modalRefreshBtn")}</span>
                   </SettingsPillButton>
                   <button
                     type="button"

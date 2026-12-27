@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   AlertTriangle,
@@ -270,6 +271,9 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   const mobileSearchRef = useRef<HTMLInputElement | null>(null);
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
+  const uopFileInputRef = useRef<HTMLInputElement | null>(null);
+  const skillMdFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingFileInputModeRef = useRef<"import" | "dev-test">("import");
   const activeNavRef = useRef<NavView>(activeNav);
 
   useEffect(() => {
@@ -567,6 +571,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   };
 
   const openDevTestFromLocalUop = async (explicitFilePath?: string) => {
+    if (!explicitFilePath && isAndroid) {
+      pendingFileInputModeRef.current = "dev-test";
+      uopFileInputRef.current?.click();
+      return;
+    }
     try {
       setImporting(true);
       setImportContext("dev-test");
@@ -599,6 +608,94 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
     } catch (err) {
       setImportContext("import");
       setPendingDevTestMeta(null);
+      addToast(
+        t("marketplace.toastParseFailed", {
+          reason: extractErrorMessage(err),
+        }),
+        "error"
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleUopFileInputChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const mode = pendingFileInputModeRef.current;
+    pendingFileInputModeRef.current = "import";
+
+    if (!file.name.toLowerCase().endsWith(".uop")) {
+      addToast(t("marketplace.invalidUopExt"), "warning");
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      addToast(t("marketplace.uopTooLarge"), "error");
+      return;
+    }
+
+    try {
+      setImporting(true);
+      setImportContext(mode);
+      setPendingDevTestMeta(null);
+      const buffer = await file.arrayBuffer();
+      const preview = await tauriBridge.pluginInstallLocalBytes(
+        file.name,
+        new Uint8Array(buffer)
+      );
+      if (mode === "dev-test") {
+        setPendingDevTestMeta({
+          filePath: file.name,
+          fileName: file.name,
+          ready: true,
+          checks: [],
+        });
+      }
+      showInstallPreview(preview);
+    } catch (err) {
+      setImportContext("import");
+      setPendingDevTestMeta(null);
+      addToast(
+        t("marketplace.toastParseFailed", {
+          reason: extractErrorMessage(err),
+        }),
+        "error"
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleSkillMdFileInputChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith(".md") && !lower.endsWith(".markdown")) {
+      addToast(t("marketplace.invalidSkillMdExt"), "warning");
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      addToast(t("marketplace.skillMdTooLarge"), "error");
+      return;
+    }
+
+    try {
+      setImporting(true);
+      setImportContext("import");
+      setPendingDevTestMeta(null);
+      const buffer = await file.arrayBuffer();
+      const preview = await tauriBridge.pluginInstallSkillMdBytes(
+        file.name,
+        new Uint8Array(buffer)
+      );
+      showInstallPreview(preview);
+    } catch (err) {
       addToast(
         t("marketplace.toastParseFailed", {
           reason: extractErrorMessage(err),
@@ -1045,6 +1142,11 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   };
 
   const handlePickLocalUop = async () => {
+    if (isAndroid) {
+      pendingFileInputModeRef.current = "import";
+      uopFileInputRef.current?.click();
+      return;
+    }
     try {
       setImporting(true);
       setImportContext("import");
@@ -1066,6 +1168,10 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   };
 
   const handlePickLocalSkillMd = async () => {
+    if (isAndroid) {
+      skillMdFileInputRef.current?.click();
+      return;
+    }
     try {
       setImporting(true);
       setImportContext("import");
@@ -1466,6 +1572,24 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
           : "flex-col lg:flex-row bg-light-surface dark:bg-dark-surface"
       }`}
     >
+      {/* Hidden file inputs for Android / WebView local .uop & SKILL.md import.
+          IMPORTANT: Always use a wildcard accept on Android so RustWebChromeClient.getValidTypes()
+          does not throw ArrayIndexOutOfBoundsException on unknown extensions like ".uop". */}
+      <input
+        ref={uopFileInputRef}
+        type="file"
+        accept={isAndroid ? "*/*" : ".uop"}
+        onChange={(e) => void handleUopFileInputChange(e)}
+        className="hidden"
+      />
+      <input
+        ref={skillMdFileInputRef}
+        type="file"
+        accept={isAndroid ? "*/*" : ".md,.markdown,text/markdown,text/plain"}
+        onChange={(e) => void handleSkillMdFileInputChange(e)}
+        className="hidden"
+      />
+
       {/* Native Drag-Drop Overlay */}
       {dragOverlayKind && (
         <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-office-blue bg-light-secondary-container/90 dark:bg-dark-secondary-container/90 flex flex-col items-center justify-center gap-2">
@@ -1860,20 +1984,18 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
           ) : activeNav === "import" ? (
             <div className="max-w-[940px] mx-auto w-full flex flex-col gap-5 pb-10">
               <header>
-                <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
-                  {t("marketplace.navImport")}
-                </h1>
-                <p className="mt-1 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {!isMobile && (
+                  <h1 className="text-[24px] leading-[30px] font-semibold tracking-[-0.02em] text-light-on-surface dark:text-dark-on-surface">
+                    {t("marketplace.navImport")}
+                  </h1>
+                )}
+                <p className={`${isMobile ? "" : "mt-1"} text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant`}>
                   {t("marketplace.importSubtitle")}
                 </p>
               </header>
 
-              {/* 1. Local .uop File / Drag-and-Drop */}
-              <div
-                className={`p-6 rounded-2xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/45 dark:bg-dark-surface-container-low/45 flex flex-col items-center text-center gap-2.5 ${
-                  isAndroid ? "opacity-75" : ""
-                }`}
-              >
+              {/* 1. Local .uop File / Drag-and-Drop (Works on Desktop & Android) */}
+              <div className="p-5 sm:p-6 rounded-2xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/45 dark:bg-dark-surface-container-low/45 flex flex-col items-center text-center gap-2.5">
                 <div className="w-11 h-11 rounded-2xl bg-office-blue/[0.08] dark:bg-dark-primary/15 flex items-center justify-center text-office-blue dark:text-dark-primary">
                   <PackagePlus className="w-5 h-5" />
                 </div>
@@ -1881,20 +2003,15 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                   <h3 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
                     {t("marketplace.importCardTitle")}
                   </h3>
-                  {isAndroid && (
-                    <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[10.5px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                      {t("settings.sync.desktopOnlyBadge")}
-                    </span>
-                  )}
                 </div>
                 <p className="text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-lg">
-                  {isAndroid
-                    ? t("marketplace.androidImportUnsupported")
+                  {isAndroid || isMobile
+                    ? t("marketplace.androidImportDesc")
                     : t("marketplace.importDropDesc")}
                 </p>
                 <button
                   type="button"
-                  disabled={importing || isAndroid}
+                  disabled={importing}
                   onClick={() => void handlePickLocalUop()}
                   className="mt-1 h-9 px-4 rounded-full bg-office-blue text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
                 >
@@ -1912,12 +2029,12 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               </div>
 
               {/* 2. Import Single SKILL.md File */}
-              <div className="p-5 rounded-2xl border border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-4 flex-wrap">
+              <div className="p-4 sm:p-5 rounded-2xl border border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface dark:bg-dark-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-xl bg-office-blue/[0.08] dark:bg-dark-primary/15 flex items-center justify-center text-office-blue dark:text-dark-primary shrink-0">
                     <FileCode2 className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-[14.5px] font-semibold text-light-on-surface dark:text-dark-on-surface">
                         {locale === "en-US"
@@ -1928,7 +2045,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                         {locale === "en-US" ? "Zero Code" : "零代码"}
                       </span>
                     </div>
-                    <p className="text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                    <p className="text-[12.5px] leading-[19px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
                       {locale === "en-US"
                         ? "Select or drag any standalone SKILL.md guideline to mount directly into AI Copilot without building a plugin."
                         : "选择或直接拖入单个 SKILL.md 规范文件，无需打包即可一键挂载至 AI 副驾。"}
@@ -1937,9 +2054,9 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 </div>
                 <button
                   type="button"
-                  disabled={importing || isAndroid}
+                  disabled={importing}
                   onClick={() => void handlePickLocalSkillMd()}
-                  className="h-8 px-3.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-office-blue hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+                  className="self-end sm:self-center h-8 px-3.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-[12.5px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-office-blue hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
                   {t("marketplace.importSkillMdBtn")}
                 </button>
@@ -2425,7 +2542,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                   {activeNav === "skills" && (
                     <button
                       type="button"
-                      disabled={importing || isAndroid}
+                      disabled={importing}
                       onClick={() => void handlePickLocalSkillMd()}
                       className="h-8 px-3 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:border-office-blue/70 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45 transition-colors"
                     >
@@ -2630,17 +2747,27 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         </div>
       )}
 
-      {/* Unified Install / Upgrade Permission Confirmation Modal */}
-      {importPreview && (
-        <div
-          onClick={closeInstallPreview}
-          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center px-4"
-        >
+      {/* Unified Install / Upgrade Permission Confirmation Modal (Bottom Sheet on Mobile) */}
+      {importPreview &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            style={{ backgroundColor: "var(--uo-bg-surface)" }}
-            className="w-full max-w-md p-5 rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant shadow-xl flex flex-col gap-3.5 max-h-[85vh] overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            onClick={closeInstallPreview}
+            className="fixed inset-0 z-[75] bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:px-4"
           >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ backgroundColor: "var(--uo-bg-surface)" }}
+              className="w-full sm:max-w-md px-5 pt-2.5 sm:pt-5 pb-[max(20px,env(safe-area-inset-bottom,0px))] sm:pb-5 rounded-t-2xl sm:rounded-2xl border-t sm:border border-light-outline-variant dark:border-dark-outline-variant shadow-xl flex flex-col gap-3.5 max-h-[88dvh] overflow-y-auto animate-fade-slide"
+            >
+              <div className="sm:hidden pb-1 flex justify-center shrink-0">
+                <span
+                  aria-hidden="true"
+                  className="w-9 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant"
+                />
+              </div>
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-3 min-w-0">
                 <MarketplaceIcon
@@ -2836,7 +2963,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               <button
                 type="button"
                 onClick={closeInstallPreview}
-                className="h-8 px-3.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] whitespace-nowrap shrink-0"
+                className="h-9 sm:h-8 px-4 sm:px-3.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant text-[13px] sm:text-[12.5px] whitespace-nowrap shrink-0"
               >
                 {t("common.cancel")}
               </button>
@@ -2844,7 +2971,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                 type="button"
                 disabled={importing}
                 onClick={() => void handleConfirmImport()}
-                className="h-8 px-4 rounded-full bg-office-blue text-white text-[12.5px] font-medium whitespace-nowrap shrink-0 hover:opacity-90 disabled:opacity-50"
+                className="h-9 sm:h-8 px-4 rounded-full bg-office-blue text-white text-[13px] sm:text-[12.5px] font-medium whitespace-nowrap shrink-0 hover:opacity-90 disabled:opacity-50"
               >
                 {isImportSkillPreview
                   ? t("marketplace.skillAddBtn")
@@ -2852,7 +2979,8 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Registry Sources Manager Modal */}

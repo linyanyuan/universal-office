@@ -63,6 +63,15 @@ pub fn plugin_install_local(
 }
 
 #[tauri::command]
+pub fn plugin_install_local_bytes(
+    core: State<'_, OfficeCore>,
+    file_name: String,
+    base64_data: String,
+) -> AppResult<PluginInstallPreview> {
+    core.plugin_install_local_base64(&file_name, &base64_data)
+}
+
+#[tauri::command]
 pub fn plugin_install_dir_preview(
     core: State<'_, OfficeCore>,
     dir_path: String,
@@ -93,6 +102,15 @@ pub fn plugin_install_skill_md(
     file_path: String,
 ) -> AppResult<PluginInstallPreview> {
     core.plugin_install_skill_md(&PathBuf::from(file_path))
+}
+
+#[tauri::command]
+pub fn plugin_install_skill_md_bytes(
+    core: State<'_, OfficeCore>,
+    file_name: String,
+    base64_data: String,
+) -> AppResult<PluginInstallPreview> {
+    core.plugin_install_skill_md_base64(&file_name, &base64_data)
 }
 
 #[tauri::command]

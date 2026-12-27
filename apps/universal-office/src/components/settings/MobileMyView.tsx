@@ -380,15 +380,22 @@ export function MobileMyView() {
               <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">
                 {t("mobile.mySurfaceTheme")}
               </span>
-              {hasCustomTheme && (
-                <button
-                  type="button"
-                  onClick={() => setMobileSettingsSection("appearance")}
-                  className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11px] font-medium whitespace-nowrap shrink-0"
-                >
-                  {t("mobile.myCustomThemeActive")}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setMobileSettingsSection("appearance")}
+                className={`inline-flex items-center gap-0.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-opacity active:opacity-75 ${
+                  hasCustomTheme
+                    ? "px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary text-[11px]"
+                    : "text-office-blue dark:text-dark-primary"
+                }`}
+              >
+                <span>
+                  {hasCustomTheme
+                    ? t("mobile.myCustomThemeActive")
+                    : t("mobile.myMoreAppearance")}
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
             </div>
             <div
               role="group"

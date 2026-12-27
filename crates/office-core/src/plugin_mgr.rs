@@ -4,6 +4,7 @@ use std::io::{self, Cursor, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use chrono::Utc;
 use futures_util::StreamExt;
 use rusqlite::{params, OptionalExtension};
@@ -247,6 +248,78 @@ impl PluginManager {
             Some("local-uop".to_string()),
             Vec::new(),
         )
+    }
+
+    pub fn install_local_bytes_preview(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> AppResult<PluginInstallPreview> {
+        let trimmed_name = file_name.trim();
+        let lower_name = trimmed_name.to_ascii_lowercase();
+        if !trimmed_name.is_empty() && !lower_name.ends_with(".uop") {
+            return Err(AppError::Validation(
+                "仅支持导入 .uop 格式的扩展安装包".into(),
+            ));
+        }
+        if bytes.is_empty() {
+            return Err(AppError::Validation("所选 .uop 文件为空".into()));
+        }
+        if bytes.len() > MAX_REMOTE_UOP_BYTES {
+            return Err(AppError::Validation(format!(
+                ".uop 文件体积超过 {} MB 上限",
+                MAX_REMOTE_UOP_BYTES / (1024 * 1024)
+            )));
+        }
+        if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
+            return Err(AppError::Validation(
+                "所选文件不是有效的 .uop 压缩包（文件头校验失败）".into(),
+            ));
+        }
+
+        let staging_dir = self.storage.app_data_dir().join("staging");
+        fs::create_dir_all(&staging_dir)?;
+        let temp_uop_path = staging_dir.join(format!("local-{}.uop", Uuid::new_v4()));
+        if let Err(err) = fs::write(&temp_uop_path, bytes) {
+            let _ = fs::remove_file(&temp_uop_path);
+            return Err(err.into());
+        }
+
+        match self.install_local_preview_with_meta(
+            &temp_uop_path,
+            true,
+            Some("local-uop".to_string()),
+            Vec::new(),
+        ) {
+            Ok(preview) => Ok(preview),
+            Err(err) => {
+                let _ = fs::remove_file(&temp_uop_path);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn install_local_base64_preview(
+        &self,
+        file_name: &str,
+        base64_data: &str,
+    ) -> AppResult<PluginInstallPreview> {
+        let trimmed = base64_data.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("所选 .uop 文件为空".into()));
+        }
+        // Reject oversized base64 payloads before decoding (~4/3 expansion + padding)
+        let max_b64_len = (MAX_REMOTE_UOP_BYTES / 3 + 2) * 4;
+        if trimmed.len() > max_b64_len {
+            return Err(AppError::Validation(format!(
+                ".uop 文件体积超过 {} MB 上限",
+                MAX_REMOTE_UOP_BYTES / (1024 * 1024)
+            )));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .map_err(|_| AppError::Validation("无法解析 .uop 文件内容（Base64 编码无效）".into()))?;
+        self.install_local_bytes_preview(file_name, &bytes)
     }
 
     fn install_local_preview_with_meta(
@@ -565,30 +638,89 @@ impl PluginManager {
         }
 
         let raw_bytes = fs::read(md_path)?;
-        if raw_bytes.len() > MAX_SKILL_MD_BYTES {
-            return Err(AppError::Validation(
-                "SKILL.md 文件体积超过 512 KB 上限".into(),
-            ));
-        }
-        let raw_content = String::from_utf8(raw_bytes)
-            .map_err(|_| AppError::Validation("SKILL.md 必须是有效的 UTF-8 文本文件".into()))?;
-
-        let (fm_name, fm_desc) = parse_skill_frontmatter(&raw_content);
         let file_stem = md_path
             .file_stem()
             .and_then(|s| s.to_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("skill");
+        let parent_name = md_path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        self.install_skill_md_content_preview(file_stem, parent_name, &raw_bytes)
+    }
+
+    pub fn install_skill_md_bytes_preview(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> AppResult<PluginInstallPreview> {
+        let base_name = file_name
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let lower = base_name.to_ascii_lowercase();
+        if !lower.ends_with(".md") && !lower.ends_with(".markdown") {
+            return Err(AppError::Validation(
+                "仅支持导入 .md 或 .markdown 格式的 SKILL.md 文件".into(),
+            ));
+        }
+        let stem = Path::new(base_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("skill");
+        self.install_skill_md_content_preview(stem, None, bytes)
+    }
+
+    pub fn install_skill_md_base64_preview(
+        &self,
+        file_name: &str,
+        base64_data: &str,
+    ) -> AppResult<PluginInstallPreview> {
+        let trimmed = base64_data.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("所选 SKILL.md 文件为空".into()));
+        }
+        let max_b64_len = (MAX_SKILL_MD_BYTES / 3 + 2) * 4;
+        if trimmed.len() > max_b64_len {
+            return Err(AppError::Validation(
+                "SKILL.md 文件体积超过 512 KB 上限".into(),
+            ));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .map_err(|_| AppError::Validation("无法解析 SKILL.md 文件内容（Base64 编码无效）".into()))?;
+        self.install_skill_md_bytes_preview(file_name, &bytes)
+    }
+
+    fn install_skill_md_content_preview(
+        &self,
+        file_stem: &str,
+        parent_name: Option<&str>,
+        raw_bytes: &[u8],
+    ) -> AppResult<PluginInstallPreview> {
+        if raw_bytes.is_empty() {
+            return Err(AppError::Validation("所选 SKILL.md 文件为空".into()));
+        }
+        if raw_bytes.len() > MAX_SKILL_MD_BYTES {
+            return Err(AppError::Validation(
+                "SKILL.md 文件体积超过 512 KB 上限".into(),
+            ));
+        }
+        let raw_content = String::from_utf8(raw_bytes.to_vec())
+            .map_err(|_| AppError::Validation("SKILL.md 必须是有效的 UTF-8 文本文件".into()))?;
+
+        let (fm_name, fm_desc) = parse_skill_frontmatter(&raw_content);
         let fallback_name = if file_stem.eq_ignore_ascii_case("skill") {
-            md_path
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("skill")
-                .to_string()
+            parent_name.unwrap_or("skill").to_string()
         } else {
             file_stem.to_string()
         };
@@ -3378,6 +3510,73 @@ mod tests {
             .starts_with("com.local.skill.skill-"));
         assert_eq!(preview2.skills.len(), 1);
         mgr.cancel_staging(&preview2.staging_id).unwrap();
+    }
+
+    #[test]
+    fn install_local_and_skill_md_base64_preview_work_for_mobile_import() {
+        let ws = TempPluginTestDir::new("mobile-bytes-import");
+        let storage = Arc::new(Storage::new(ws.0.join("app-data")).unwrap());
+        let files = Arc::new(FileRegistry::new());
+        let mgr = PluginManager::new(storage, files);
+
+        // 1. Valid .uop package via base64
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zip.start_file("manifest.json", opts).unwrap();
+            zip.write_all(
+                br#"{
+                    "schemaVersion": 1,
+                    "id": "com.test.mobile-uop",
+                    "name": "Mobile Test Plugin",
+                    "version": "1.0.0",
+                    "minHostVersion": "0.1.0",
+                    "description": "Mobile side-loaded plugin",
+                    "entry": { "module": "ui/index.js" },
+                    "permissions": ["storage:self"]
+                }"#,
+            )
+            .unwrap();
+            zip.start_file("ui/index.js", opts).unwrap();
+            zip.write_all(b"export default {};").unwrap();
+            zip.finish().unwrap();
+        }
+        let uop_b64 = base64::engine::general_purpose::STANDARD.encode(cursor.into_inner());
+        let preview = mgr
+            .install_local_base64_preview("mobile-test.uop", &uop_b64)
+            .unwrap();
+        assert_eq!(preview.manifest["id"], "com.test.mobile-uop");
+        assert_eq!(preview.source_label.as_deref(), Some("local-uop"));
+        let rec = mgr
+            .confirm_install(&preview.staging_id, vec!["storage:self".into()])
+            .unwrap();
+        assert_eq!(rec.plugin_id, "com.test.mobile-uop");
+
+        // 2. Reject invalid extension and non-zip payload
+        assert!(mgr
+            .install_local_base64_preview("wrong.txt", &uop_b64)
+            .is_err());
+        let bad_b64 = base64::engine::general_purpose::STANDARD.encode(b"not a zip archive");
+        assert!(mgr
+            .install_local_base64_preview("bad.uop", &bad_b64)
+            .is_err());
+
+        // 3. Valid SKILL.md via base64
+        let md_b64 = base64::engine::general_purpose::STANDARD.encode(
+            "---\nname: Mobile Helper\ndescription: Helps test on Android\n---\n# Guide\nBe concise.",
+        );
+        let skill_preview = mgr
+            .install_skill_md_base64_preview("mobile-helper.md", &md_b64)
+            .unwrap();
+        assert_eq!(skill_preview.manifest["kind"], "skill");
+        assert_eq!(skill_preview.manifest["id"], "com.local.skill.mobile-helper");
+        mgr.cancel_staging(&skill_preview.staging_id).unwrap();
+
+        // 4. Reject non-markdown extension
+        assert!(mgr
+            .install_skill_md_base64_preview("readme.txt", &md_b64)
+            .is_err());
     }
 
     #[test]
