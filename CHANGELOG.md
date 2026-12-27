@@ -5,6 +5,25 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-27
+
+### Added
+- **Android Native Local Scheduled Reminders (`notifications:schedule`)**:
+  - Added an offline system-level local reminder contract for to-do and schedule plugins across Plugin SDK, Manifest Schema, CLI allowlist, bilingual permission descriptions, and `OfficeCore` authorization checks, automatically clearing scheduled alarms and active notifications when plugins are disabled, uninstalled, or downgraded.
+  - Implemented Android native alarm scheduling via `AlarmManager.setAlarmClock` + `WAKE_LOCK` + `ReminderReceiver` + boot/timezone `ReminderBootReceiver` (`ReminderStore.kt`, `AndroidSystemPlugin.kt`, `android_bridge.rs`), with Android 13–16 `POST_NOTIFICATIONS` / channel / `SCHEDULE_EXACT_ALARM` guidance, `VISIBILITY_PUBLIC` + `setPublicVersion` + `BigTextStyle` lockscreen notification rendering, and cryptographically signed deep-link navigation into target plugin views.
+- **Mobile & Android Local Extension Import (`.uop` & `SKILL.md`)**:
+  - Added Rust/Tauri byte-stream staging commands (`plugin_install_local_bytes`, `plugin_install_skill_md_bytes`) with extension, size, ZIP magic, manifest, and SHA-256 verification.
+  - Unlocked local `.uop` package import, standalone `SKILL.md` import, and Developer Hub `.uop` testing on Android using WebView-safe wildcard file selection so developers can sideload and test mobile plugin adaptations directly on phones.
+- **Flagship Full-Bleed App Icon ("Obsidian Cobalt")**:
+  - Redesigned the app icon across Android Adaptive Icons (`108dp` full-bleed midnight obsidian vector background, supersampled transparent 3D ceramic `U` + sapphire glass orb foreground scaled to Android's `72dp`/`66dp` safe zone, Android 13+ Material You `<monochrome>` themed icon, and round icons) and synced Web/Desktop icons (`app-icon.svg`, `src-tauri/icons/*`), eliminating the legacy white adaptive border and oversized mobile `U`.
+
+### Changed
+- **Mobile Multi-Device Sync Overhaul & Full Settings Mobile Audit**:
+  - Redesigned mobile Sync Settings with a compact status Hero card, bottom "Edit Connection" sheet, streamlined Jianguoyun / WebDAV / S3 onboarding, 2-row per-app sync items, and direct 4-step interval pills.
+  - Audited and polished all mobile Settings pages and modals (`360×800` verified): converted Add Custom AI Provider, Model Picker, Marketplace Install Confirmation, Registry Sources, and Update Modal to Portal Bottom Sheets; fixed `grid-cols-2` horizontal overflow in Add Custom Provider and clamped `SettingsPillSelect` / `FontPicker` widths; removed duplicate mobile sub-page `H1` headings; added a permanent "Themes & Fonts" shortcut in `MobileMyView`; and hid desktop-only startup copilot controls on mobile.
+- **Built-in Notes Mobile Quick-Capture & Unified Release Signing**:
+  - Upgraded mobile Notes with in-place expanding quick-capture, zero-blank-note lazy drafts, and `SwipeableNoteRow` actions (`Pin / Move Folder / Delete`); raised `ToastHost` to `z-[90]` above modal backdrops and unified local/CI Android Release signing configuration.
+
 ## [0.3.4] - 2026-12-26
 
 ### Added
