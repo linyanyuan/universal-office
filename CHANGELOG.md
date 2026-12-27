@@ -5,6 +5,23 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-27
+
+### Added
+- **Desktop Transparent Overlay Selective Click-Through (`selectiveClickThrough` / `setHitRegions`)**:
+  - Extended the desktop overlay engine (`overlay.rs`, `commands.rs`, `lib.rs`, `@uoffice/plugin-sdk`, `tauriBridge`, and `hostContextFactory`) with per-region hit-testing (`overlay_set_hit_regions`) so multi-card transparent desktop widgets (such as the To-Do desktop rope) remain directly clickable on solid cards and toolbars while empty transparent areas automatically pass pointer events through to underlying desktop apps, with mouse-button drag protection, reuse hit-region preservation, and multi-monitor DPI bounds invalidation.
+- **Mobile Global Typography Scale System (`--uo-mobile-scale`)**:
+  - Introduced 4-step mobile font scaling (`Compact / Standard / Large / Extra Large`) with semantic `.uo-m-*` typography tokens and zero-flash boot mirroring across MobileShell, Settings, and built-in Notes, Ledger, and Official Doc mobile views, verified at 360px widths with zero desktop regressions.
+- **Marketplace Automatic Release Pruning (Keep Latest 2 Versions)**:
+  - Upgraded the Cloudflare Worker approval pipeline (`registry/worker/src/index.js`) with SemVer-ordered obsolete `.uop` pruning (always protecting the active manifest release, with `409 Conflict` retry) and added `registry/scripts/prune-old-releases.mjs` for CI/manual pruning.
+
+### Changed
+- **Mobile Appearance, General Settings & Marketplace UX Overhaul**:
+  - Redesigned mobile Themes & Fonts and Language & General Settings with layered paper cards, color-mode / palette preview tiles, tactile accent dots, version update Hero card, and native Bottom Sheets; fixed mobile font switching by removing legacy `body` / `data-uo-mobile-font="serif"` overrides and filtering invalid desktop fonts on Android.
+  - Added edge-safe horizontal swipe tab switching in mobile Marketplace and converted mobile Installed extension rows into stacked 2-tier cards to eliminate narrow-screen action overlaps.
+- **Built-in Notes Desktop Find/Replace Popover & Chinese Brand Display Alignment**:
+  - Upgraded desktop Notes Find/Replace into a right-wing anchored floating popover with smart `Ctrl+F` / `Ctrl+H` / `Esc` toggling; unified user-facing Chinese brand display as **万能办公** while keeping `productName` (`Universal Office`) and `identifier` unchanged for seamless upgrades.
+
 ## [0.3.5] - 2026-12-27
 
 ### Added

@@ -270,7 +270,7 @@ export function MobileMyView() {
     };
     return scaleLabels[mobileFontScale] ?? t("settings.appearance.scaleStandard");
   })();
-  const appVersion = systemInfo.appVersion || "0.3.5";
+  const appVersion = systemInfo.appVersion || "0.3.6";
   const hasUpdateBadge =
     updaterStatus === "ready" ||
     isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
