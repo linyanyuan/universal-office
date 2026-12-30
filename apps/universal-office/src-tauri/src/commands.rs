@@ -6,7 +6,8 @@ use office_core::{
     AiProviderView, AiSessionRecord, AppError, AppResult, AutostartState, CliLoginLaunchResult,
     CliProviderStatus, DataDirChangeResult, DevMountInfo, DiagnosticLogsBundle,
     ExternalNoteCheckResult, ExternalNoteFileInfo, FetchModelsRequest, FetchModelsResult,
-    GithubTokenStatus, HttpProxyResponse, InstallKind, LocalContextAttachment, LocalImageFile,
+    GithubTokenStatus, HttpProxyOptions, HttpProxyResponse, InstallKind, LocalContextAttachment,
+    LocalImageFile,
     LocalProviderDiscovery, LocalTextFile, ManagedPublishedPlugin, OfficeCore, OpenedFileHandle,
     PluginInstallPreview, PluginRecord, PreparedPublishPackage, PublishMetadataInput,
     PublishSubmitResult, RegistryFetchResult, SearchDocInput, SearchHit, SkillDraftInput,
@@ -18,12 +19,13 @@ use office_core::{
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::android_bridge::{
     LocalReminderInput, NotificationLaunchTarget, NotificationPermissionStatus,
     NotificationSyncResult,
 };
+use crate::app_window::{PluginWindowMeta, PluginWindowOpenRequest, PluginWindowRegistry};
 use crate::dev_watcher::DevWatcher;
 use crate::overlay::{
     OverlayBoundsInput, OverlayHitRegion, OverlayOpenRequest, OverlayRegistry, OverlayWindowMeta,
@@ -163,12 +165,14 @@ pub async fn plugin_confirm_install(
 pub async fn plugin_set_enabled(
     app: AppHandle,
     core: State<'_, OfficeCore>,
+    registry: State<'_, PluginWindowRegistry>,
     plugin_id: String,
     enabled: bool,
 ) -> AppResult<()> {
     core.plugin_set_enabled(&plugin_id, enabled)?;
     if !enabled {
         crate::overlay::close_plugin_overlays(&app, &plugin_id);
+        let _ = crate::app_window::close_plugin_window(&app, &registry, &plugin_id, false);
         cancel_plugin_reminders_best_effort(&app, &plugin_id).await;
     }
     Ok(())
@@ -178,11 +182,13 @@ pub async fn plugin_set_enabled(
 pub async fn plugin_uninstall(
     app: AppHandle,
     core: State<'_, OfficeCore>,
+    registry: State<'_, PluginWindowRegistry>,
     plugin_id: String,
     purge_data: bool,
 ) -> AppResult<()> {
     core.plugin_uninstall(&plugin_id, purge_data)?;
     crate::overlay::close_plugin_overlays(&app, &plugin_id);
+    let _ = crate::app_window::close_plugin_window(&app, &registry, &plugin_id, false);
     cancel_plugin_reminders_best_effort(&app, &plugin_id).await;
     Ok(())
 }
@@ -245,11 +251,13 @@ pub async fn plugin_dev_unmount_dir(
     app: AppHandle,
     core: State<'_, OfficeCore>,
     watcher: State<'_, DevWatcher>,
+    plugin_windows: State<'_, PluginWindowRegistry>,
     plugin_id: String,
 ) -> AppResult<bool> {
     let removed = core.plugin_dev_unmount_dir(&plugin_id)?;
     if removed {
         crate::overlay::close_plugin_overlays(&app, &plugin_id);
+        let _ = crate::app_window::close_plugin_window(&app, &plugin_windows, &plugin_id, false);
         cancel_plugin_reminders_best_effort(&app, &plugin_id).await;
     }
     watcher.notify();
@@ -1052,15 +1060,25 @@ pub async fn net_proxy_fetch(
     method: Option<String>,
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
+    body_base64: Option<String>,
+    follow_redirects: Option<bool>,
+    timeout_ms: Option<u64>,
+    return_bytes: Option<bool>,
 ) -> AppResult<HttpProxyResponse> {
     let core_owned = core.inner().clone();
     core_owned
-        .net_proxy_fetch(
+        .net_proxy_fetch_with_options(
             &plugin_id,
             &url,
             method.as_deref().unwrap_or("GET"),
             headers,
             body,
+            HttpProxyOptions {
+                body_base64,
+                follow_redirects: follow_redirects.unwrap_or(false),
+                timeout_ms,
+                return_bytes: return_bytes.unwrap_or(false),
+            },
         )
         .await
 }
@@ -1216,6 +1234,15 @@ pub fn system_toggle_maximize(app: tauri::AppHandle) -> AppResult<bool> {
 #[tauri::command]
 pub fn system_show_main_window(app: tauri::AppHandle) -> AppResult<()> {
     crate::window_state::reveal_main_window_if_allowed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn system_focus_main_window(app: tauri::AppHandle) -> AppResult<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::tray::show_and_focus_main_window(&app);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = &app;
     Ok(())
 }
 
@@ -1424,17 +1451,29 @@ fn authorize_overlay_caller(
     if window.label() == "main" {
         return Ok(());
     }
-    let Some(meta) = registry.get_meta(window.label()) else {
-        return Err(AppError::PermissionDenied("未注册的浮窗调用方".into()));
-    };
-    if meta.plugin_id != requested_plugin_id.trim() {
-        return Err(AppError::PermissionDenied(format!(
-            "浮窗 '{}' 无权操作插件 '{}' 的浮窗资源",
-            window.label(),
-            requested_plugin_id
-        )));
+    let caller_label = window.label();
+    let trimmed_requested = requested_plugin_id.trim();
+    if let Some(meta) = registry.get_meta(caller_label) {
+        if meta.plugin_id != trimmed_requested {
+            return Err(AppError::PermissionDenied(format!(
+                "浮窗 '{}' 无权操作插件 '{}' 的浮窗资源",
+                caller_label, requested_plugin_id
+            )));
+        }
+        return Ok(());
     }
-    Ok(())
+    if let Some(plugin_win_registry) = window.app_handle().try_state::<PluginWindowRegistry>() {
+        if let Some(meta) = plugin_win_registry.get_meta(caller_label) {
+            if meta.plugin_id != trimmed_requested {
+                return Err(AppError::PermissionDenied(format!(
+                    "独立窗口 '{}' 无权操作插件 '{}' 的浮窗资源",
+                    caller_label, requested_plugin_id
+                )));
+            }
+            return Ok(());
+        }
+    }
+    Err(AppError::PermissionDenied("未注册的浮窗调用方".into()))
 }
 
 // Windows WebView2 can deadlock if a window is created/mutated in a synchronous command.
@@ -1644,10 +1683,20 @@ pub fn overlay_broadcast_event(
     let caller_plugin_id = if actual_source == "main" {
         None
     } else {
-        let Some(meta) = registry.get_meta(&actual_source) else {
+        let resolved_plugin_id = registry
+            .get_meta(&actual_source)
+            .map(|meta| meta.plugin_id)
+            .or_else(|| {
+                window
+                    .app_handle()
+                    .try_state::<PluginWindowRegistry>()
+                    .and_then(|reg| reg.get_meta(&actual_source).map(|meta| meta.plugin_id))
+            });
+        let Some(plugin_id) = resolved_plugin_id else {
             return Err(AppError::PermissionDenied("未注册的浮窗调用方".into()));
         };
         if trimmed_event.starts_with("uoffice:")
+            || trimmed_event == "sync:completed"
             || (trimmed_event.starts_with("host:")
                 && !matches!(
                     trimmed_event,
@@ -1658,9 +1707,197 @@ pub fn overlay_broadcast_event(
                 "浮窗禁止广播受保护事件 '{trimmed_event}'"
             )));
         }
-        Some(meta.plugin_id)
+        Some(plugin_id)
     };
     crate::overlay::broadcast_event(&app, event, payload, actual_source, caller_plugin_id)
+}
+
+// -----------------------------------------------------------------------------
+// Desktop Detached Extension App Window Commands (Scheme A: Exclusive Detach)
+// -----------------------------------------------------------------------------
+
+fn authorize_plugin_window_caller(
+    window: &tauri::WebviewWindow,
+    registry: &PluginWindowRegistry,
+    requested_plugin_id: &str,
+) -> AppResult<()> {
+    if window.label() == "main" {
+        return Ok(());
+    }
+    let Some(meta) = registry.get_meta(window.label()) else {
+        return Err(AppError::PermissionDenied(
+            "Unregistered plugin window caller".into(),
+        ));
+    };
+    if meta.plugin_id != requested_plugin_id.trim() {
+        return Err(AppError::PermissionDenied(format!(
+            "Plugin window '{}' cannot control detached window for '{}'",
+            window.label(),
+            requested_plugin_id
+        )));
+    }
+    Ok(())
+}
+
+fn authorize_plugin_window_label_caller(
+    window: &tauri::WebviewWindow,
+    label: &str,
+) -> AppResult<()> {
+    if window.label() == "main" || window.label() == label {
+        return Ok(());
+    }
+    Err(AppError::PermissionDenied(format!(
+        "Window '{}' cannot control plugin window '{}'",
+        window.label(),
+        label
+    )))
+}
+
+// Windows WebView2 can deadlock if a window is created/mutated in a synchronous command.
+#[tauri::command]
+pub async fn plugin_window_open(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    request: PluginWindowOpenRequest,
+) -> AppResult<PluginWindowMeta> {
+    authorize_plugin_window_caller(&window, &registry, &request.plugin_id)?;
+    crate::app_window::open_plugin_window(&app, &registry, request)
+}
+
+#[tauri::command]
+pub fn plugin_window_get_meta(
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    label: String,
+) -> AppResult<Option<PluginWindowMeta>> {
+    authorize_plugin_window_label_caller(&window, &label)?;
+    Ok(registry.get_meta(&label))
+}
+
+#[tauri::command]
+pub async fn plugin_window_show(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    label: String,
+) -> AppResult<()> {
+    authorize_plugin_window_label_caller(&window, &label)?;
+    crate::app_window::show_plugin_window(&app, &registry, &label)
+}
+
+#[tauri::command]
+pub async fn plugin_window_focus(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    plugin_id: String,
+) -> AppResult<bool> {
+    authorize_plugin_window_caller(&window, &registry, &plugin_id)?;
+    crate::app_window::focus_plugin_window(&app, &registry, &plugin_id)
+}
+
+#[tauri::command]
+pub async fn plugin_window_close(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    plugin_id: String,
+    dock_back: Option<bool>,
+) -> AppResult<bool> {
+    let expected_label = crate::app_window::build_plugin_window_label(&plugin_id)?;
+    let is_self_label = window.label() == expected_label;
+    if !is_self_label {
+        authorize_plugin_window_caller(&window, &registry, &plugin_id)?;
+    }
+    let closed = crate::app_window::close_plugin_window(
+        &app,
+        &registry,
+        &plugin_id,
+        dock_back.unwrap_or(false),
+    )?;
+    if !closed && is_self_label {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let _ = window.destroy();
+        return Ok(true);
+    }
+    Ok(closed)
+}
+
+#[tauri::command]
+pub fn plugin_window_list(
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+) -> AppResult<Vec<PluginWindowMeta>> {
+    if window.label() != "main" {
+        return Err(AppError::PermissionDenied(
+            "Only main window can list detached plugin windows".into(),
+        ));
+    }
+    Ok(registry.list())
+}
+
+#[tauri::command]
+pub async fn plugin_window_set_always_on_top(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    label: String,
+    always_on_top: bool,
+) -> AppResult<bool> {
+    authorize_plugin_window_label_caller(&window, &label)?;
+    crate::app_window::set_plugin_window_always_on_top(&app, &registry, &label, always_on_top)
+}
+
+#[tauri::command]
+pub async fn plugin_window_toggle_maximize(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    label: String,
+) -> AppResult<bool> {
+    authorize_plugin_window_label_caller(&window, &label)?;
+    crate::app_window::toggle_maximize_plugin_window(&app, &label)
+}
+
+#[tauri::command]
+pub fn plugin_window_broadcast_event(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    registry: State<'_, PluginWindowRegistry>,
+    event: String,
+    payload: JsonValue,
+    source_window: Option<String>,
+    plugin_id: Option<String>,
+) -> AppResult<()> {
+    // Derive caller identity strictly from WebviewWindow rather than trusting client-supplied sourceWindow.
+    let _ = source_window;
+    let actual_source = window.label().to_string();
+    let trimmed_event = event.trim();
+    let effective_plugin_id = if actual_source == "main" {
+        plugin_id
+    } else {
+        let Some(meta) = registry.get_meta(&actual_source) else {
+            return Err(AppError::PermissionDenied(
+                "Unregistered plugin window caller".into(),
+            ));
+        };
+        if trimmed_event.starts_with("uoffice:")
+            || trimmed_event == "sync:completed"
+            || (trimmed_event.starts_with("host:")
+                && !matches!(
+                    trimmed_event,
+                    "host:plugin-window-open-ai"
+                        | "host:plugin-window-open-view"
+                        | "host:plugin-window-kv-mutated"
+                ))
+        {
+            return Err(AppError::PermissionDenied(format!(
+                "Plugin window cannot broadcast protected system event '{trimmed_event}'"
+            )));
+        }
+        Some(meta.plugin_id)
+    };
+    crate::app_window::broadcast_event(&app, event, payload, actual_source, effective_plugin_id)
 }
 
 #[tauri::command]

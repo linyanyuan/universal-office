@@ -4,6 +4,7 @@ import { Search } from "lucide-react";
 import { useT } from "@/i18n";
 import { agentRuntime } from "@/runtime/agentRuntime";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
+import { dispatchPluginEventOrForward } from "@/runtime/pluginWindowActions";
 import {
   formatShortcutForDisplay,
   getAllShortcutDescriptors,
@@ -105,7 +106,16 @@ export function CommandPalette() {
         group: groupSearchHits,
         label: hit.title,
         hint: hit.tags.length > 0 ? hit.tags.join(" · ") : hit.pluginId,
-        action: () => {
+        action: async () => {
+          if (hit.pluginId === "com.uoffice.notes") {
+            const forwarded = await dispatchPluginEventOrForward(
+              "com.uoffice.notes",
+              "notes:open",
+              { noteId: hit.docId },
+              { focusIfDetached: true }
+            );
+            if (forwarded) return;
+          }
           openPluginView(
             hit.pluginId,
             undefined,

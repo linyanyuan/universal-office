@@ -474,11 +474,24 @@ export function createHostContext(
     net: {
       async fetch(url, init) {
         const res = await tauriBridge.netProxyFetch(pluginId, url, init);
+        const ok = res.status >= 200 && res.status < 300;
         return {
+          ok,
           status: res.status,
+          url: res.finalUrl ?? url,
           headers: res.headers,
+          bodyBase64: res.bodyBase64,
           async text() {
             return res.body;
+          },
+          async arrayBuffer() {
+            if (res.bodyBase64) {
+              const binary = atob(res.bodyBase64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+              return bytes.buffer;
+            }
+            return new TextEncoder().encode(res.body).buffer;
           },
         };
       },

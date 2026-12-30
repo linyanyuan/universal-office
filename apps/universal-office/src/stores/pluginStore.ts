@@ -1201,6 +1201,10 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
       await pluginRuntime.activatePlugin(pluginId);
     } else {
       await pluginRuntime.deactivatePlugin(pluginId);
+      if (isTauriRuntime()) {
+        await tauriBridge.pluginWindowClose(pluginId, false).catch(() => {});
+      }
+      useWorkspaceStore.getState().markPluginAttached(pluginId, { restoreTab: false });
       if (useSettingsStore.getState().preferences.activeThemeRef?.pluginId === pluginId) {
         useSettingsStore.getState().clearCustomTheme();
       }
@@ -1998,9 +2002,13 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   },
 
   async unmountDevPluginDir(pluginId) {
+    await pluginRuntime.unregisterPlugin(pluginId);
+    if (isTauriRuntime()) {
+      await tauriBridge.pluginWindowClose(pluginId, false).catch(() => {});
+    }
+    useWorkspaceStore.getState().markPluginAttached(pluginId, { restoreTab: false });
     await tauriBridge.overlayCloseAllForPlugin(pluginId).catch(() => {});
     await tauriBridge.pluginDevUnmountDir(pluginId).catch(() => {});
-    await pluginRuntime.unregisterPlugin(pluginId);
     const nextOrder = get().railOrder.filter((id) => id !== pluginId);
     set({ railOrder: nextOrder });
     void persistRailOrder(nextOrder);
@@ -2042,6 +2050,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     if (reloadingDevPluginIds.has(pluginId)) return;
     reloadingDevPluginIds.add(pluginId);
     try {
+      if (useWorkspaceStore.getState().detachedPlugins[pluginId] && isTauriRuntime()) {
+        await tauriBridge.pluginWindowBroadcastEvent(
+          "host:plugin-window-reload",
+          { pluginId },
+          "main",
+          pluginId
+        );
+        useWorkspaceStore
+          .getState()
+          .addToast(`已自动热重载本地插件：${entry.manifest.name}`, "success");
+        return;
+      }
       await pluginRuntime.reloadPlugin(pluginId);
       get().syncFromRuntime();
       const updated = pluginRuntime.getPlugin(pluginId);
@@ -2076,6 +2096,15 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   },
 
   async reloadPlugin(pluginId) {
+    if (isTauriRuntime() && useWorkspaceStore.getState().detachedPlugins[pluginId]) {
+      await tauriBridge.pluginWindowBroadcastEvent(
+        "host:plugin-window-reload",
+        { pluginId },
+        "main",
+        pluginId
+      );
+      return;
+    }
     await pluginRuntime.reloadPlugin(pluginId);
     get().syncFromRuntime();
     const updated = pluginRuntime.getPlugin(pluginId);
@@ -2150,13 +2179,17 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
   async uninstallPlugin(pluginId, purgeData = false) {
     const target = get().plugins.find((p) => p.id === pluginId);
     if (!target || !target.installed) return;
+    await pluginRuntime.unregisterPlugin(pluginId);
+    if (isTauriRuntime()) {
+      await tauriBridge.pluginWindowClose(pluginId, false).catch(() => {});
+    }
+    useWorkspaceStore.getState().markPluginAttached(pluginId, { restoreTab: false });
     if (useSettingsStore.getState().preferences.activeThemeRef?.pluginId === pluginId) {
       useSettingsStore.getState().clearCustomTheme();
     }
     if (target.devDir) {
       await tauriBridge.pluginDevUnmountDir(pluginId).catch(() => {});
     }
-    await pluginRuntime.unregisterPlugin(pluginId);
     try {
       await tauriBridge.pluginUninstall(pluginId, purgeData);
     } catch {

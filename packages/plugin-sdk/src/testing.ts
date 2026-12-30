@@ -370,10 +370,15 @@ export function createMockHostContext(
     net: {
       async fetch(url) {
         return {
+          ok: false,
           status: 501,
+          url,
           headers: { "x-mock-url": url },
           async text() {
             return "";
+          },
+          async arrayBuffer() {
+            return new ArrayBuffer(0);
           },
         };
       },

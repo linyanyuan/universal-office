@@ -1,4 +1,5 @@
 mod android_bridge;
+mod app_window;
 mod commands;
 mod dev_watcher;
 mod overlay;
@@ -144,6 +145,7 @@ pub fn run() {
                     }
                     tauri::WindowEvent::Destroyed => {
                         overlay::close_all_overlays(&app_for_close);
+                        app_window::close_all_plugin_windows(&app_for_close);
                     }
                     _ => {}
                 });
@@ -152,6 +154,7 @@ pub fn run() {
             app.manage(core);
             app.manage(dev_watcher);
             app.manage(overlay::OverlayRegistry::new());
+            app.manage(app_window::PluginWindowRegistry::new());
 
             let tray_controller = tray::TrayController::new(default_dir.clone());
             tray_controller.setup_tray(app);
@@ -261,6 +264,7 @@ pub fn run() {
             commands::system_reset_window_state,
             commands::system_toggle_maximize,
             commands::system_show_main_window,
+            commands::system_focus_main_window,
             commands::system_set_close_behavior,
             commands::system_update_tray_labels,
             commands::system_collect_diagnostic_logs,
@@ -289,6 +293,15 @@ pub fn run() {
             commands::overlay_start_dragging,
             commands::overlay_update_params,
             commands::overlay_broadcast_event,
+            commands::plugin_window_open,
+            commands::plugin_window_get_meta,
+            commands::plugin_window_show,
+            commands::plugin_window_focus,
+            commands::plugin_window_close,
+            commands::plugin_window_list,
+            commands::plugin_window_set_always_on_top,
+            commands::plugin_window_toggle_maximize,
+            commands::plugin_window_broadcast_event,
             commands::updater_get_install_kind,
             commands::updater_check,
             commands::updater_download,

@@ -43,6 +43,7 @@ import { useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey, type ResolvedLocale } from "@/i18n";
 import { agentRuntime } from "@/runtime/agentRuntime";
 import { pluginRuntime, type RegisteredSkill } from "@/runtime/pluginRuntime";
+import { dispatchPluginEventOrForward } from "@/runtime/pluginWindowActions";
 import {
   isTauriRuntime,
   tauriBridge,
@@ -1782,13 +1783,31 @@ export function AiSidebar() {
   };
 
   const handleInsertToNote = (content: string) => {
-    pluginRuntime.emitEvent("notes:append", { markdown: content });
+    void (async () => {
+      const forwarded = await dispatchPluginEventOrForward(
+        "com.uoffice.notes",
+        "notes:append",
+        { markdown: content }
+      );
+      if (!forwarded) {
+        pluginRuntime.emitEvent("notes:append", { markdown: content });
+      }
+    })();
   };
 
   const handleSaveAsNewNote = (content: string) => {
     const title = deriveNoteTitleFromMarkdown(content, t("ai.generatedNoteTitle"));
-    pluginRuntime.emitEvent("notes:create", { title, content });
-    addToast(t("ai.savedAsNoteToast", { title }), "success");
+    void (async () => {
+      const forwarded = await dispatchPluginEventOrForward(
+        "com.uoffice.notes",
+        "notes:create",
+        { title, content }
+      );
+      if (!forwarded) {
+        pluginRuntime.emitEvent("notes:create", { title, content });
+      }
+      addToast(t("ai.savedAsNoteToast", { title }), "success");
+    })();
   };
 
   const activeMessageCount = activeSession?.messages.length ?? 0;

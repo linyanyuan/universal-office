@@ -942,7 +942,8 @@ export interface SettingsState {
   systemInfo: SystemInfo;
   previewArtworkOverride: PreviewThemeArtworkOverride | null;
 
-  init: () => Promise<void>;
+  init: (options?: { secondaryWindow?: boolean }) => Promise<void>;
+  syncFromMirror: () => void;
   updatePreferences: (patch: Partial<AppPreferences>) => void;
   resetGeneralPreferences: () => void;
   resetAppearancePreferences: () => void;
@@ -1034,7 +1035,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     pendingDataDir: null,
   },
 
-  async init() {
+  async init(options) {
+    const isSecondaryWindow = Boolean(options?.secondaryWindow);
     const prevTheme = get().theme;
     const prevLocale = get().resolvedLocale;
 
@@ -1044,7 +1046,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         .catch(() => null),
       tauriBridge.systemGetInfo(),
       tauriBridge.aiProviderList(),
-      tauriBridge.systemGetAutostart().catch(() => ({ ...DEFAULT_AUTOSTART_STATE })),
+      isSecondaryWindow
+        ? Promise.resolve({ ...DEFAULT_AUTOSTART_STATE })
+        : tauriBridge.systemGetAutostart().catch(() => ({ ...DEFAULT_AUTOSTART_STATE })),
     ]);
 
     const mergedPrefs = kvPrefs
@@ -1055,9 +1059,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
     setActiveLocale(nextLocale);
     applyPreferencesToDom(mergedPrefs, nextTheme, nextLocale);
-    writeBootMirrorPreferences(mergedPrefs, nextTheme);
+    if (!isSecondaryWindow) {
+      writeBootMirrorPreferences(mergedPrefs, nextTheme);
+    }
 
-    if (!kvPrefs) {
+    if (!kvPrefs && !isSecondaryWindow) {
       // Seed SQLite KV from boot mirror on first initialization
       void tauriBridge
         .storageKvSet<AppPreferences>(HOST_PLUGIN_ID, PREFS_KV_KEY, mergedPrefs)
@@ -1084,10 +1090,40 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
 
     void tauriBridge.windowSetZoom(mergedPrefs.uiZoom / 100);
-    void tauriBridge.systemSetCloseBehavior(mergedPrefs.closeBehavior);
-    syncTrayLabels(nextLocale);
+    if (!isSecondaryWindow) {
+      void tauriBridge.systemSetCloseBehavior(mergedPrefs.closeBehavior);
+      syncTrayLabels(nextLocale);
+    }
 
     useAiStore.getState().syncSelectedModelWithProviders(providers);
+  },
+
+  syncFromMirror() {
+    const prev = get();
+    const nextPrefs = loadBootMirrorPreferences();
+    const nextTheme = resolveThemeMode(nextPrefs.themePreference);
+    const nextLocale = resolveLocale(nextPrefs.locale);
+
+    setActiveLocale(nextLocale);
+    applyPreferencesToDom(nextPrefs, nextTheme, nextLocale);
+
+    set({
+      preferences: nextPrefs,
+      theme: nextTheme,
+      themePreference: nextPrefs.themePreference,
+      localePreference: nextPrefs.locale,
+      resolvedLocale: nextLocale,
+    });
+
+    if (nextTheme !== prev.theme) {
+      notifyThemeListeners(nextTheme);
+    }
+    if (nextLocale !== prev.resolvedLocale) {
+      notifyLocaleListeners(nextLocale);
+    }
+    if (nextPrefs.uiZoom !== prev.preferences.uiZoom) {
+      void tauriBridge.windowSetZoom(nextPrefs.uiZoom / 100);
+    }
   },
 
   updatePreferences(patch) {

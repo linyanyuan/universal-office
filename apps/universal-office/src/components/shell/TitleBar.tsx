@@ -1,18 +1,37 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  AppWindow,
+  ArrowRightToLine,
   Copy,
+  CornerDownLeft,
+  ExternalLink,
   Minus,
   Moon,
   PanelRight,
+  Pin,
+  PinOff,
   Plus,
+  RotateCw,
   Square,
   Sun,
   X,
+  XCircle,
 } from "lucide-react";
 import { PluginIcon } from "@/components/shell/PluginIcon";
+import {
+  ShellContextMenu,
+  type ShellContextMenuSection,
+} from "@/components/shell/ShellContextMenu";
 import { ThemeBrandBadge } from "@/components/shell/ThemeArtworkHost";
 import { useT } from "@/i18n";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
+import {
+  detachPluginToWindow,
+  dispatchPluginEventOrForward,
+  dockBackPluginWindow,
+  focusDetachedPluginWindow,
+  reloadPluginEverywhere,
+} from "@/runtime/pluginWindowActions";
 import { tauriBridge } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -23,8 +42,12 @@ export function TitleBar() {
   const openTabs = useWorkspaceStore((s) => s.openTabs);
   const activeTabId = useWorkspaceStore((s) => s.activeTabId);
   const copilotOpen = useWorkspaceStore((s) => s.copilotOpen);
+  const detachedPlugins = useWorkspaceStore((s) => s.detachedPlugins);
   const selectTab = useWorkspaceStore((s) => s.selectTab);
+  const togglePinTab = useWorkspaceStore((s) => s.togglePinTab);
   const closeTab = useWorkspaceStore((s) => s.closeTab);
+  const closeOtherTabs = useWorkspaceStore((s) => s.closeOtherTabs);
+  const closeTabsToRight = useWorkspaceStore((s) => s.closeTabsToRight);
   const openPluginView = useWorkspaceStore((s) => s.openPluginView);
   const toggleCopilot = useWorkspaceStore((s) => s.toggleCopilot);
 
@@ -33,6 +56,11 @@ export function TitleBar() {
   const toggleTheme = useSettingsStore((s) => s.toggleTheme);
 
   const [maximized, setMaximized] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -59,6 +87,138 @@ export function TitleBar() {
     const next = await tauriBridge.windowToggleMaximize();
     setMaximized(next);
   };
+
+  const menuTab = useMemo(
+    () =>
+      contextMenu
+        ? openTabs.find((tab) => tab.id === contextMenu.tabId) ?? null
+        : null,
+    [contextMenu, openTabs]
+  );
+
+  const menuSections = useMemo<ShellContextMenuSection[]>(() => {
+    if (!menuTab) return [];
+
+    const isPlugin = menuTab.kind === "plugin" && Boolean(menuTab.pluginId);
+    const pluginId = menuTab.pluginId;
+    const isDetached = isPlugin && Boolean(pluginId && detachedPlugins[pluginId]);
+    const canCloseSelf = !menuTab.pinned && openTabs.length > 1;
+    const hasClosableOthers = openTabs.some(
+      (tab) => tab.id !== menuTab.id && !tab.pinned
+    );
+    const tabIndex = openTabs.findIndex((tab) => tab.id === menuTab.id);
+    const hasClosableRight =
+      tabIndex >= 0 && openTabs.slice(tabIndex + 1).some((tab) => !tab.pinned);
+
+    const sections: ShellContextMenuSection[] = [];
+
+    if (isPlugin && pluginId) {
+      sections.push({
+        id: "window-actions",
+        items: isDetached
+          ? [
+              {
+                id: "focus-detached-window",
+                label: t("titlebar.tabMenu.focusDetachedWindow"),
+                icon: <AppWindow className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void focusDetachedPluginWindow(pluginId);
+                },
+              },
+              {
+                id: "dock-back-to-main",
+                label: t("titlebar.tabMenu.dockBackToMain"),
+                icon: <CornerDownLeft className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void dockBackPluginWindow(pluginId);
+                },
+              },
+            ]
+          : [
+              {
+                id: "open-in-new-window",
+                label: t("titlebar.tabMenu.openInNewWindow"),
+                icon: <ExternalLink className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void detachPluginToWindow(pluginId, {
+                    viewId: menuTab.viewId,
+                    title: menuTab.title,
+                    icon: menuTab.icon,
+                    params: menuTab.params,
+                  });
+                },
+              },
+            ],
+      });
+    }
+
+    sections.push({
+      id: "tab-actions",
+      items: [
+        {
+          id: "pin-tab",
+          label: menuTab.pinned
+            ? t("titlebar.tabMenu.unpinTab")
+            : t("titlebar.tabMenu.pinTab"),
+          icon: menuTab.pinned ? (
+            <PinOff className="w-3.5 h-3.5" />
+          ) : (
+            <Pin className="w-3.5 h-3.5" />
+          ),
+          onSelect: () => togglePinTab(menuTab.id),
+        },
+        {
+          id: "close-tab",
+          label: t("titlebar.tabMenu.closeTab"),
+          icon: <X className="w-3.5 h-3.5" />,
+          shortcut: "Ctrl+W",
+          disabled: !canCloseSelf,
+          onSelect: () => closeTab(menuTab.id),
+        },
+        {
+          id: "close-other-tabs",
+          label: t("titlebar.tabMenu.closeOtherTabs"),
+          icon: <XCircle className="w-3.5 h-3.5" />,
+          disabled: !hasClosableOthers,
+          onSelect: () => closeOtherTabs(menuTab.id),
+        },
+        {
+          id: "close-tabs-to-right",
+          label: t("titlebar.tabMenu.closeTabsToRight"),
+          icon: <ArrowRightToLine className="w-3.5 h-3.5" />,
+          disabled: !hasClosableRight,
+          onSelect: () => closeTabsToRight(menuTab.id),
+        },
+      ],
+    });
+
+    if (isPlugin && pluginId) {
+      sections.push({
+        id: "plugin-actions",
+        items: [
+          {
+            id: "reload-app",
+            label: t("titlebar.tabMenu.reloadApp"),
+            icon: <RotateCw className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              void reloadPluginEverywhere(pluginId);
+            },
+          },
+        ],
+      });
+    }
+
+    return sections;
+  }, [
+    menuTab,
+    detachedPlugins,
+    openTabs,
+    t,
+    togglePinTab,
+    closeTab,
+    closeOtherTabs,
+    closeTabsToRight,
+  ]);
 
   return (
     <header
@@ -95,6 +255,9 @@ export function TitleBar() {
         >
           {openTabs.map((tab) => {
             const isActive = tab.id === activeTabId;
+            const isDetached =
+              tab.kind === "plugin" &&
+              Boolean(tab.pluginId && detachedPlugins[tab.pluginId]);
             return (
               <div
                 key={tab.id}
@@ -102,6 +265,15 @@ export function TitleBar() {
                 tabIndex={0}
                 aria-selected={isActive}
                 onClick={() => selectTab(tab.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setContextMenu({
+                    tabId: tab.id,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
@@ -125,18 +297,31 @@ export function TitleBar() {
                   }`}
                 />
                 <span className="max-w-[168px] truncate">{tab.title}</span>
-                {openTabs.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeTab(tab.id);
-                    }}
-                    aria-label={t("titlebar.closeTab", { title: tab.title })}
-                    className="ml-0.5 w-4 h-4 flex items-center justify-center rounded-xs opacity-0 group-hover:opacity-100 hover:bg-black/[0.08] dark:hover:bg-white/[0.12] transition-opacity"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+                {isDetached && (
+                  <ExternalLink
+                    aria-hidden="true"
+                    className="w-3 h-3 shrink-0 text-office-blue dark:text-dark-primary opacity-80"
+                  />
+                )}
+                {tab.pinned ? (
+                  <Pin
+                    aria-hidden="true"
+                    className="ml-0.5 w-3 h-3 shrink-0 opacity-65 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                  />
+                ) : (
+                  openTabs.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.id);
+                      }}
+                      aria-label={t("titlebar.closeTab", { title: tab.title })}
+                      className="ml-0.5 w-4 h-4 flex items-center justify-center rounded-xs opacity-0 group-hover:opacity-100 hover:bg-black/[0.08] dark:hover:bg-white/[0.12] transition-opacity"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )
                 )}
               </div>
             );
@@ -145,12 +330,23 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => {
-              const notesEntry = pluginRuntime.getPlugin("com.uoffice.notes");
-              const viewMeta = notesEntry?.manifest.contributes?.views?.[0];
-              openPluginView("com.uoffice.notes", viewMeta?.id ?? "notes.workspace");
-              pluginRuntime.emitEvent("notes:create", {
-                title: t("commandPalette.newNote"),
-              });
+              const payload = { title: t("commandPalette.newNote") };
+              void (async () => {
+                const forwarded = await dispatchPluginEventOrForward(
+                  "com.uoffice.notes",
+                  "notes:create",
+                  payload,
+                  { focusIfDetached: true }
+                );
+                if (forwarded) return;
+                const notesEntry = pluginRuntime.getPlugin("com.uoffice.notes");
+                const viewMeta = notesEntry?.manifest.contributes?.views?.[0];
+                openPluginView(
+                  "com.uoffice.notes",
+                  viewMeta?.id ?? "notes.workspace"
+                );
+                pluginRuntime.emitEvent("notes:create", payload);
+              })();
             }}
             title={t("titlebar.newNoteTab")}
             aria-label={t("titlebar.newNoteTab")}
@@ -232,6 +428,14 @@ export function TitleBar() {
           </button>
         </div>
       </div>
+
+      <ShellContextMenu
+        open={Boolean(contextMenu && menuTab)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        sections={menuSections}
+        onClose={() => setContextMenu(null)}
+      />
     </header>
   );
 }

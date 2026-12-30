@@ -21,6 +21,15 @@ function maybeStartFreshAiSession(): void {
 
 export type SystemViewKind = "marketplace" | "settings";
 
+type DetachedFocusHandler = (pluginId: string) => void | Promise<unknown>;
+let detachedFocusHandler: DetachedFocusHandler | null = null;
+
+export function registerDetachedFocusHandler(
+  handler: DetachedFocusHandler | null
+): void {
+  detachedFocusHandler = handler;
+}
+
 export interface WorkspaceTab {
   id: string;
   title: string;
@@ -29,6 +38,16 @@ export interface WorkspaceTab {
   viewId?: string;
   icon: string;
   params?: Record<string, unknown>;
+  pinned?: boolean;
+}
+
+export interface DetachedPluginWindowInfo {
+  label: string;
+  pluginId: string;
+  viewId?: string;
+  title?: string;
+  icon?: string;
+  wasPinned?: boolean;
 }
 
 export interface ToastItem {
@@ -52,6 +71,20 @@ interface PersistedPluginTab {
   pluginId: string;
   viewId?: string;
   icon: string;
+  pinned?: boolean;
+}
+
+function normalizeTabOrder(tabs: WorkspaceTab[]): WorkspaceTab[] {
+  const pinned: WorkspaceTab[] = [];
+  const unpinned: WorkspaceTab[] = [];
+  for (const tab of tabs) {
+    if (tab.pinned) {
+      pinned.push(tab);
+    } else {
+      unpinned.push(tab);
+    }
+  }
+  return [...pinned, ...unpinned];
 }
 
 interface PersistedTabsSnapshot {
@@ -136,6 +169,7 @@ function persistTabsSnapshot(openTabs: WorkspaceTab[], activeTabId: string): voi
         pluginId: t.pluginId,
         viewId: t.viewId,
         icon: t.icon,
+        ...(t.pinned ? { pinned: true } : {}),
       }));
     const activeIsPlugin = pluginTabs.some((t) => t.id === activeTabId);
     const snapshot: PersistedTabsSnapshot = {
@@ -169,6 +203,7 @@ function readPersistedTabsSnapshot(): PersistedTabsSnapshot | null {
         pluginId: t.pluginId,
         viewId: typeof t.viewId === "string" ? t.viewId : undefined,
         icon: typeof t.icon === "string" && t.icon.trim() ? t.icon : "puzzle",
+        ...(t.pinned === true ? { pinned: true } : {}),
       }));
     return {
       tabs,
@@ -186,6 +221,7 @@ export interface WorkspaceState {
   activePluginId: string | null;
   activeViewId: string | null;
   activeViewParams: Record<string, unknown> | undefined;
+  detachedPlugins: Record<string, DetachedPluginWindowInfo>;
   copilotOpen: boolean;
   copilotWidth: number;
   commandPaletteOpen: boolean;
@@ -213,7 +249,24 @@ export interface WorkspaceState {
   openSystemView: (view: SystemViewKind) => void;
   syncSystemTabTitles: () => void;
   selectTab: (tabId: string) => void;
+  togglePinTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
+  closeOtherTabs: (tabId: string) => void;
+  closeTabsToRight: (tabId: string) => void;
+  markPluginDetached: (info: DetachedPluginWindowInfo) => void;
+  markPluginAttached: (
+    pluginId: string,
+    options?: { restoreTab?: boolean; focusTab?: boolean }
+  ) => void;
+  setDetachedPluginsSnapshot: (
+    items: Array<{
+      label: string;
+      pluginId: string;
+      viewId?: string;
+      title?: string;
+      icon?: string | null;
+    }>
+  ) => void;
   addNewNoteTab: () => void;
   updatePluginTabTitle: (pluginId: string, title: string) => void;
   setCopilotOpen: (open: boolean, options?: { preserveSession?: boolean }) => void;
@@ -241,6 +294,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activePluginId: "com.uoffice.notes",
   activeViewId: "notes.workspace",
   activeViewParams: undefined,
+  detachedPlugins: {},
   copilotOpen:
     typeof window !== "undefined"
       ? !detectIsMobileLayout() && window.innerWidth >= 1280
@@ -265,9 +319,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ? window.innerWidth >= 1280
       : true;
 
-    const enabledSet = new Set(enabledPluginIds);
+    const { detachedPlugins } = get();
+    const nonDetachedEnabledIds = enabledPluginIds.filter(
+      (id) => !detachedPlugins[id]
+    );
+    const candidatePluginIds =
+      nonDetachedEnabledIds.length > 0 ? nonDetachedEnabledIds : enabledPluginIds;
+    const enabledSet = new Set(candidatePluginIds);
 
-    if (enabledPluginIds.length === 0) {
+    if (candidatePluginIds.length === 0) {
       const marketTab: WorkspaceTab = {
         id: "tab-marketplace",
         title: getSystemViewTitle("marketplace"),
@@ -307,22 +367,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             pluginId: saved.pluginId,
             viewId: saved.viewId ?? defaultView?.id,
             icon: saved.icon || defaultView?.icon || "puzzle",
+            ...(saved.pinned ? { pinned: true } : {}),
           });
         }
         if (nextTabs.length > 0) {
+          nextTabs = normalizeTabOrder(nextTabs);
           nextActiveTab =
             nextTabs.find((t) => t.id === snapshot.activeTabId) ?? nextTabs[0];
         }
       }
       if (nextTabs.length === 0) {
-        const fallbackTab = buildDefaultPluginTab(enabledPluginIds[0]);
+        const fallbackTab = buildDefaultPluginTab(candidatePluginIds[0]);
         nextTabs = [fallbackTab];
         nextActiveTab = fallbackTab;
       }
     } else {
       const targetId = enabledSet.has(prefs.startupPluginId)
         ? prefs.startupPluginId
-        : enabledPluginIds[0];
+        : candidatePluginIds[0];
       const targetTab = buildDefaultPluginTab(targetId);
       nextTabs = [targetTab];
       nextActiveTab = targetTab;
@@ -343,7 +405,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   openPluginView(pluginId, viewId, params, meta) {
-    const { openTabs } = get();
+    const { openTabs, detachedPlugins } = get();
+    if (detachedPlugins[pluginId]) {
+      if (detachedFocusHandler) {
+        void detachedFocusHandler(pluginId);
+      }
+      return;
+    }
     const defaults = PLUGIN_DEFAULT_META[pluginId] ?? { title: pluginId, icon: "puzzle" };
     const existing = !meta?.openNewTab
       ? openTabs.find((t) => t.kind === "plugin" && t.pluginId === pluginId)
@@ -384,7 +452,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       params,
     };
 
-    const nextTabs = [...openTabs, newTab];
+    const nextTabs = normalizeTabOrder([...openTabs, newTab]);
     set({
       openTabs: nextTabs,
       activeTabId: newTab.id,
@@ -425,7 +493,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         : { id: "tab-settings", title: localizedTitle, kind: "settings", icon: "settings" };
 
     set({
-      openTabs: [...openTabs, newTab],
+      openTabs: normalizeTabOrder([...openTabs, newTab]),
       activeTabId: newTab.id,
       activeView: view,
       activePluginId: null,
@@ -471,10 +539,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  togglePinTab(tabId) {
+    const { openTabs, activeTabId } = get();
+    if (!openTabs.some((t) => t.id === tabId)) return;
+    const nextTabs = normalizeTabOrder(
+      openTabs.map((t) =>
+        t.id === tabId ? { ...t, pinned: !t.pinned } : t
+      )
+    );
+    set({ openTabs: nextTabs });
+    persistTabsSnapshot(nextTabs, activeTabId);
+  },
+
   closeTab(tabId) {
     const { openTabs, activeTabId } = get();
     if (openTabs.length <= 1) return;
     const idx = openTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    if (openTabs[idx].pinned) return;
     const nextTabs = openTabs.filter((t) => t.id !== tabId);
     if (activeTabId !== tabId) {
       set({ openTabs: nextTabs });
@@ -488,9 +570,211 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeView: fallback.kind,
       activePluginId: fallback.kind === "plugin" ? fallback.pluginId ?? null : null,
       activeViewId: fallback.kind === "plugin" ? fallback.viewId ?? null : null,
-      activeViewParams: fallback.params,
+      activeViewParams: fallback.kind === "plugin" ? fallback.params : undefined,
     });
     persistTabsSnapshot(nextTabs, fallback.id);
+  },
+
+  closeOtherTabs(tabId) {
+    const { openTabs, activeTabId } = get();
+    const target = openTabs.find((t) => t.id === tabId);
+    if (!target) return;
+    const nextTabs = openTabs.filter((t) => t.id === tabId || t.pinned === true);
+    if (nextTabs.length === openTabs.length) return;
+    const activeStillExists = nextTabs.some((t) => t.id === activeTabId);
+    if (activeStillExists) {
+      set({ openTabs: nextTabs });
+      persistTabsSnapshot(nextTabs, activeTabId);
+      return;
+    }
+    set({
+      openTabs: nextTabs,
+      activeTabId: target.id,
+      activeView: target.kind,
+      activePluginId: target.kind === "plugin" ? target.pluginId ?? null : null,
+      activeViewId: target.kind === "plugin" ? target.viewId ?? null : null,
+      activeViewParams: target.kind === "plugin" ? target.params : undefined,
+      mobileImmersive: false,
+    });
+    persistTabsSnapshot(nextTabs, target.id);
+  },
+
+  closeTabsToRight(tabId) {
+    const { openTabs, activeTabId } = get();
+    const idx = openTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const target = openTabs[idx];
+    const nextTabs = openTabs.filter((t, i) => i <= idx || t.pinned === true);
+    if (nextTabs.length === openTabs.length) return;
+    const activeStillExists = nextTabs.some((t) => t.id === activeTabId);
+    if (activeStillExists) {
+      set({ openTabs: nextTabs });
+      persistTabsSnapshot(nextTabs, activeTabId);
+      return;
+    }
+    set({
+      openTabs: nextTabs,
+      activeTabId: target.id,
+      activeView: target.kind,
+      activePluginId: target.kind === "plugin" ? target.pluginId ?? null : null,
+      activeViewId: target.kind === "plugin" ? target.viewId ?? null : null,
+      activeViewParams: target.kind === "plugin" ? target.params : undefined,
+      mobileImmersive: false,
+    });
+    persistTabsSnapshot(nextTabs, target.id);
+  },
+
+  markPluginDetached(info) {
+    const { openTabs, activeTabId, detachedPlugins } = get();
+    const existingIdx = openTabs.findIndex(
+      (t) => t.kind === "plugin" && t.pluginId === info.pluginId
+    );
+    const existingTab = existingIdx >= 0 ? openTabs[existingIdx] : undefined;
+    const prevDetached = detachedPlugins[info.pluginId];
+    const wasPinned = Boolean(
+      existingTab?.pinned ?? info.wasPinned ?? prevDetached?.wasPinned
+    );
+
+    const nextDetached: Record<string, DetachedPluginWindowInfo> = {
+      ...detachedPlugins,
+      [info.pluginId]: {
+        label: info.label,
+        pluginId: info.pluginId,
+        viewId: info.viewId ?? existingTab?.viewId ?? prevDetached?.viewId,
+        title: info.title ?? existingTab?.title ?? prevDetached?.title,
+        icon: info.icon ?? existingTab?.icon ?? prevDetached?.icon,
+        wasPinned,
+      },
+    };
+
+    if (existingTab && openTabs.length > 1) {
+      const nextTabs = openTabs.filter((t) => t.id !== existingTab.id);
+      if (activeTabId === existingTab.id) {
+        const fallback = nextTabs[Math.max(0, existingIdx - 1)] ?? nextTabs[0];
+        set({
+          detachedPlugins: nextDetached,
+          openTabs: nextTabs,
+          activeTabId: fallback.id,
+          activeView: fallback.kind,
+          activePluginId:
+            fallback.kind === "plugin" ? fallback.pluginId ?? null : null,
+          activeViewId:
+            fallback.kind === "plugin" ? fallback.viewId ?? null : null,
+          activeViewParams:
+            fallback.kind === "plugin" ? fallback.params : undefined,
+          mobileImmersive: false,
+        });
+        persistTabsSnapshot(nextTabs, fallback.id);
+      } else {
+        set({
+          detachedPlugins: nextDetached,
+          openTabs: nextTabs,
+        });
+        persistTabsSnapshot(nextTabs, activeTabId);
+      }
+      return;
+    }
+
+    set({ detachedPlugins: nextDetached });
+  },
+
+  markPluginAttached(pluginId, options) {
+    const { openTabs, activeTabId, detachedPlugins } = get();
+    const prev = detachedPlugins[pluginId];
+    const nextDetached = { ...detachedPlugins };
+    delete nextDetached[pluginId];
+
+    if (!options?.restoreTab) {
+      set({ detachedPlugins: nextDetached });
+      return;
+    }
+
+    const shouldFocus = options.focusTab !== false;
+    const existing = openTabs.find(
+      (t) => t.kind === "plugin" && t.pluginId === pluginId
+    );
+
+    if (existing) {
+      const restoredPinned = Boolean(prev?.wasPinned || existing.pinned);
+      const nextTabs = normalizeTabOrder(
+        openTabs.map((t) =>
+          t.id === existing.id
+            ? { ...t, pinned: restoredPinned ? true : undefined }
+            : t
+        )
+      );
+      if (shouldFocus) {
+        set({
+          detachedPlugins: nextDetached,
+          openTabs: nextTabs,
+          activeTabId: existing.id,
+          activeView: "plugin",
+          activePluginId: pluginId,
+          activeViewId: existing.viewId ?? prev?.viewId ?? null,
+          activeViewParams: existing.params,
+          mobileImmersive: false,
+        });
+        persistTabsSnapshot(nextTabs, existing.id);
+      } else {
+        set({
+          detachedPlugins: nextDetached,
+          openTabs: nextTabs,
+        });
+        persistTabsSnapshot(nextTabs, activeTabId);
+      }
+      return;
+    }
+
+    const baseTab = buildDefaultPluginTab(pluginId);
+    const uniqueId = openTabs.some((t) => t.id === baseTab.id)
+      ? `${baseTab.id}-${Date.now().toString(36)}`
+      : baseTab.id;
+    const restoredTab: WorkspaceTab = {
+      ...baseTab,
+      id: uniqueId,
+      title: prev?.title?.trim() || baseTab.title,
+      icon: prev?.icon?.trim() || baseTab.icon,
+      viewId: prev?.viewId ?? baseTab.viewId,
+      ...(prev?.wasPinned ? { pinned: true } : {}),
+    };
+    const nextTabs = normalizeTabOrder([...openTabs, restoredTab]);
+
+    if (shouldFocus) {
+      set({
+        detachedPlugins: nextDetached,
+        openTabs: nextTabs,
+        activeTabId: restoredTab.id,
+        activeView: "plugin",
+        activePluginId: pluginId,
+        activeViewId: restoredTab.viewId ?? null,
+        activeViewParams: restoredTab.params,
+        mobileImmersive: false,
+      });
+      persistTabsSnapshot(nextTabs, restoredTab.id);
+    } else {
+      set({
+        detachedPlugins: nextDetached,
+        openTabs: nextTabs,
+      });
+      persistTabsSnapshot(nextTabs, activeTabId);
+    }
+  },
+
+  setDetachedPluginsSnapshot(items) {
+    const prev = get().detachedPlugins;
+    const next: Record<string, DetachedPluginWindowInfo> = {};
+    for (const item of items) {
+      const existing = prev[item.pluginId];
+      next[item.pluginId] = {
+        label: item.label,
+        pluginId: item.pluginId,
+        viewId: item.viewId ?? existing?.viewId,
+        title: item.title ?? existing?.title,
+        icon: item.icon ?? existing?.icon ?? undefined,
+        wasPinned: existing?.wasPinned,
+      };
+    }
+    set({ detachedPlugins: next });
   },
 
   addNewNoteTab() {
@@ -504,7 +788,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       icon: "file-text",
       params: { action: "create-note", nonce: Date.now() },
     };
-    const nextTabs = [...get().openTabs, newTab];
+    const nextTabs = normalizeTabOrder([...get().openTabs, newTab]);
     set({
       openTabs: nextTabs,
       activeTabId: newTab.id,

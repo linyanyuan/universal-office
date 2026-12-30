@@ -468,15 +468,28 @@ export interface CrossPluginAPI {
   ): Disposable;
 }
 
+export interface NetFetchInit {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  bodyBase64?: string;
+  followRedirects?: boolean;
+  timeoutMs?: number;
+  returnBytes?: boolean;
+}
+
+export interface NetFetchResponse {
+  ok: boolean;
+  status: number;
+  url: string;
+  headers: Record<string, string>;
+  bodyBase64?: string;
+  text(): Promise<string>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
 export interface NetAPI {
-  fetch(
-    url: string,
-    init?: { method?: string; headers?: Record<string, string>; body?: string }
-  ): Promise<{
-    status: number;
-    headers: Record<string, string>;
-    text(): Promise<string>;
-  }>;
+  fetch(url: string, init?: NetFetchInit): Promise<NetFetchResponse>;
 }
 
 export interface EventBusAPI {

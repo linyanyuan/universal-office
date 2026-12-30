@@ -33,8 +33,8 @@ pub use external_files::{ExternalNoteCheckResult, ExternalNoteFileInfo};
 pub use files::{FileRegistry, OpenedFileHandle};
 pub use llm_proxy::{
     build_http_client, resolve_endpoint_url, AiProviderConfig, AiProviderView, FetchModelsRequest,
-    FetchModelsResult, FetchedModelInfo, HttpProxyResponse, LlmProxy, LocalProviderDiscovery,
-    StreamEvent, TestConnectionRequest, TestConnectionResult,
+    FetchModelsResult, FetchedModelInfo, HttpProxyOptions, HttpProxyResponse, LlmProxy,
+    LocalProviderDiscovery, StreamEvent, TestConnectionRequest, TestConnectionResult,
 };
 pub use plugin_mgr::{
     DevMountInfo, PluginEntry, PluginInstallPreview, PluginManager, PluginManifest, PluginRecord,
@@ -845,16 +845,172 @@ impl OfficeCore {
         headers: Option<HashMap<String, String>>,
         body: Option<String>,
     ) -> AppResult<HttpProxyResponse> {
-        let parsed = Url::parse(url)?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| AppError::Validation("URL is missing host".into()))?;
-        if !self.plugins.has_net_permission(plugin_id, host)? {
-            return Err(AppError::PermissionDenied(format!(
-                "Plugin '{plugin_id}' lacks net:http:{host} permission"
+        self.net_proxy_fetch_with_options(
+            plugin_id,
+            url,
+            method,
+            headers,
+            body,
+            HttpProxyOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn net_proxy_fetch_with_options(
+        &self,
+        plugin_id: &str,
+        url: &str,
+        method: &str,
+        headers: Option<HashMap<String, String>>,
+        body: Option<String>,
+        options: HttpProxyOptions,
+    ) -> AppResult<HttpProxyResponse> {
+        const MAX_REDIRECTS: usize = 8;
+
+        let mut current_url = Url::parse(url)?;
+        if !matches!(current_url.scheme(), "http" | "https") {
+            return Err(AppError::Validation(format!(
+                "Unsupported URL scheme: {}",
+                current_url.scheme()
             )));
         }
-        self.llm.proxy_fetch(url, method, headers, body).await
+        let initial_host = current_url
+            .host_str()
+            .ok_or_else(|| AppError::Validation("URL is missing host".into()))?;
+        if !self.plugins.has_net_permission(plugin_id, initial_host)? {
+            return Err(AppError::PermissionDenied(format!(
+                "Plugin '{plugin_id}' lacks net:http:{initial_host} permission"
+            )));
+        }
+
+        let mut current_method = method.trim().to_ascii_uppercase();
+        let mut current_headers = headers.unwrap_or_default();
+        let mut current_body = body;
+        let mut current_options = options;
+        let mut collected_set_cookies: Vec<String> = Vec::new();
+
+        for hop in 0..=MAX_REDIRECTS {
+            let mut resp = self
+                .llm
+                .proxy_fetch_once(
+                    current_url.as_str(),
+                    &current_method,
+                    Some(current_headers.clone()),
+                    current_body.clone(),
+                    &current_options,
+                )
+                .await?;
+
+            let is_redirect = matches!(resp.status, 301 | 302 | 303 | 307 | 308);
+            let location = if current_options.follow_redirects && is_redirect {
+                resp.headers
+                    .get("location")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+
+            let Some(loc) = location else {
+                if !collected_set_cookies.is_empty() {
+                    if let Some(final_sc) = resp.headers.get("set-cookie") {
+                        for line in final_sc.split('\n') {
+                            if !line.trim().is_empty() {
+                                collected_set_cookies.push(line.to_string());
+                            }
+                        }
+                    }
+                    resp.headers
+                        .insert("set-cookie".to_string(), collected_set_cookies.join("\n"));
+                }
+                resp.final_url = Some(current_url.to_string());
+                return Ok(resp);
+            };
+
+            if hop == MAX_REDIRECTS {
+                return Err(AppError::Network(format!(
+                    "Too many redirects (exceeded {MAX_REDIRECTS})"
+                )));
+            }
+
+            let next_url = current_url.join(&loc).map_err(|e| {
+                AppError::Validation(format!("Invalid redirect Location '{loc}': {e}"))
+            })?;
+            if !matches!(next_url.scheme(), "http" | "https") {
+                return Err(AppError::Validation(format!(
+                    "Unsupported redirect URL scheme: {}",
+                    next_url.scheme()
+                )));
+            }
+            let next_host = next_url
+                .host_str()
+                .ok_or_else(|| AppError::Validation("Redirect URL is missing host".into()))?;
+            if !self.plugins.has_net_permission(plugin_id, next_host)? {
+                return Err(AppError::PermissionDenied(format!(
+                    "Plugin '{plugin_id}' lacks net:http:{next_host} permission for redirect target"
+                )));
+            }
+
+            let same_origin = is_same_origin(&current_url, &next_url);
+            if !same_origin {
+                remove_header_case_insensitive(&mut current_headers, "authorization");
+                remove_header_case_insensitive(&mut current_headers, "proxy-authorization");
+                remove_header_case_insensitive(&mut current_headers, "cookie");
+            }
+
+            let can_carry_set_cookie = same_origin
+                || (is_same_registrable_domain(&current_url, &next_url)
+                    && !(current_url.scheme().eq_ignore_ascii_case("https")
+                        && next_url.scheme().eq_ignore_ascii_case("http")));
+            if can_carry_set_cookie {
+                if let Some(sc_header) = resp.headers.get("set-cookie") {
+                    let current_host_lower = current_url
+                        .host_str()
+                        .map(|h| h.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let next_host_lower = next_host.to_ascii_lowercase();
+                    let mut eligible_lines = Vec::new();
+                    for line in sc_header.split('\n') {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if same_origin
+                            || set_cookie_applies_to_host(
+                                trimmed,
+                                &current_host_lower,
+                                &next_host_lower,
+                            )
+                        {
+                            eligible_lines.push(trimmed.to_string());
+                        }
+                    }
+                    if !eligible_lines.is_empty() {
+                        merge_set_cookies_into_request_headers(
+                            &mut current_headers,
+                            &eligible_lines,
+                        );
+                        collected_set_cookies.extend(eligible_lines);
+                    }
+                }
+            }
+
+            if matches!(resp.status, 301 | 302 | 303)
+                && !matches!(current_method.as_str(), "GET" | "HEAD")
+            {
+                current_method = "GET".to_string();
+                current_body = None;
+                current_options.body_base64 = None;
+                remove_header_case_insensitive(&mut current_headers, "content-length");
+                remove_header_case_insensitive(&mut current_headers, "content-type");
+            }
+
+            current_url = next_url;
+        }
+
+        Err(AppError::Network(format!(
+            "Too many redirects (exceeded {MAX_REDIRECTS})"
+        )))
     }
 
     // -------------------------------------------------------------------------
@@ -1295,6 +1451,128 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+fn is_same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str().map(|h| h.to_ascii_lowercase())
+            == b.host_str().map(|h| h.to_ascii_lowercase())
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn is_same_registrable_domain(a: &Url, b: &Url) -> bool {
+    let (Some(url::Host::Domain(da)), Some(url::Host::Domain(db))) = (a.host(), b.host()) else {
+        return false;
+    };
+    let da = da.trim_end_matches('.').to_ascii_lowercase();
+    let db = db.trim_end_matches('.').to_ascii_lowercase();
+    if da == "localhost" || db == "localhost" {
+        return false;
+    }
+    if da == db {
+        return true;
+    }
+    let pa: Vec<&str> = da.split('.').collect();
+    let pb: Vec<&str> = db.split('.').collect();
+    if pa.len() < 2 || pb.len() < 2 {
+        return false;
+    }
+    let suffix_len = if matches!(
+        (pa[pa.len() - 2], pa[pa.len() - 1]),
+        (
+            "com" | "net" | "org" | "gov" | "edu" | "ac" | "co",
+            "cn" | "uk" | "jp" | "au" | "hk" | "tw" | "sg" | "kr" | "nz" | "br" | "in"
+        )
+    ) {
+        3
+    } else {
+        2
+    };
+    if pa.len() < suffix_len || pb.len() < suffix_len {
+        return false;
+    }
+    pa[pa.len() - suffix_len..] == pb[pb.len() - suffix_len..]
+}
+
+fn set_cookie_applies_to_host(
+    set_cookie_line: &str,
+    source_host_lower: &str,
+    target_host_lower: &str,
+) -> bool {
+    for attr in set_cookie_line.split(';').skip(1) {
+        let trimmed = attr.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("domain") {
+                let dom = v.trim().trim_start_matches('.').to_ascii_lowercase();
+                if dom.is_empty() {
+                    return false;
+                }
+                return target_host_lower == dom
+                    || target_host_lower.ends_with(&format!(".{dom}"));
+            }
+        }
+    }
+    source_host_lower == target_host_lower
+}
+
+fn remove_header_case_insensitive(
+    headers: &mut HashMap<String, String>,
+    target_lower: &str,
+) -> Option<String> {
+    let keys: Vec<String> = headers
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case(target_lower))
+        .cloned()
+        .collect();
+    let mut last = None;
+    for k in keys {
+        last = headers.remove(&k);
+    }
+    last
+}
+
+fn merge_set_cookies_into_request_headers(
+    headers: &mut HashMap<String, String>,
+    set_cookie_lines: &[String],
+) {
+    let existing = remove_header_case_insensitive(headers, "cookie");
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(cookie_str) = existing {
+        for part in cookie_str.split(';') {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if !key.is_empty() {
+                    pairs.push((key.to_string(), v.trim().to_string()));
+                }
+            }
+        }
+    }
+
+    for line in set_cookie_lines {
+        let first_seg = line.split(';').next().unwrap_or("").trim();
+        if let Some((k, v)) = first_seg.split_once('=') {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let val = v.trim().to_string();
+            if let Some(existing_entry) = pairs.iter_mut().find(|(ek, _)| ek == key) {
+                existing_entry.1 = val;
+            } else {
+                pairs.push((key.to_string(), val));
+            }
+        }
+    }
+
+    if !pairs.is_empty() {
+        let merged = pairs
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        headers.insert("Cookie".to_string(), merged);
+    }
 }
 
 #[cfg(test)]
@@ -2715,5 +2993,261 @@ description: "GB/T 9704 公文写作与润色校对规范"
         assert_eq!(file.name, "dropped.md");
         assert_eq!(file.extension, ".md");
         assert_eq!(file.content, "# 拖入笔记\n\n安全校验通过");
+    }
+
+    #[tokio::test]
+    async fn net_proxy_wildcard_permission_and_redirect_security() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let ws = TempWorkspace::new("net-proxy-redirect");
+        let core = OfficeCore::with_options(ws.path(), false).unwrap();
+
+        let install_plugin = |plugin_id: &str, perms: &[&str]| {
+            let manifest = json!({
+                "schemaVersion": 1,
+                "id": plugin_id,
+                "name": plugin_id,
+                "version": "1.0.0",
+                "minHostVersion": "0.1.0",
+                "description": "net test plugin",
+                "platforms": ["windows", "macos", "android"],
+                "entry": { "module": "ui/index.js" },
+                "permissions": perms
+            });
+            let uop = ws.path().join(format!("{plugin_id}.uop"));
+            build_sample_uop(
+                &uop,
+                &[
+                    ("manifest.json", manifest.to_string().as_bytes()),
+                    ("ui/index.js", b"export default { activate() {} };"),
+                ],
+            );
+            let preview = core.plugin_install_local(&uop).expect("preview");
+            core.plugin_confirm_install(
+                &preview.staging_id,
+                perms.iter().map(|s| s.to_string()).collect(),
+            )
+            .expect("confirm");
+        };
+
+        install_plugin("com.test.net.wildcard", &["net:http:*"]);
+        install_plugin("com.test.net.loopback", &["net:http:127.0.0.1"]);
+
+        // 1. Verify `net:http:*` grants any domain, while specific allowlist denies others
+        assert!(core
+            .plugins()
+            .has_net_permission("com.test.net.wildcard", "example.com")
+            .unwrap());
+        assert!(core
+            .plugins()
+            .has_net_permission("com.test.net.wildcard", "sub.zhihu.com")
+            .unwrap());
+        assert!(core
+            .plugins()
+            .has_net_permission("com.test.net.loopback", "127.0.0.1")
+            .unwrap());
+        assert!(!core
+            .plugins()
+            .has_net_permission("com.test.net.loopback", "evil.example.org")
+            .unwrap());
+
+        // 2. Per-hop permission check: redirect to disallowed host must fail closed
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: https://evil.example.org/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+
+            let err = core
+                .net_proxy_fetch_with_options(
+                    "com.test.net.loopback",
+                    &format!("http://127.0.0.1:{port}/start"),
+                    "GET",
+                    None,
+                    None,
+                    HttpProxyOptions {
+                        follow_redirects: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, AppError::PermissionDenied(_)),
+                "expected PermissionDenied on disallowed redirect hop, got {err:?}"
+            );
+            let _ = srv.join();
+        }
+
+        // 3. Same-origin 302 POST->GET switch + cookie jar merge + final Set-Cookie accumulation
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = std::thread::spawn(move || {
+                // Hop 1: POST /login -> 302 /dashboard with two Set-Cookie headers
+                if let Ok((mut s1, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = s1.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    assert!(req.starts_with("POST /login HTTP/1.1"));
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: /dashboard\r\nSet-Cookie: sid=abc123; Path=/; HttpOnly\r\nSet-Cookie: theme=dark; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = s1.write_all(resp.as_bytes());
+                }
+                // Hop 2: GET /dashboard with merged Cookie + preserved same-origin Authorization
+                if let Ok((mut s2, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = s2.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let req_lower = req.to_ascii_lowercase();
+                    assert!(
+                        req.starts_with("GET /dashboard HTTP/1.1"),
+                        "302 should switch POST to GET, got: {req}"
+                    );
+                    assert!(
+                        req_lower.contains("authorization: bearer same-origin-token"),
+                        "same-origin redirect should preserve Authorization"
+                    );
+                    assert!(
+                        req_lower.contains("cookie:")
+                            && req_lower.contains("prev=1")
+                            && req_lower.contains("sid=abc123")
+                            && req_lower.contains("theme=dark"),
+                        "same-origin redirect should merge Set-Cookie into Cookie header, got: {req}"
+                    );
+                    assert!(
+                        !req_lower.contains("content-type:"),
+                        "302 POST->GET should strip Content-Type"
+                    );
+                    let body = "dashboard-ok";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nSet-Cookie: final=yes; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s2.write_all(resp.as_bytes());
+                }
+            });
+
+            let mut hdrs = HashMap::new();
+            hdrs.insert(
+                "Authorization".to_string(),
+                "Bearer same-origin-token".to_string(),
+            );
+            hdrs.insert("Cookie".to_string(), "prev=1".to_string());
+            hdrs.insert("Content-Type".to_string(), "application/json".to_string());
+
+            let res = core
+                .net_proxy_fetch_with_options(
+                    "com.test.net.wildcard",
+                    &format!("http://127.0.0.1:{port}/login"),
+                    "POST",
+                    Some(hdrs),
+                    Some("{\"u\":\"a\"}".to_string()),
+                    HttpProxyOptions {
+                        follow_redirects: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("same-origin redirect should succeed");
+
+            assert_eq!(res.status, 200);
+            assert_eq!(res.body, "dashboard-ok");
+            assert_eq!(
+                res.final_url.as_deref(),
+                Some(format!("http://127.0.0.1:{port}/dashboard").as_str())
+            );
+            let sc = res.headers.get("set-cookie").expect("set-cookie preserved");
+            assert!(sc.contains("sid=abc123"));
+            assert!(sc.contains("theme=dark"));
+            assert!(sc.contains("final=yes"));
+            let _ = srv.join();
+        }
+
+        // 4. Cross-origin redirect (different port) strips Authorization, Proxy-Authorization, and Cookie
+        {
+            let listener_a = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port_a = listener_a.local_addr().unwrap().port();
+            let listener_b = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port_b = listener_b.local_addr().unwrap().port();
+
+            let srv_a = std::thread::spawn(move || {
+                if let Ok((mut s, _)) = listener_a.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf);
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port_b}/landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            });
+            let srv_b = std::thread::spawn(move || {
+                if let Ok((mut s, _)) = listener_b.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req_lower = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    assert!(
+                        !req_lower.contains("authorization:"),
+                        "cross-origin redirect must strip Authorization, got: {req_lower}"
+                    );
+                    assert!(
+                        !req_lower.contains("proxy-authorization:"),
+                        "cross-origin redirect must strip Proxy-Authorization, got: {req_lower}"
+                    );
+                    assert!(
+                        !req_lower.contains("cookie:"),
+                        "cross-origin redirect must strip Cookie, got: {req_lower}"
+                    );
+                    assert!(
+                        req_lower.contains("x-safe: keep-me"),
+                        "cross-origin redirect should preserve non-sensitive headers"
+                    );
+                    let body = "cross-ok";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            });
+
+            let mut hdrs = HashMap::new();
+            hdrs.insert("Authorization".to_string(), "Bearer secret".to_string());
+            hdrs.insert("Proxy-Authorization".to_string(), "Basic secret".to_string());
+            hdrs.insert("Cookie".to_string(), "session=secret".to_string());
+            hdrs.insert("X-Safe".to_string(), "keep-me".to_string());
+
+            let res = core
+                .net_proxy_fetch_with_options(
+                    "com.test.net.wildcard",
+                    &format!("http://127.0.0.1:{port_a}/cross"),
+                    "GET",
+                    Some(hdrs),
+                    None,
+                    HttpProxyOptions {
+                        follow_redirects: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("cross-origin redirect should succeed for wildcard plugin");
+
+            assert_eq!(res.status, 200);
+            assert_eq!(res.body, "cross-ok");
+            assert_eq!(
+                res.final_url.as_deref(),
+                Some(format!("http://127.0.0.1:{port_b}/landing").as_str())
+            );
+            let _ = srv_a.join();
+            let _ = srv_b.join();
+        }
     }
 }

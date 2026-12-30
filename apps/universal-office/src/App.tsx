@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { LayoutMode } from "@uoffice/plugin-sdk";
-import { AlertTriangle, Blocks, Loader2, RotateCcw } from "lucide-react";
+import {
+  AlertTriangle,
+  Blocks,
+  CornerDownLeft,
+  ExternalLink,
+  Loader2,
+  RotateCcw,
+} from "lucide-react";
 import { AiSidebar } from "@/components/ai/AiSidebar";
 import { PluginCenter } from "@/components/marketplace/PluginCenter";
 import { SettingsView } from "@/components/settings/SettingsView";
@@ -24,6 +31,10 @@ import { useT } from "@/i18n";
 import { agentRuntime } from "@/runtime/agentRuntime";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
 import {
+  dockBackPluginWindow,
+  focusDetachedPluginWindow,
+} from "@/runtime/pluginWindowActions";
+import {
   getAllShortcutDescriptors,
   matchesShortcut,
   resolveEffectiveActionRingTrigger,
@@ -35,7 +46,10 @@ import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSyncStore } from "@/stores/syncStore";
 import { useUpdaterStore } from "@/stores/updaterStore";
-import { useWorkspaceStore } from "@/stores/workspaceStore";
+import {
+  registerDetachedFocusHandler,
+  useWorkspaceStore,
+} from "@/stores/workspaceStore";
 
 function PluginWorkspaceSlot({
   pluginId,
@@ -51,6 +65,7 @@ function PluginWorkspaceSlot({
   const { t } = useT();
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const openPluginView = useWorkspaceStore((s) => s.openPluginView);
+  const detachedInfo = useWorkspaceStore((s) => s.detachedPlugins[pluginId]);
 
   // Subscribe to pluginStore so enabling/disabling re-renders slot cleanly
   const plugins = usePluginStore((s) => s.plugins);
@@ -64,6 +79,43 @@ function PluginWorkspaceSlot({
 
   const targetPluginId = pluginId;
   const pluginEntry = pluginRuntime.getPlugin(targetPluginId);
+
+  if (detachedInfo) {
+    const displayName =
+      detachedInfo.title || pluginEntry?.manifest.name || targetPluginId;
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8 bg-light-background dark:bg-dark-background text-center gap-3">
+        <div className="w-11 h-11 rounded bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary flex items-center justify-center">
+          <ExternalLink className="w-5 h-5" />
+        </div>
+        <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+          {t("detachedWindow.placeholderTitle")}
+        </h2>
+        <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md break-words">
+          {t("detachedWindow.placeholderDesc", { name: displayName })}
+        </p>
+        <div className="flex items-center gap-2 mt-1">
+          <button
+            type="button"
+            onClick={() => void focusDetachedPluginWindow(targetPluginId)}
+            className="h-8 px-4 rounded-sm bg-office-blue text-white text-label-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:opacity-90"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{t("detachedWindow.focusWindow")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void dockBackPluginWindow(targetPluginId)}
+            className="h-8 px-3 rounded-sm border border-light-outline-variant dark:border-dark-outline-variant text-label-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:border-office-blue"
+          >
+            <CornerDownLeft className="w-3.5 h-3.5" />
+            <span>{t("detachedWindow.dockBack")}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const registeredView = pluginRuntime.getPluginView(
     targetPluginId,
     viewId ?? undefined
@@ -204,6 +256,9 @@ export function App() {
     let cancelled = false;
 
     // 1. Bind HostContext callbacks to Zustand stores & runtimes
+    registerDetachedFocusHandler((pluginId) =>
+      focusDetachedPluginWindow(pluginId)
+    );
     pluginRuntime.setHostCallbacks({
       getTheme: () => useSettingsStore.getState().theme,
       onThemeChange: (cb) => useSettingsStore.getState().subscribeTheme(cb),
@@ -232,6 +287,10 @@ export function App() {
         void agentRuntime.sendMessage(trimmed);
       },
       openView: (pluginId, viewId, params) => {
+        if (useWorkspaceStore.getState().detachedPlugins[pluginId]) {
+          void focusDetachedPluginWindow(pluginId);
+          return;
+        }
         useWorkspaceStore.getState().openPluginView(pluginId, viewId, params);
       },
       inlineGenerate: (_pluginId, request) => agentRuntime.inlineGenerate(request),
@@ -275,9 +334,54 @@ export function App() {
         useWorkspaceStore.getState().setCommandPaletteOpen(true);
       }
     );
+    const syncCompletedForwardSub = pluginRuntime.onEvent(
+      "sync:completed",
+      (payload) => {
+        if (!isTauriRuntime()) return;
+        if (
+          payload &&
+          typeof payload === "object" &&
+          (payload as { __internalDockBack?: boolean }).__internalDockBack
+        ) {
+          return;
+        }
+        if (Object.keys(useWorkspaceStore.getState().detachedPlugins).length === 0) {
+          return;
+        }
+        void tauriBridge
+          .pluginWindowBroadcastEvent("sync:completed", payload ?? {}, "main", null)
+          .catch(() => {});
+      }
+    );
+    const syncReloadedForwardSub = pluginRuntime.onEvent(
+      "host:sync-reloaded",
+      (payload) => {
+        if (!isTauriRuntime()) return;
+        if (
+          payload &&
+          typeof payload === "object" &&
+          (payload as { __internalDockBack?: boolean }).__internalDockBack
+        ) {
+          return;
+        }
+        if (Object.keys(useWorkspaceStore.getState().detachedPlugins).length === 0) {
+          return;
+        }
+        void tauriBridge
+          .pluginWindowBroadcastEvent(
+            "host:sync-reloaded",
+            payload ?? {},
+            "main",
+            null
+          )
+          .catch(() => {});
+      }
+    );
 
     let unlistenOverlayEvt: (() => void) | null = null;
     let unlistenOverlayClosed: (() => void) | null = null;
+    let unlistenPluginWindowClosed: (() => void) | null = null;
+    let unlistenPluginWindowEvt: (() => void) | null = null;
     if (isTauriRuntime()) {
       void import("@tauri-apps/api/event").then(async ({ listen }) => {
         const u1 = await listen<{
@@ -309,7 +413,13 @@ export function App() {
               params?: Record<string, unknown>;
             } | null;
             if (p?.pluginId) {
-              useWorkspaceStore.getState().openPluginView(p.pluginId, p.viewId, p.params);
+              if (useWorkspaceStore.getState().detachedPlugins[p.pluginId]) {
+                void focusDetachedPluginWindow(p.pluginId);
+              } else {
+                useWorkspaceStore
+                  .getState()
+                  .openPluginView(p.pluginId, p.viewId, p.params);
+              }
             }
             return;
           }
@@ -322,12 +432,121 @@ export function App() {
         }>("uoffice:overlay-closed", (evt) => {
           pluginRuntime.emitEvent("overlay:closed", evt.payload);
         });
+        const u3 = await listen<{
+          label: string;
+          pluginId: string;
+          dockBack: boolean;
+        }>("uoffice:plugin-window-closed", async (evt) => {
+          const { pluginId, dockBack } = evt.payload;
+          if (!pluginId) return;
+          const ws = useWorkspaceStore.getState();
+          const hasPlaceholderTab = ws.openTabs.some(
+            (tab) => tab.kind === "plugin" && tab.pluginId === pluginId
+          );
+          const entry = pluginRuntime.getPlugin(pluginId);
+          if (entry && entry.enabled) {
+            try {
+              if (!entry.active) {
+                await pluginRuntime.activatePlugin(pluginId);
+              }
+              pluginRuntime.emitEvent("sync:completed", {
+                changedPluginIds: [pluginId],
+                localChanged: true,
+                __internalDockBack: true,
+              });
+              pluginRuntime.emitEvent("host:sync-reloaded", {
+                pluginId,
+                __internalDockBack: true,
+              });
+            } catch (err) {
+              console.error(
+                `[App] Failed to reactivate plugin "${pluginId}" after detached window closed:`,
+                err
+              );
+            }
+          }
+          useWorkspaceStore.getState().markPluginAttached(pluginId, {
+            restoreTab: Boolean(dockBack || hasPlaceholderTab),
+            focusTab: Boolean(dockBack),
+          });
+          if (dockBack) {
+            void tauriBridge.systemFocusMainWindow();
+          }
+        });
+        const u4 = await listen<{
+          event: string;
+          payload: unknown;
+          sourceWindow: string;
+          pluginId?: string | null;
+        }>("uoffice:plugin-window-event", (evt) => {
+          const { event, payload, sourceWindow, pluginId: sourcePluginId } =
+            evt.payload;
+          if (sourceWindow === "main") return;
+          if (event === "host:plugin-window-open-ai") {
+            const p = payload as {
+              prompt?: string;
+              options?: { autoSend?: boolean };
+              pluginId?: string;
+            } | null;
+            void tauriBridge.systemFocusMainWindow();
+            useWorkspaceStore.getState().setCopilotOpen(true);
+            const trimmed = p?.prompt?.trim();
+            if (!trimmed) {
+              if (p?.options?.autoSend === false) {
+                useAiStore.getState().requestComposerFocus();
+              }
+              return;
+            }
+            if (p?.options?.autoSend === false) {
+              const aiState = useAiStore.getState();
+              aiState.setAttachActiveContext(true);
+              aiState.prefillDraftPrompt(p.prompt!);
+              void agentRuntime.refreshActiveContext();
+              return;
+            }
+            void agentRuntime.sendMessage(trimmed);
+            return;
+          }
+          if (event === "host:plugin-window-open-view") {
+            const p = payload as {
+              pluginId?: string;
+              viewId?: string;
+              params?: Record<string, unknown>;
+            } | null;
+            if (!p?.pluginId) return;
+            if (useWorkspaceStore.getState().detachedPlugins[p.pluginId]) {
+              void focusDetachedPluginWindow(p.pluginId);
+              return;
+            }
+            void tauriBridge.systemFocusMainWindow();
+            useWorkspaceStore
+              .getState()
+              .openPluginView(p.pluginId, p.viewId, p.params);
+            return;
+          }
+          if (event === "host:plugin-window-kv-mutated") {
+            const detail = payload as
+              | { namespace?: string; key?: string }
+              | null
+              | undefined;
+            if (!sourcePluginId) return;
+            useSyncStore.getState().scheduleDebouncedSync({
+              namespace: sourcePluginId,
+              key: detail?.key,
+            });
+            return;
+          }
+        });
         if (cancelled) {
           u1();
           u2();
+          u3();
+          u4();
         } else {
           unlistenOverlayEvt = u1;
           unlistenOverlayClosed = u2;
+          unlistenPluginWindowClosed = u3;
+          unlistenPluginWindowEvt = u4;
         }
       });
     }
@@ -343,11 +562,15 @@ export function App() {
           .catch(() => null);
         if (cancelled) return;
         if (target?.pluginId && pluginRuntime.getPlugin(target.pluginId)?.enabled) {
-          useWorkspaceStore.getState().openPluginView(
-            target.pluginId,
-            target.viewId ?? undefined,
-            target.params ? { ...target.params } : undefined
-          );
+          if (useWorkspaceStore.getState().detachedPlugins[target.pluginId]) {
+            void focusDetachedPluginWindow(target.pluginId);
+          } else {
+            useWorkspaceStore.getState().openPluginView(
+              target.pluginId,
+              target.viewId ?? undefined,
+              target.params ? { ...target.params } : undefined
+            );
+          }
         }
       } finally {
         launchCheckInFlight = false;
@@ -362,7 +585,21 @@ export function App() {
           useAiStore.getState().hydrateSessions(),
           useSyncStore.getState().init(),
         ]);
-        await pluginRuntime.bootstrap();
+        const existingDetached = isTauriRuntime()
+          ? await tauriBridge.pluginWindowList().catch(() => [])
+          : [];
+        await pluginRuntime.bootstrap({
+          skipActivatePluginIds: existingDetached.map((w) => w.pluginId),
+        });
+        useWorkspaceStore.getState().setDetachedPluginsSnapshot(
+          existingDetached.map((item) => ({
+            label: item.label,
+            pluginId: item.pluginId,
+            viewId: item.viewId,
+            title: item.title,
+            icon: item.icon ?? null,
+          }))
+        );
         await usePluginStore.getState().hydrateRailOrder();
         usePluginStore.getState().syncFromRuntime();
         const { startupBehavior, startupPluginId, copilotStartup } =
@@ -401,6 +638,7 @@ export function App() {
 
     return () => {
       cancelled = true;
+      registerDetachedFocusHandler(null);
       document.removeEventListener("visibilitychange", handleNotificationResume);
       window.removeEventListener("focus", handleNotificationEvent);
       window.removeEventListener("uoffice:notification-launch", handleNotificationEvent);
@@ -410,8 +648,12 @@ export function App() {
       disposeUpdater();
       mobileImmersiveSub.dispose();
       openCommandPaletteSub.dispose();
+      syncCompletedForwardSub.dispose();
+      syncReloadedForwardSub.dispose();
       unlistenOverlayEvt?.();
       unlistenOverlayClosed?.();
+      unlistenPluginWindowClosed?.();
+      unlistenPluginWindowEvt?.();
     };
   }, []);
 
@@ -835,7 +1077,9 @@ export function App() {
           }
           return;
         }
-        const enabledIds = pluginRuntime.getEnabledPluginIds();
+        const enabledIds = pluginRuntime
+          .getEnabledPluginIds()
+          .filter((id) => !ws.detachedPlugins[id]);
         if (enabledIds.length > 1) {
           const curPluginIdx = ws.activePluginId
             ? enabledIds.indexOf(ws.activePluginId)
@@ -872,6 +1116,10 @@ export function App() {
           const enabledIds = pluginRuntime.getEnabledPluginIds();
           const targetId = enabledIds[slot - 1];
           if (targetId) {
+            if (useWorkspaceStore.getState().detachedPlugins[targetId]) {
+              void focusDetachedPluginWindow(targetId);
+              return;
+            }
             const entry = pluginRuntime.getPlugin(targetId);
             const firstView = entry?.manifest.contributes?.views?.[0];
             useWorkspaceStore

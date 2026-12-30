@@ -476,6 +476,8 @@ export interface NetProxyResponse {
   status: number;
   headers: Record<string, string>;
   body: string;
+  finalUrl?: string;
+  bodyBase64?: string;
 }
 
 export interface OverlayWindowMeta {
@@ -519,6 +521,25 @@ export interface OverlayBoundsInput {
   y?: number;
   width?: number;
   height?: number;
+}
+
+export interface PluginWindowOpenRequest {
+  pluginId: string;
+  viewId?: string;
+  title?: string;
+  icon?: string;
+  params?: Record<string, unknown>;
+  backgroundColor?: string;
+}
+
+export interface PluginWindowMeta {
+  label: string;
+  pluginId: string;
+  viewId: string;
+  title: string;
+  icon?: string | null;
+  alwaysOnTop: boolean;
+  params: Record<string, unknown>;
 }
 
 export interface SystemInfo {
@@ -3217,7 +3238,15 @@ export const tauriBridge = {
   async netProxyFetch(
     pluginId: string,
     url: string,
-    init?: { method?: string; headers?: Record<string, string>; body?: string }
+    init?: {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      bodyBase64?: string;
+      followRedirects?: boolean;
+      timeoutMs?: number;
+      returnBytes?: boolean;
+    }
   ): Promise<NetProxyResponse> {
     return invokeOrFallback<NetProxyResponse>(
       "net_proxy_fetch",
@@ -3227,6 +3256,10 @@ export const tauriBridge = {
         method: init?.method ?? "GET",
         headers: init?.headers ?? {},
         body: init?.body,
+        bodyBase64: init?.bodyBase64,
+        followRedirects: init?.followRedirects,
+        timeoutMs: init?.timeoutMs,
+        returnBytes: init?.returnBytes,
       },
       async () => {
         const target = new URL(url);
@@ -3241,22 +3274,50 @@ export const tauriBridge = {
           const lower = k.toLowerCase();
           return lower === "authorization" || lower === "proxy-authorization";
         });
+        let reqBody: BodyInit | undefined = init?.body;
+        if (init?.bodyBase64) {
+          const bin = atob(init.bodyBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          reqBody = bytes;
+        }
         const resp = await fetch(url, {
           ...(hasAuthHeader || target.pathname === "/v1"
             ? { redirect: "error" as const, credentials: "omit" as const }
-            : {}),
+            : { redirect: init?.followRedirects ? ("follow" as const) : ("manual" as const) }),
           method: init?.method ?? "GET",
           headers: init?.headers,
-          body: init?.body,
+          body: reqBody,
         });
         const headers: Record<string, string> = {};
         resp.headers.forEach((v, k) => {
           headers[k] = v;
         });
+        const buf = await resp.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let body: string;
+        let isValidUtf8 = true;
+        try {
+          body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          isValidUtf8 = false;
+          body = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+        }
+        let bodyBase64: string | undefined;
+        if (init?.returnBytes || !isValidUtf8) {
+          let bin = "";
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          bodyBase64 = btoa(bin);
+        }
         return {
           status: resp.status,
           headers,
-          body: await resp.text(),
+          body,
+          finalUrl: resp.url || url,
+          bodyBase64,
         };
       }
     );
@@ -3456,6 +3517,15 @@ export const tauriBridge = {
     if (!isTauriRuntime()) return;
     try {
       await invoke<void>("system_show_main_window");
+    } catch {
+      // Ignore if backend command is unavailable
+    }
+  },
+
+  async systemFocusMainWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("system_focus_main_window");
     } catch {
       // Ignore if backend command is unavailable
     }
@@ -3914,6 +3984,77 @@ export const tauriBridge = {
       event,
       payload,
       sourceWindow,
+    });
+  },
+
+  async pluginWindowOpen(
+    request: PluginWindowOpenRequest
+  ): Promise<PluginWindowMeta> {
+    if (!isTauriRuntime()) {
+      throw new Error("当前平台不支持独立应用窗口（仅桌面端可用）。");
+    }
+    return invoke<PluginWindowMeta>("plugin_window_open", { request });
+  },
+
+  async pluginWindowGetMeta(label: string): Promise<PluginWindowMeta | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<PluginWindowMeta | null>("plugin_window_get_meta", { label });
+  },
+
+  async pluginWindowShow(label: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("plugin_window_show", { label });
+  },
+
+  async pluginWindowFocus(pluginId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("plugin_window_focus", { pluginId });
+  },
+
+  async pluginWindowClose(
+    pluginId: string,
+    dockBack?: boolean
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("plugin_window_close", {
+      pluginId,
+      dockBack: dockBack ?? false,
+    });
+  },
+
+  async pluginWindowList(): Promise<PluginWindowMeta[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<PluginWindowMeta[]>("plugin_window_list");
+  },
+
+  async pluginWindowSetAlwaysOnTop(
+    label: string,
+    alwaysOnTop: boolean
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("plugin_window_set_always_on_top", {
+      label,
+      alwaysOnTop,
+    });
+  },
+
+  async pluginWindowToggleMaximize(label: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("plugin_window_toggle_maximize", { label });
+  },
+
+  async pluginWindowBroadcastEvent(
+    event: string,
+    payload?: unknown,
+    sourceWindow?: string,
+    pluginId?: string | null
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("plugin_window_broadcast_event", {
+      event,
+      payload: payload ?? null,
+      sourceWindow: sourceWindow ?? "main",
+      pluginId: pluginId ?? null,
     });
   },
 

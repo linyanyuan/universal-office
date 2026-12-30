@@ -1,7 +1,25 @@
-import { useEffect, useRef, useState } from "react";
-import { Blocks, Search, Settings } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AppWindow,
+  Blocks,
+  CornerDownLeft,
+  ExternalLink,
+  RotateCw,
+  Search,
+  Settings,
+} from "lucide-react";
 import { PluginIcon } from "@/components/shell/PluginIcon";
+import {
+  ShellContextMenu,
+  type ShellContextMenuSection,
+} from "@/components/shell/ShellContextMenu";
 import { useT } from "@/i18n";
+import {
+  detachPluginToWindow,
+  dockBackPluginWindow,
+  focusDetachedPluginWindow,
+  reloadPluginEverywhere,
+} from "@/runtime/pluginWindowActions";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
@@ -35,6 +53,7 @@ export function ActivityRail() {
 
   const activeView = useWorkspaceStore((s) => s.activeView);
   const activePluginId = useWorkspaceStore((s) => s.activePluginId);
+  const detachedPlugins = useWorkspaceStore((s) => s.detachedPlugins);
   const openPluginView = useWorkspaceStore((s) => s.openPluginView);
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const commandPaletteOpen = useWorkspaceStore((s) => s.commandPaletteOpen);
@@ -51,6 +70,11 @@ export function ActivityRail() {
     isUpdateUnskipped(updateCheckResult, skippedUpdateVersion);
 
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    pluginId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const suppressClickRef = useRef(false);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -222,6 +246,71 @@ export function ActivityRail() {
         )
       : null;
 
+  const menuPlugin = useMemo(
+    () =>
+      contextMenu
+        ? railPlugins.find((plugin) => plugin.id === contextMenu.pluginId) ?? null
+        : null,
+    [contextMenu, railPlugins]
+  );
+
+  const menuSections = useMemo<ShellContextMenuSection[]>(() => {
+    if (!menuPlugin) return [];
+    const isDetached = Boolean(detachedPlugins[menuPlugin.id]);
+
+    return [
+      {
+        id: "window-actions",
+        items: isDetached
+          ? [
+              {
+                id: "focus-detached-window",
+                label: t("titlebar.tabMenu.focusDetachedWindow"),
+                icon: <AppWindow className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void focusDetachedPluginWindow(menuPlugin.id);
+                },
+              },
+              {
+                id: "dock-back-to-main",
+                label: t("titlebar.tabMenu.dockBackToMain"),
+                icon: <CornerDownLeft className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void dockBackPluginWindow(menuPlugin.id);
+                },
+              },
+            ]
+          : [
+              {
+                id: "open-in-new-window",
+                label: t("titlebar.tabMenu.openInNewWindow"),
+                icon: <ExternalLink className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void detachPluginToWindow(menuPlugin.id, {
+                    viewId: menuPlugin.manifest?.contributes?.views?.[0]?.id,
+                    title: menuPlugin.name,
+                    icon: menuPlugin.icon,
+                  });
+                },
+              },
+            ],
+      },
+      {
+        id: "plugin-actions",
+        items: [
+          {
+            id: "reload-app",
+            label: t("titlebar.tabMenu.reloadApp"),
+            icon: <RotateCw className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              void reloadPluginEverywhere(menuPlugin.id);
+            },
+          },
+        ],
+      },
+    ];
+  }, [menuPlugin, detachedPlugins, t]);
+
   return (
     <aside className="w-[48px] shrink-0 flex flex-col items-center justify-between py-gutter-sm border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container/60 dark:bg-dark-surface-container-lowest select-none">
       {/* Top: Global Search Trigger + Dynamic Enabled Plugins (Pointer Events Drag-to-Reorder) */}
@@ -250,6 +339,7 @@ export function ActivityRail() {
         >
         {railPlugins.map((item, index) => {
           const active = activeView === "plugin" && activePluginId === item.id;
+          const isDetached = Boolean(detachedPlugins[item.id]);
           const isBeingDragged = dragState?.fromIndex === index;
           const hasPositionChange =
             dragState !== null && pendingToIndex !== dragState.fromIndex;
@@ -269,6 +359,15 @@ export function ActivityRail() {
                 itemRefs.current[index] = el;
               }}
               onPointerDown={(e) => handleItemPointerDown(e, index)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setContextMenu({
+                  pluginId: item.id,
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
               className={`relative group w-full flex justify-center touch-none transition-transform ${
                 isBeingDragged ? "opacity-45 scale-95" : ""
               }`}
@@ -289,6 +388,10 @@ export function ActivityRail() {
                     suppressClickRef.current = false;
                     return;
                   }
+                  if (isDetached) {
+                    void focusDetachedPluginWindow(item.id);
+                    return;
+                  }
                   openPluginView(
                     item.id,
                     item.manifest?.contributes?.views?.[0]?.id,
@@ -298,8 +401,10 @@ export function ActivityRail() {
                 }}
                 title={`${item.name} (${
                   item.builtin ? t("rail.builtinTag") : t("rail.installedTag")
-                }) · ${t("rail.dragToReorder")}`}
-                className={`w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
+                })${isDetached ? ` · ${t("rail.detachedTag")}` : ""} · ${t(
+                  "rail.dragToReorder"
+                )}`}
+                className={`relative w-9 h-9 rounded-sm flex items-center justify-center transition-colors duration-state-change ${
                   active
                     ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary"
                     : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -310,11 +415,17 @@ export function ActivityRail() {
                   iconUrl={item.iconUrl}
                   pluginId={item.id}
                   className={`w-[18px] h-[18px] ${
-                    active
+                    active || isDetached
                       ? ""
                       : "grayscale opacity-75 group-hover:grayscale-0 group-hover:opacity-100"
                   }`}
                 />
+                {isDetached && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500 dark:bg-emerald-400 ring-2 ring-light-surface-container dark:ring-dark-surface-container-lowest pointer-events-none"
+                  />
+                )}
               </button>
               <span className="pointer-events-none opacity-0 group-hover:opacity-60 absolute -bottom-0.5 text-[8px] leading-none text-light-outline dark:text-dark-outline">
                 •••
@@ -374,6 +485,13 @@ export function ActivityRail() {
           </button>
         </div>
       </div>
+      <ShellContextMenu
+        open={Boolean(contextMenu && menuPlugin)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        sections={menuSections}
+        onClose={() => setContextMenu(null)}
+      />
     </aside>
   );
 }

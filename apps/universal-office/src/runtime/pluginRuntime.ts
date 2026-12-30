@@ -424,10 +424,15 @@ class PluginRuntime {
     this.notify();
   }
 
-  async deactivatePlugin(pluginId: string): Promise<void> {
+  async deactivatePlugin(
+    pluginId: string,
+    options?: { keepEnabled?: boolean }
+  ): Promise<void> {
     const entry = this.plugins.get(pluginId);
     if (!entry) return;
-    entry.enabled = false;
+    if (!options?.keepEnabled) {
+      entry.enabled = false;
+    }
     if (!entry.active) {
       this.notify();
       return;
@@ -765,9 +770,14 @@ class PluginRuntime {
       return;
     }
 
-    // 3. Bundled workspace plugin (or browser-only stub): clean deactivate -> activate cycle
+    // 4. Bundled workspace plugin (or browser-only stub): clean deactivate -> activate cycle
     await this.deactivatePlugin(pluginId);
     await this.activatePlugin(pluginId);
+    const refreshed = this.plugins.get(pluginId);
+    if (refreshed) {
+      refreshed.reloadCount += 1;
+      this.notify();
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1080,9 +1090,13 @@ class PluginRuntime {
     return null;
   }
 
-  async bootstrap(): Promise<void> {
+  async bootstrap(options?: {
+    skipActivatePluginIds?: Iterable<string>;
+  }): Promise<void> {
     if (this.bootstrapped) return;
     this.bootstrapped = true;
+
+    const skipActivateSet = new Set<string>(options?.skipActivatePluginIds ?? []);
 
     const browserState = tauriBridge.getBrowserPluginState();
     const backendRecords = await tauriBridge.pluginList();
@@ -1118,9 +1132,9 @@ class PluginRuntime {
       });
     }
 
-    // Activate all enabled workspace plugins
+    // Activate all enabled workspace plugins (skip those already running in detached windows)
     for (const entry of this.plugins.values()) {
-      if (entry.enabled) {
+      if (entry.enabled && !skipActivateSet.has(entry.manifest.id)) {
         try {
           await this.activatePlugin(entry.manifest.id);
         } catch (err) {
@@ -1147,7 +1161,7 @@ class PluginRuntime {
             builtin: rec.isBuiltin,
             enabled: rec.enabled,
           });
-          if (rec.enabled) {
+          if (rec.enabled && !skipActivateSet.has(rec.pluginId)) {
             await this.activatePlugin(rec.pluginId);
           }
         } catch (err) {
@@ -1164,7 +1178,7 @@ class PluginRuntime {
           try {
             const manifest = validateAndNormalizeManifest(mount.manifest, mount.dirPath);
             if (this.plugins.has(manifest.id)) {
-              await this.deactivatePlugin(manifest.id);
+              await this.deactivatePlugin(manifest.id, { keepEnabled: true });
             }
             const mod = await this.loadExternalPluginModule(manifest, true);
             this.registerPlugin({
@@ -1175,7 +1189,13 @@ class PluginRuntime {
               devDir: mount.dirPath,
               devAutoReload: mount.autoReload,
             });
-            await this.activatePlugin(manifest.id);
+            const registered = this.plugins.get(manifest.id);
+            if (registered) {
+              registered.enabled = true;
+            }
+            if (!skipActivateSet.has(manifest.id)) {
+              await this.activatePlugin(manifest.id);
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             this.pluginLoadErrors.set(mount.pluginId, msg);

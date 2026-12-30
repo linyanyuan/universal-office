@@ -48,6 +48,19 @@ export const zhCN = {
   "titlebar.restore": "还原窗口",
   "titlebar.closeWindow": "关闭窗口",
   "titlebar.closeTab": "关闭 {title}",
+  "titlebar.tabMenu.openInNewWindow": "在新窗口中打开",
+  "titlebar.tabMenu.focusDetachedWindow": "聚焦独立窗口",
+  "titlebar.tabMenu.dockBackToMain": "移回主窗口",
+  "titlebar.tabMenu.pinTab": "固定标签页",
+  "titlebar.tabMenu.unpinTab": "取消固定标签页",
+  "titlebar.tabMenu.closeTab": "关闭标签页",
+  "titlebar.tabMenu.closeOtherTabs": "关闭其他标签页",
+  "titlebar.tabMenu.closeTabsToRight": "关闭右侧标签页",
+  "titlebar.tabMenu.reloadApp": "重新加载应用",
+  "titlebar.tabMenu.desktopOnlyToast": "独立窗口仅在桌面端应用内支持",
+  "titlebar.tabMenu.reloadedToast": "已重新加载「{name}」",
+  "titlebar.tabMenu.reloadFailedToast": "重新加载「{name}」失败：{message}",
+  "titlebar.tabMenu.detachFailedToast": "无法在新窗口中打开「{name}」：{message}",
 
   // Activity Rail
   "rail.globalSearch": "全局搜索与命令 (Ctrl+K)",
@@ -56,8 +69,23 @@ export const zhCN = {
   "rail.dragToReorder": "可拖拽排序",
   "rail.builtinTag": "内置插件",
   "rail.installedTag": "已安装插件",
+  "rail.detachedTag": "独立窗口",
   "rail.ariaLabel": "已安装插件栏",
   "rail.reorderedToast": "已更新左侧插件栏排序",
+
+  // Detached Plugin Window
+  "detachedWindow.alwaysOnTop": "窗口置顶",
+  "detachedWindow.cancelAlwaysOnTop": "取消置顶",
+  "detachedWindow.dockBack": "移回主窗口",
+  "detachedWindow.reloadApp": "重新加载应用",
+  "detachedWindow.loading": "正在加载应用窗口...",
+  "detachedWindow.missingParams": "缺少独立窗口参数",
+  "detachedWindow.missingMeta": "未找到窗口元数据：{label}",
+  "detachedWindow.missingPlugin": "未找到应用插件：{pluginId}",
+  "detachedWindow.missingView": "应用未导出视图：{viewId}",
+  "detachedWindow.placeholderTitle": "已在独立窗口中打开",
+  "detachedWindow.placeholderDesc": "「{name}」当前正在独立窗口中运行，为避免双端编辑冲突已自动隔离。",
+  "detachedWindow.focusWindow": "聚焦独立窗口",
 
   // Status Bar
   "statusbar.tauriReady": "Tauri 离线内核就绪",

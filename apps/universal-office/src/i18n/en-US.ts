@@ -50,6 +50,19 @@ export const enUS: Record<I18nKey, string> = {
   "titlebar.restore": "Restore Window",
   "titlebar.closeWindow": "Close Window",
   "titlebar.closeTab": "Close {title}",
+  "titlebar.tabMenu.openInNewWindow": "Open in New Window",
+  "titlebar.tabMenu.focusDetachedWindow": "Focus Window",
+  "titlebar.tabMenu.dockBackToMain": "Move Back to Main Window",
+  "titlebar.tabMenu.pinTab": "Pin Tab",
+  "titlebar.tabMenu.unpinTab": "Unpin Tab",
+  "titlebar.tabMenu.closeTab": "Close Tab",
+  "titlebar.tabMenu.closeOtherTabs": "Close Other Tabs",
+  "titlebar.tabMenu.closeTabsToRight": "Close Tabs to the Right",
+  "titlebar.tabMenu.reloadApp": "Reload App",
+  "titlebar.tabMenu.desktopOnlyToast": "Independent windows are only supported in the desktop app",
+  "titlebar.tabMenu.reloadedToast": "Reloaded \"{name}\"",
+  "titlebar.tabMenu.reloadFailedToast": "Failed to reload \"{name}\": {message}",
+  "titlebar.tabMenu.detachFailedToast": "Could not open \"{name}\" in a new window: {message}",
 
   // Activity Rail
   "rail.globalSearch": "Search & Commands (Ctrl+K)",
@@ -58,8 +71,23 @@ export const enUS: Record<I18nKey, string> = {
   "rail.dragToReorder": "Drag to reorder",
   "rail.builtinTag": "Built-in Plugin",
   "rail.installedTag": "Installed Plugin",
+  "rail.detachedTag": "Detached Window",
   "rail.ariaLabel": "Installed Plugins Rail",
   "rail.reorderedToast": "Updated plugin rail order",
+
+  // Detached Plugin Window
+  "detachedWindow.alwaysOnTop": "Always on Top",
+  "detachedWindow.cancelAlwaysOnTop": "Unpin from Top",
+  "detachedWindow.dockBack": "Move Back to Main Window",
+  "detachedWindow.reloadApp": "Reload App",
+  "detachedWindow.loading": "Loading app window...",
+  "detachedWindow.missingParams": "Missing window parameters",
+  "detachedWindow.missingMeta": "Window metadata not found: {label}",
+  "detachedWindow.missingPlugin": "App plugin not found: {pluginId}",
+  "detachedWindow.missingView": "Plugin view not found: {viewId}",
+  "detachedWindow.placeholderTitle": "Opened in an Independent Window",
+  "detachedWindow.placeholderDesc": "\"{name}\" is currently running in a separate window to prevent conflicting edits.",
+  "detachedWindow.focusWindow": "Focus Window",
 
   // Status Bar
   "statusbar.tauriReady": "Tauri Offline Kernel Ready",

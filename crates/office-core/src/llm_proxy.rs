@@ -2,9 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use chrono::Utc;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT,
+};
 use reqwest::Method;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -161,7 +165,22 @@ pub struct HttpProxyResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
 }
+
+#[derive(Debug, Clone, Default)]
+pub struct HttpProxyOptions {
+    pub body_base64: Option<String>,
+    pub follow_redirects: bool,
+    pub timeout_ms: Option<u64>,
+    pub return_bytes: bool,
+}
+
+const DEFAULT_PROXY_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAX_PROXY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct LlmProxy {
@@ -974,6 +993,18 @@ impl LlmProxy {
         headers: Option<HashMap<String, String>>,
         body: Option<String>,
     ) -> AppResult<HttpProxyResponse> {
+        self.proxy_fetch_once(url, method, headers, body, &HttpProxyOptions::default())
+            .await
+    }
+
+    pub async fn proxy_fetch_once(
+        &self,
+        url: &str,
+        method: &str,
+        headers: Option<HashMap<String, String>>,
+        body: Option<String>,
+        options: &HttpProxyOptions,
+    ) -> AppResult<HttpProxyResponse> {
         let parsed = Url::parse(url)?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(AppError::Validation(format!(
@@ -985,9 +1016,10 @@ impl LlmProxy {
         let http_method = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| AppError::Validation(format!("Invalid HTTP method: {method}")))?;
 
-        // Sandboxed plugin HTTP requests must never silently follow redirects (which could
-        // bypass `has_net_permission` host allowlists or leak `Authorization` headers across
-        // origins), and loopback control requests must always bypass any system proxy.
+        // Single-hop execution: redirects are explicitly disabled here so callers
+        // (e.g. `OfficeCore::net_proxy_fetch_with_options`) can validate per-hop
+        // `has_net_permission` allowlists and strip cross-origin credentials.
+        // Loopback requests always bypass any system proxy.
         let is_loopback = parsed
             .host_str()
             .map(|h| {
@@ -995,11 +1027,15 @@ impl LlmProxy {
                 matches!(lower.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]")
             })
             .unwrap_or(false);
+        let timeout_ms = options.timeout_ms.unwrap_or(15_000).clamp(1_000, 30_000);
         let client = build_http_client_no_redirect(30, is_loopback)?;
-        let mut req_builder = client.request(http_method, parsed);
+        let mut req_builder = client
+            .request(http_method, parsed.clone())
+            .timeout(Duration::from_millis(timeout_ms));
 
+        let mut hmap = HeaderMap::new();
+        let mut has_user_agent = false;
         if let Some(hdrs) = headers {
-            let mut hmap = HeaderMap::new();
             for (k, v) in hdrs {
                 let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| {
                     AppError::Validation(format!("Invalid HTTP header name: {k}"))
@@ -1007,29 +1043,86 @@ impl LlmProxy {
                 let val = HeaderValue::from_str(&v).map_err(|_| {
                     AppError::Validation(format!("Invalid HTTP header value for {k}"))
                 })?;
+                if name == USER_AGENT {
+                    has_user_agent = true;
+                }
                 hmap.insert(name, val);
             }
-            req_builder = req_builder.headers(hmap);
         }
+        if !has_user_agent {
+            hmap.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_PROXY_USER_AGENT));
+        }
+        req_builder = req_builder.headers(hmap);
 
-        if let Some(b) = body {
+        if let Some(ref b64) = options.body_base64 {
+            let decoded = BASE64_STANDARD
+                .decode(b64.trim())
+                .map_err(|e| AppError::Validation(format!("Invalid bodyBase64 payload: {e}")))?;
+            req_builder = req_builder.body(decoded);
+        } else if let Some(b) = body {
             req_builder = req_builder.body(b);
         }
 
         let resp = req_builder.send().await?;
         let status = resp.status().as_u16();
-        let mut out_headers = HashMap::new();
+        let mut out_headers: HashMap<String, String> = HashMap::new();
         for (k, v) in resp.headers() {
             if let Ok(val_str) = v.to_str() {
-                out_headers.insert(k.as_str().to_string(), val_str.to_string());
+                let key = k.as_str().to_ascii_lowercase();
+                if key == "set-cookie" {
+                    out_headers
+                        .entry(key)
+                        .and_modify(|existing| {
+                            existing.push('\n');
+                            existing.push_str(val_str);
+                        })
+                        .or_insert_with(|| val_str.to_string());
+                } else {
+                    out_headers.insert(key, val_str.to_string());
+                }
             }
         }
-        let resp_body = resp.text().await?;
+
+        if let Some(len) = resp.content_length() {
+            if len > MAX_PROXY_RESPONSE_BYTES as u64 {
+                return Err(AppError::Network(format!(
+                    "HTTP proxy response exceeds maximum size ({MAX_PROXY_RESPONSE_BYTES} bytes)"
+                )));
+            }
+        }
+        let mut raw_bytes = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if raw_bytes.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
+                return Err(AppError::Network(format!(
+                    "HTTP proxy response exceeds maximum size ({MAX_PROXY_RESPONSE_BYTES} bytes)"
+                )));
+            }
+            raw_bytes.extend_from_slice(&chunk);
+        }
+
+        let (resp_body, body_base64) = match std::str::from_utf8(&raw_bytes) {
+            Ok(valid_utf8) => (
+                valid_utf8.to_owned(),
+                if options.return_bytes {
+                    Some(BASE64_STANDARD.encode(&raw_bytes))
+                } else {
+                    None
+                },
+            ),
+            Err(_) => (
+                String::from_utf8_lossy(&raw_bytes).into_owned(),
+                Some(BASE64_STANDARD.encode(&raw_bytes)),
+            ),
+        };
 
         Ok(HttpProxyResponse {
             status,
             headers: out_headers,
             body: resp_body,
+            final_url: Some(parsed.to_string()),
+            body_base64,
         })
     }
 
@@ -2434,6 +2527,79 @@ mod proxy_fetch_tests {
             res.headers.get("location").map(String::as_str),
             Some("https://evil.example.invalid/steal")
         );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn proxy_fetch_once_handles_non_utf8_bytes_multi_set_cookie_and_default_ua() {
+        let gbk_hello: &[u8] = &[0xc4, 0xe3, 0xba, 0xc3]; // "你好" in GBK (invalid UTF-8)
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let expected_req_bytes = b"\x01\x02\xfe\xff".to_vec();
+        let expected_req_clone = expected_req_bytes.clone();
+
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_data = &buf[..n];
+                let req_text = String::from_utf8_lossy(req_data).to_ascii_lowercase();
+                assert!(
+                    req_text.contains("user-agent: mozilla/5.0"),
+                    "default desktop User-Agent should be injected, got: {req_text}"
+                );
+                assert!(
+                    req_data.ends_with(&expected_req_clone),
+                    "decoded bodyBase64 bytes should be sent verbatim"
+                );
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=gbk\r\nSet-Cookie: sid=111; Path=/\r\nSet-Cookie: token=222; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    gbk_hello.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(gbk_hello);
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "uoffice-proxy-gbk-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let storage = Arc::new(Storage::new(&dir).expect("storage"));
+        let proxy = LlmProxy::new(storage).expect("llm proxy");
+
+        let url = format!("http://127.0.0.1:{port}/gbk");
+        let res = proxy
+            .proxy_fetch_once(
+                &url,
+                "POST",
+                None,
+                None,
+                &HttpProxyOptions {
+                    body_base64: Some(BASE64_STANDARD.encode(&expected_req_bytes)),
+                    follow_redirects: false,
+                    timeout_ms: Some(5_000),
+                    return_bytes: false,
+                },
+            )
+            .await
+            .expect("proxy_fetch_once should succeed on non-UTF8 body");
+
+        assert_eq!(res.status, 200);
+        assert_eq!(res.final_url.as_deref(), Some(url.as_str()));
+        assert_eq!(
+            res.headers.get("set-cookie").map(String::as_str),
+            Some("sid=111; Path=/\ntoken=222; HttpOnly")
+        );
+        let b64 = res
+            .body_base64
+            .as_deref()
+            .expect("non-UTF8 response must always include bodyBase64");
+        let decoded = BASE64_STANDARD.decode(b64).expect("valid base64");
+        assert_eq!(decoded, gbk_hello);
+
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&dir);
     }

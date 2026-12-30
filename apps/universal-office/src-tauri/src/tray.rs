@@ -193,6 +193,7 @@ impl TrayController {
                 }
                 MENU_QUIT_ID => {
                     crate::overlay::close_all_overlays(app_handle);
+                    crate::app_window::close_all_plugin_windows(app_handle);
                     force_quit_flag.store(true, Ordering::SeqCst);
                     app_handle.exit(0);
                 }
