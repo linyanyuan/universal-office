@@ -6,9 +6,12 @@ import {
   normalizeDocKind,
   resolveOfficialFormatStyle,
   type DraftIndexEntry,
+  type DraftReferenceItem,
+  type OfficialDisclosure,
   type OfficialDocKind,
   type OfficialDocMeta,
   type OfficialDraft,
+  type OfficialUrgency,
   type ProofreadIssue,
   type ProofreadIssueField,
   type SaveStatus,
@@ -23,6 +26,21 @@ const SAVE_DEBOUNCE_MS = 300;
 const HISTORY_DEBOUNCE_MS = 500;
 const CONTEXT_THROTTLE_MS = 400;
 const MAX_HISTORY_STEPS = 100;
+const MAX_DRAFT_REFERENCE_CHARS = 12_000;
+
+const VALID_URGENCIES = new Set<OfficialUrgency>([
+  "",
+  "加急",
+  "特急",
+  "特提",
+  "平急",
+]);
+const VALID_DISCLOSURES = new Set<OfficialDisclosure>([
+  "",
+  "主动公开",
+  "依申请公开",
+  "不予公开",
+]);
 
 interface StoredIndexV3 {
   version: 3;
@@ -97,7 +115,60 @@ function cloneIssues(issues: ProofreadIssue[]): ProofreadIssue[] {
   }));
 }
 
+function sanitizeReferences(raw: unknown): DraftReferenceItem[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const result: DraftReferenceItem[] = [];
+  let remaining = MAX_DRAFT_REFERENCE_CHARS;
+
+  for (let i = 0; i < raw.length; i++) {
+    if (remaining <= 0) break;
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<DraftReferenceItem>;
+    const rawContent = typeof obj.content === "string" ? obj.content : "";
+    if (!rawContent.trim()) continue;
+    const content =
+      rawContent.length > remaining ? rawContent.slice(0, remaining) : rawContent;
+    remaining -= content.length;
+
+    const id =
+      typeof obj.id === "string" && obj.id.trim()
+        ? obj.id.trim()
+        : `ref-${Date.now().toString(36)}-${i}`;
+    const name =
+      typeof obj.name === "string" && obj.name.trim()
+        ? obj.name.trim()
+        : `参考材料 ${i + 1}`;
+    const source =
+      obj.source === "file" || obj.source === "note" || obj.source === "paste"
+        ? obj.source
+        : undefined;
+    const noteId =
+      typeof obj.noteId === "string" && obj.noteId.trim()
+        ? obj.noteId.trim()
+        : undefined;
+
+    result.push({
+      id,
+      name,
+      content,
+      charCount: content.length,
+      ...(source ? { source } : {}),
+      ...(noteId ? { noteId } : {}),
+    });
+  }
+  return result;
+}
+
+function cloneReferences(
+  refs?: DraftReferenceItem[]
+): DraftReferenceItem[] | undefined {
+  if (!refs || refs.length === 0) return undefined;
+  return refs.map((item) => ({ ...item }));
+}
+
 function cloneDraft(draft: OfficialDraft): OfficialDraft {
+  const clonedRefs = cloneReferences(draft.references);
   return {
     ...draft,
     meta: {
@@ -108,6 +179,8 @@ function cloneDraft(draft: OfficialDraft): OfficialDraft {
     },
     ignoredFingerprints: [...draft.ignoredFingerprints],
     aiIssues: cloneIssues(draft.aiIssues),
+    ...(clonedRefs ? { references: clonedRefs } : {}),
+    ...(draft.pinned ? { pinned: true } : {}),
   };
 }
 
@@ -142,6 +215,22 @@ function normalizeDraft(raw: unknown): OfficialDraft | null {
       ? obj.updatedAt
       : createdAt;
 
+  const rawUrgency =
+    typeof obj.meta?.urgency === "string" ? obj.meta.urgency.trim() : "";
+  const urgency: OfficialUrgency = VALID_URGENCIES.has(
+    rawUrgency as OfficialUrgency
+  )
+    ? (rawUrgency as OfficialUrgency)
+    : "";
+  const rawDisclosure =
+    typeof obj.meta?.disclosure === "string" ? obj.meta.disclosure.trim() : "";
+  const disclosure: OfficialDisclosure = VALID_DISCLOSURES.has(
+    rawDisclosure as OfficialDisclosure
+  )
+    ? (rawDisclosure as OfficialDisclosure)
+    : "";
+  const references = sanitizeReferences(obj.references);
+
   return {
     id: obj.id,
     kind: normalizeDocKind(obj.kind),
@@ -166,6 +255,8 @@ function normalizeDraft(raw: unknown): OfficialDraft | null {
       footnote: typeof obj.meta?.footnote === "string" ? obj.meta.footnote : "",
       cc: typeof obj.meta?.cc === "string" ? obj.meta.cc : "",
       printInfo: typeof obj.meta?.printInfo === "string" ? obj.meta.printInfo : "",
+      urgency,
+      disclosure,
       formatStyle: obj.meta?.formatStyle
         ? resolveOfficialFormatStyle(obj.meta)
         : undefined,
@@ -186,6 +277,8 @@ function normalizeDraft(raw: unknown): OfficialDraft | null {
             typeof item.end === "number"
         )
       : [],
+    ...(references.length > 0 ? { references } : {}),
+    ...(obj.pinned ? { pinned: true } : {}),
   };
 }
 
@@ -194,6 +287,12 @@ function normalizeIndexEntry(raw: unknown): DraftIndexEntry | null {
   const obj = raw as Partial<DraftIndexEntry>;
   if (typeof obj.id !== "string" || !obj.id.trim()) return null;
   const now = Date.now();
+  const referenceCount =
+    typeof obj.referenceCount === "number" &&
+    Number.isFinite(obj.referenceCount) &&
+    obj.referenceCount > 0
+      ? Math.floor(obj.referenceCount)
+      : 0;
   return {
     id: obj.id,
     kind: normalizeDocKind(obj.kind),
@@ -213,6 +312,8 @@ function normalizeIndexEntry(raw: unknown): DraftIndexEntry | null {
       typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
         ? obj.updatedAt
         : now,
+    pinned: Boolean(obj.pinned),
+    referenceCount,
   };
 }
 
@@ -228,11 +329,18 @@ function buildIndexEntry(draft: OfficialDraft): DraftIndexEntry {
     charCount: countBodyCharacters(draft.text),
     createdAt: draft.createdAt,
     updatedAt: draft.updatedAt,
+    pinned: Boolean(draft.pinned),
+    referenceCount: draft.references?.length ?? 0,
   };
 }
 
 function sortIndex(items: DraftIndexEntry[]): DraftIndexEntry[] {
-  return [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+  return [...items].sort((a, b) => {
+    const aPinned = Boolean(a.pinned);
+    const bPinned = Boolean(b.pinned);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
 }
 
 function upsertIndexItem(
@@ -358,6 +466,8 @@ function snapshotsEqual(a: HistorySnapshot, b: HistorySnapshot): boolean {
     (a.meta.footnote ?? "") === (b.meta.footnote ?? "") &&
     (a.meta.cc ?? "") === (b.meta.cc ?? "") &&
     (a.meta.printInfo ?? "") === (b.meta.printInfo ?? "") &&
+    (a.meta.urgency ?? "") === (b.meta.urgency ?? "") &&
+    (a.meta.disclosure ?? "") === (b.meta.disclosure ?? "") &&
     a.aiIssues.length === b.aiIssues.length &&
     a.aiIssues.every((item, idx) => {
       const other = b.aiIssues[idx];
@@ -1119,6 +1229,7 @@ class OfficialDocStore {
     text?: string;
     kind?: OfficialDocKind;
     meta?: Partial<OfficialDocMeta>;
+    references?: DraftReferenceItem[];
     open?: boolean;
   }): OfficialDraft {
     if (input?.open !== false) {
@@ -1127,6 +1238,7 @@ class OfficialDocStore {
     const now = Date.now();
     const kind = input?.kind ? normalizeDocKind(input.kind) : "通知";
     const meta = createDefaultDocMeta(input?.meta);
+    const references = sanitizeReferences(input?.references);
     const draft: OfficialDraft = {
       id: generateDraftId(),
       kind,
@@ -1137,6 +1249,7 @@ class OfficialDocStore {
       updatedAt: now,
       ignoredFingerprints: [],
       aiIssues: [],
+      ...(references.length > 0 ? { references } : {}),
     };
 
     const cached = cloneDraft(draft);
@@ -1175,16 +1288,23 @@ class OfficialDocStore {
 
     const now = Date.now();
     const copySuffix = suffix ?? ot("home.copySuffix");
+    const clonedRefs = cloneReferences(source.references);
     const duplicated: OfficialDraft = {
       id: generateDraftId(),
       kind: source.kind,
       title: source.title ? `${source.title}${copySuffix}` : source.title,
       text: source.text,
-      meta: { ...source.meta },
+      meta: {
+        ...source.meta,
+        ...(source.meta.formatStyle
+          ? { formatStyle: { ...source.meta.formatStyle } }
+          : {}),
+      },
       createdAt: now,
       updatedAt: now,
       ignoredFingerprints: [...source.ignoredFingerprints],
       aiIssues: cloneIssues(source.aiIssues),
+      ...(clonedRefs ? { references: clonedRefs } : {}),
     };
 
     this.draftCache.set(duplicated.id, cloneDraft(duplicated));
@@ -1237,6 +1357,79 @@ class OfficialDocStore {
       this.scheduleContextEmit();
     }
     return true;
+  }
+
+  async togglePinDraft(id: string): Promise<boolean> {
+    const existingEntry = this.state.index.find((entry) => entry.id === id);
+    if (!existingEntry) return false;
+
+    const draft =
+      this.state.activeDraftId === id && this.state.activeDraft
+        ? cloneDraft(this.state.activeDraft)
+        : await this.loadDraftFromStorage(id);
+
+    const nextPinned = draft
+      ? !Boolean(draft.pinned)
+      : !Boolean(existingEntry.pinned);
+
+    if (draft) {
+      const { pinned: _prevPinned, ...rest } = draft;
+      const updated: OfficialDraft = {
+        ...rest,
+        ...(nextPinned ? { pinned: true } : {}),
+      };
+      this.draftCache.set(updated.id, cloneDraft(updated));
+      const nextIndex = upsertIndexItem(this.state.index, buildIndexEntry(updated));
+      this.setState({
+        index: nextIndex,
+        ...(this.state.activeDraftId === id
+          ? { activeDraft: cloneDraft(updated) }
+          : {}),
+        saveStatus: "saving",
+        lastError: null,
+      });
+      this.scheduleSave(updated.id, true);
+      await this.flush();
+      return nextPinned;
+    }
+
+    const updatedEntry: DraftIndexEntry = {
+      ...existingEntry,
+      pinned: nextPinned,
+    };
+    const nextIndex = upsertIndexItem(this.state.index, updatedEntry);
+    this.setState({
+      index: nextIndex,
+      saveStatus: "saving",
+      lastError: null,
+    });
+    this.scheduleSave(undefined, true);
+    await this.flush();
+    return nextPinned;
+  }
+
+  setDraftReferences(references: DraftReferenceItem[]): void {
+    const draft = this.state.activeDraft;
+    if (!draft) return;
+
+    const sanitized = sanitizeReferences(references);
+    const { references: _prevRefs, ...rest } = draft;
+    const updated: OfficialDraft = {
+      ...rest,
+      ...(sanitized.length > 0 ? { references: sanitized } : {}),
+      updatedAt: Date.now(),
+    };
+
+    this.draftCache.set(updated.id, cloneDraft(updated));
+    const nextIndex = upsertIndexItem(this.state.index, buildIndexEntry(updated));
+    this.setState({
+      index: nextIndex,
+      activeDraft: cloneDraft(updated),
+      saveStatus: "saving",
+      lastError: null,
+    });
+    this.scheduleSave(updated.id, true);
+    this.scheduleContextEmit();
   }
 
   private applyPatchToDraft(draft: OfficialDraft, patch: DraftPatch): OfficialDraft {

@@ -3,25 +3,100 @@ export type OfficialDocKind =
   | "通报"
   | "请示"
   | "报告"
+  | "批复"
+  | "决定"
+  | "意见"
   | "函"
   | "纪要"
   | "工作方案"
   | "工作总结"
+  | "调研报告"
+  | "简报"
   | "讲话稿"
   | "通用材料";
 
-export const OFFICIAL_DOC_KINDS: readonly OfficialDocKind[] = [
+export const OFFICIAL_STATUTORY_KINDS: readonly OfficialDocKind[] = [
   "通知",
   "通报",
   "请示",
   "报告",
+  "批复",
+  "决定",
+  "意见",
   "函",
   "纪要",
+] as const;
+
+export const OFFICIAL_PRACTICAL_KINDS: readonly OfficialDocKind[] = [
   "工作方案",
   "工作总结",
+  "调研报告",
+  "简报",
   "讲话稿",
   "通用材料",
 ] as const;
+
+export const OFFICIAL_DOC_KINDS: readonly OfficialDocKind[] = [
+  ...OFFICIAL_STATUTORY_KINDS,
+  ...OFFICIAL_PRACTICAL_KINDS,
+] as const;
+
+export type OfficialUrgency = "" | "加急" | "特急" | "特提" | "平急";
+export type OfficialDisclosure = "" | "主动公开" | "依申请公开" | "不予公开";
+
+export type UnitType =
+  | "dangzheng"
+  | "jiceng"
+  | "shequ"
+  | "yiyuan"
+  | "gaoxiao"
+  | "zhongxiaoxue"
+  | "guoqi";
+
+export interface UnitBannedTerm {
+  id: string;
+  term: string;
+  level: "banned" | "caution";
+  replacement?: string;
+  scope?: string;
+  reason?: string;
+}
+
+export interface UnitProfile {
+  unitType: UnitType;
+  unitName: string;
+  defaultHeader: string;
+  defaultDocNoPrefix: string;
+  defaultSigner: string;
+  defaultPrintInfo: string;
+  writingPreferences: string[];
+  bannedTerms: UnitBannedTerm[];
+  jianfuCheckEnabled: boolean;
+  updatedAt: number;
+}
+
+export interface DraftReferenceItem {
+  id: string;
+  name: string;
+  content: string;
+  charCount: number;
+  source?: "file" | "note" | "paste";
+  noteId?: string;
+}
+
+export type OutlineHeadingStyle = "action" | "parallel" | "progressive";
+
+export interface OutlineSectionItem {
+  heading: string;
+  summary: string;
+  approxChars?: number;
+}
+
+export interface OutlineProposal {
+  style: OutlineHeadingStyle;
+  title: string;
+  sections: OutlineSectionItem[];
+}
 
 export type OfficialLayoutPreset =
   | "formal"
@@ -89,6 +164,10 @@ export interface OfficialDocMeta {
   cc?: string;
   /** 印发机关与印发日期（版记） */
   printInfo?: string;
+  /** 紧急程度（版头左上角） */
+  urgency?: OfficialUrgency;
+  /** 信息公开属性 */
+  disclosure?: OfficialDisclosure;
   /** 可选公文排版字体与层级偏好（缺省严格遵循 GB/T 9704-2012） */
   formatStyle?: OfficialFormatStyle;
 }
@@ -101,7 +180,11 @@ export type ProofreadIssueCategory =
   | "punctuation"
   | "structure"
   | "finance"
-  | "policy";
+  | "policy"
+  | "aiTone"
+  | "defensive"
+  | "jianfu"
+  | "unitTerm";
 export type ProofreadIssueField =
   | "body"
   | "title"
@@ -204,6 +287,10 @@ export interface OfficialDraft {
   ignoredFingerprints: string[];
   /** Optional AI deep-proofread findings cached on the draft */
   aiIssues: ProofreadIssue[];
+  /** Optional persisted reference excerpts attached to this draft (capped <= 12,000 chars total) */
+  references?: DraftReferenceItem[];
+  /** Optional pinned flag for quick access on Home */
+  pinned?: boolean;
 }
 
 export interface DraftIndexEntry {
@@ -216,12 +303,16 @@ export interface DraftIndexEntry {
   charCount: number;
   createdAt: number;
   updatedAt: number;
+  pinned?: boolean;
+  referenceCount?: number;
 }
 
 export type SaveStatus = "saved" | "saving" | "error";
 
 export type AiRewriteActionId =
   | "polish"
+  | "deai"
+  | "direct"
   | "rewrite"
   | "revise"
   | "expand"
@@ -257,6 +348,27 @@ export interface ParsedImportedDocument {
   kind: OfficialDocKind;
   meta: Partial<OfficialDocMeta>;
   sourceFileName: string;
+  secretHits?: Array<{ location: string; kind: string; match: string }>;
+}
+
+export function getOfficialLengthLimit(
+  kind: OfficialDocKind
+): { limit: number; labelZh: string; labelEn: string } | null {
+  if (kind === "工作方案") {
+    return {
+      limit: 4000,
+      labelZh: "专项方案一般不超过 4,000 字",
+      labelEn: "Action plans <= 4,000 chars",
+    };
+  }
+  if (kind === "通知" || kind === "意见" || kind === "决定") {
+    return {
+      limit: 5000,
+      labelZh: "地方和部门文件一般不超过 5,000 字",
+      labelEn: "Standard directives <= 5,000 chars",
+    };
+  }
+  return null;
 }
 
 export function createDefaultDocMeta(
@@ -274,6 +386,8 @@ export function createDefaultDocMeta(
     footnote: "",
     cc: "",
     printInfo: "",
+    urgency: "",
+    disclosure: "",
     formatStyle: undefined,
     ...overrides,
   };
@@ -289,13 +403,18 @@ export function normalizeDocKind(raw?: string): OfficialDocKind {
   if ((OFFICIAL_DOC_KINDS as readonly string[]).includes(trimmed)) {
     return trimmed as OfficialDocKind;
   }
+  if (trimmed.includes("批复")) return "批复";
+  if (trimmed.includes("决定")) return "决定";
+  if (trimmed.includes("意见")) return "意见";
+  if (trimmed.includes("调研")) return "调研报告";
+  if (trimmed.includes("简报") || trimmed.includes("信息稿")) return "简报";
   if (trimmed.includes("请示")) return "请示";
   if (trimmed.includes("通报")) return "通报";
   if (trimmed.includes("报告")) return "报告";
   if (trimmed.includes("纪要")) return "纪要";
   if (trimmed.includes("方案")) return "工作方案";
   if (trimmed.includes("总结")) return "工作总结";
-  if (trimmed.includes("讲话")) return "讲话稿";
+  if (trimmed.includes("讲话") || trimmed.includes("发言")) return "讲话稿";
   if (trimmed.includes("函")) return "函";
   if (trimmed.includes("通知")) return "通知";
   return "通用材料";

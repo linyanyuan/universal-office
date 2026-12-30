@@ -15,15 +15,17 @@ import {
   WandSparkles,
 } from "lucide-react";
 import type { PlaceholderOccurrence } from "../ai/textDiff";
-import { getIssueTier, isSafeBatchFixIssue } from "../proofread";
+import { getIssueGroup, getIssueTier, isSafeBatchFixIssue } from "../proofread";
 import type {
   AiProofreadProgress,
-  ProofreadErrorType,
   ProofreadEvidenceSpan,
   ProofreadIssue,
+  ProofreadIssueCategory,
   ProofreadIssueField,
   ProofreadPresetId,
 } from "../types";
+
+export type ProofreadCategoryFilter = "all" | "hard" | "style" | "compliance";
 
 export interface ProofreadPanelProps {
   issues: ProofreadIssue[];
@@ -37,6 +39,8 @@ export interface ProofreadPanelProps {
   preset: ProofreadPresetId;
   consistencyCheck: boolean;
   lastRejectedCount: number;
+  categoryFilter?: ProofreadCategoryFilter;
+  onCategoryFilterChange?: (cat: ProofreadCategoryFilter) => void;
   onPresetChange: (preset: ProofreadPresetId) => void;
   onConsistencyChange: (enabled: boolean) => void;
   onRunAiCheck: () => void;
@@ -101,25 +105,31 @@ function fieldLabel(field: ProofreadIssueField, isEn: boolean): string {
   }
 }
 
-function errorTypeLabel(
-  errorType: ProofreadErrorType | undefined,
+function categoryLabel(
+  category: ProofreadIssueCategory,
   isEn: boolean
 ): string {
-  switch (errorType) {
-    case "typo":
-      return isEn ? "Typo" : "错漏字";
-    case "grammar":
-      return isEn ? "Grammar" : "语病搭配";
-    case "norm":
-      return isEn ? "Norm" : "公文规范";
-    case "logic":
-      return isEn ? "Logic" : "日期/逻辑";
+  switch (category) {
     case "format":
-      return isEn ? "Format" : "格式/序号";
-    case "style":
-      return isEn ? "Style" : "表达建议";
-    default:
-      return "";
+      return isEn ? "Format" : "格式";
+    case "punctuation":
+      return isEn ? "Punct." : "标点";
+    case "structure":
+      return isEn ? "Order" : "序号";
+    case "wording":
+      return isEn ? "Wording" : "用词";
+    case "finance":
+      return isEn ? "Amount" : "金额";
+    case "policy":
+      return isEn ? "Policy" : "行文";
+    case "aiTone":
+      return isEn ? "AI tone" : "AI 味";
+    case "defensive":
+      return isEn ? "Hedging" : "防御腔";
+    case "jianfu":
+      return isEn ? "Burden" : "减负";
+    case "unitTerm":
+      return isEn ? "Glossary" : "词表";
   }
 }
 
@@ -135,6 +145,8 @@ export function ProofreadPanel({
   preset,
   consistencyCheck,
   lastRejectedCount,
+  categoryFilter,
+  onCategoryFilterChange,
   onPresetChange,
   onConsistencyChange,
   onRunAiCheck,
@@ -150,12 +162,25 @@ export function ProofreadPanel({
 }: ProofreadPanelProps): JSX.Element {
   const tr = (zh: string, en: string) => (isEn ? en : zh);
   const [filter, setFilter] = useState<SourceFilter>("all");
+  const [internalCategoryFilter, setInternalCategoryFilter] =
+    useState<ProofreadCategoryFilter>("all");
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showPlaceholders, setShowPlaceholders] = useState(false);
   const [placeholderInputs, setPlaceholderInputs] = useState<
     Record<string, string>
   >({});
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  const activeCategoryFilter: ProofreadCategoryFilter =
+    categoryFilter ?? internalCategoryFilter;
+
+  const handleCategoryFilterChange = (next: ProofreadCategoryFilter) => {
+    if (onCategoryFilterChange) {
+      onCategoryFilterChange(next);
+    } else {
+      setInternalCategoryFilter(next);
+    }
+  };
 
   useEffect(() => {
     if (!aiBusy || !aiProgress) {
@@ -179,12 +204,40 @@ export function ProofreadPanel({
         ? "all"
         : filter;
 
-  const filteredIssues = useMemo(
+  const sourceFilteredIssues = useMemo(
     () =>
       activeFilter === "all"
         ? issues
         : issues.filter((issue) => issue.source === activeFilter),
     [issues, activeFilter]
+  );
+
+  const categoryCounts = useMemo(() => {
+    let hard = 0;
+    let style = 0;
+    let compliance = 0;
+    for (const issue of sourceFilteredIssues) {
+      const group = getIssueGroup(issue);
+      if (group === "hard") hard += 1;
+      else if (group === "style") style += 1;
+      else compliance += 1;
+    }
+    return {
+      all: sourceFilteredIssues.length,
+      hard,
+      style,
+      compliance,
+    };
+  }, [sourceFilteredIssues]);
+
+  const filteredIssues = useMemo(
+    () =>
+      activeCategoryFilter === "all"
+        ? sourceFilteredIssues
+        : sourceFilteredIssues.filter(
+            (issue) => getIssueGroup(issue) === activeCategoryFilter
+          ),
+    [sourceFilteredIssues, activeCategoryFilter]
   );
 
   const safeFixIssues = useMemo(
@@ -244,7 +297,11 @@ export function ProofreadPanel({
       issue.evidenceSpans.length >= 2;
     const hasReplacement =
       !isConsistency && typeof issue.to === "string" && issue.to !== issue.from;
-    const etLabel = errorTypeLabel(issue.errorType, isEn);
+    const shortCat = categoryLabel(issue.category, isEn);
+    const metaLabel =
+      issue.field !== "body"
+        ? `${fieldLabel(issue.field, isEn)} · ${shortCat}`
+        : shortCat;
 
     const tierClass =
       tier === "error"
@@ -272,20 +329,21 @@ export function ProofreadPanel({
           />
           <span className="od-issue-title">{issue.title}</span>
           <span className="od-issue-meta">
-            {etLabel && <span className="od-badge-type">{etLabel}</span>}
-            {issue.field !== "body" && (
-              <span className="od-badge-field">
-                {fieldLabel(issue.field, isEn)}
+            <span
+              className="od-issue-cat"
+              style={{ fontSize: 13, color: "var(--muted)", fontWeight: 400 }}
+            >
+              {metaLabel}
+            </span>
+            {issue.source === "ai" && (
+              <span
+                className="od-issue-ai-tag"
+                style={{ fontSize: 13, color: "var(--blue)", fontWeight: 500 }}
+              >
+                AI
               </span>
             )}
-            <span
-              className={
-                issue.source === "ai" ? "od-badge-ai" : "od-badge-local"
-              }
-            >
-              {issue.source === "ai" ? tr("AI", "AI") : tr("本地", "Local")}
-            </span>
-            <ArrowUpRight />
+            <ArrowUpRight style={{ width: 15, height: 15 }} />
           </span>
         </button>
 
@@ -410,7 +468,7 @@ export function ProofreadPanel({
                 : tr("重新运行本地规则校对", "Re-run local rule checks")
             }
           >
-            <RotateCcw style={{ width: 13, height: 13 }} />
+            <RotateCcw style={{ width: 15, height: 15 }} />
             {ignoredCount > 0
               ? tr(`重新检查 (${ignoredCount})`, `Recheck (${ignoredCount})`)
               : tr("重新检查", "Recheck")}
@@ -470,7 +528,7 @@ export function ProofreadPanel({
           )}
           onClick={() => onConsistencyChange(!consistencyCheck)}
         >
-          <GitCompareArrows style={{ width: 12, height: 12 }} />
+          <GitCompareArrows style={{ width: 15, height: 15 }} />
           <span>{tr("全文一致性", "Consistency")}</span>
         </button>
       </div>
@@ -484,7 +542,7 @@ export function ProofreadPanel({
             <span className="od-progress-time">{elapsedSec}s</span>
           </div>
           <div className="od-progress-steps">
-            <span className="od-step-done">{tr("1.本地规则 ✓", "1.Local ✓")}</span>
+            <span className="od-step-done">{tr("1.本地规则", "1.Local")}</span>
             <span
               className={
                 aiProgress.stage === "discovery"
@@ -717,6 +775,50 @@ export function ProofreadPanel({
         </div>
       )}
 
+      {issues.length > 0 && (
+        <div
+          className="od-cat-tabs"
+          role="tablist"
+          aria-label={tr("按问题类型筛选", "Filter issues by category")}
+        >
+          {(
+            [
+              {
+                id: "all" as const,
+                label: tr("全部", "All"),
+                count: categoryCounts.all,
+              },
+              {
+                id: "hard" as const,
+                label: tr("硬错", "Errors"),
+                count: categoryCounts.hard,
+              },
+              {
+                id: "style" as const,
+                label: tr("文风", "Style"),
+                count: categoryCounts.style,
+              },
+              {
+                id: "compliance" as const,
+                label: tr("合规", "Compliance"),
+                count: categoryCounts.compliance,
+              },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeCategoryFilter === tab.id}
+              onClick={() => handleCategoryFilterChange(tab.id)}
+            >
+              <span>{tab.label}</span>
+              {tab.id !== "all" && <em className="od-cat-count">{tab.count}</em>}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* 三层主次分级列表 */}
       {errorTier.length > 0 && (
         <div className="od-tier-group">
@@ -745,15 +847,20 @@ export function ProofreadPanel({
           <button
             type="button"
             className="od-tier-collapse-btn"
-            aria-expanded={showSuggestions}
+            aria-expanded={showSuggestions || activeCategoryFilter === "style"}
             onClick={() => setShowSuggestions((v) => !v)}
           >
-            {showSuggestions ? <ChevronDown /> : <ChevronRight />}
+            {showSuggestions || activeCategoryFilter === "style" ? (
+              <ChevronDown />
+            ) : (
+              <ChevronRight />
+            )}
             <b className="od-dot-info" />
             <span>{tr("表达优化建议", "Style Suggestions")}</span>
             <em>{suggestionTier.length}</em>
           </button>
-          {showSuggestions && suggestionTier.map(renderIssueCard)}
+          {(showSuggestions || activeCategoryFilter === "style") &&
+            suggestionTier.map(renderIssueCard)}
         </div>
       )}
 
@@ -768,7 +875,10 @@ export function ProofreadPanel({
           <button
             type="button"
             className="od-btn-secondary od-btn-sm"
-            onClick={() => setFilter("all")}
+            onClick={() => {
+              setFilter("all");
+              handleCategoryFilterChange("all");
+            }}
           >
             {tr("查看全部", "Show all")}
           </button>

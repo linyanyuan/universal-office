@@ -1,18 +1,24 @@
 import { type JSX, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
+  BookOpen,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FileText,
   Heading,
   LoaderCircle,
   PencilLine,
   RefreshCw,
+  RotateCcw,
   Send,
   Sparkles,
   X,
 } from "lucide-react";
-import { REVISE_PRESETS } from "../ai/docGuide";
+import { OFFICIAL_PHRASE_GLOSSARY, REVISE_PRESETS } from "../ai/docGuide";
+import { inspectFactDrift, restoreDriftedNumbers } from "../ai/factGuard";
 import { computeTextDiff } from "../ai/textDiff";
 import type { AiRewriteActionId, OfficialDocKind } from "../types";
 
@@ -36,10 +42,12 @@ export interface AiWritePanelProps {
   candidateActionLabel: string;
   titleCandidates: string[];
   summaryText: string | null;
+  unitProfileName?: string;
   isEn: boolean;
   onActionChange: (action: AiRewriteActionId) => void;
   onNoteChange: (note: string) => void;
   onApplyPreset: (instruction: string) => void;
+  onInsertPhrase?: (phrase: string) => void;
   onGenerate: () => void;
   onStop: () => void;
   onRetryCandidate: () => void;
@@ -64,10 +72,12 @@ const ACTION_OPTIONS: ReadonlyArray<{
   en: string;
 }> = [
   { id: "polish", zh: "润色", en: "Polish" },
+  { id: "deai", zh: "去 AI 味", en: "De-AI" },
+  { id: "direct", zh: "去防御腔", en: "Direct" },
   { id: "rewrite", zh: "重写", en: "Rewrite" },
-  { id: "revise", zh: "帮我改", en: "Revise" },
   { id: "expand", zh: "扩写", en: "Expand" },
-  { id: "shorten", zh: "缩写", en: "Shorten" },
+  { id: "shorten", zh: "压缩", en: "Shorten" },
+  { id: "revise", zh: "帮我改", en: "Revise" },
   { id: "continue", zh: "续写", en: "Continue" },
 ];
 
@@ -91,10 +101,12 @@ export function AiWritePanel({
   candidateActionLabel,
   titleCandidates,
   summaryText,
+  unitProfileName,
   isEn,
   onActionChange,
   onNoteChange,
   onApplyPreset,
+  onInsertPhrase,
   onGenerate,
   onStop,
   onRetryCandidate,
@@ -115,6 +127,7 @@ export function AiWritePanel({
   const tr = (zh: string, en: string) => (isEn ? en : zh);
   const [viewMode, setViewMode] = useState<"diff" | "edit">("diff");
   const [followUpInput, setFollowUpInput] = useState("");
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
 
   useEffect(() => {
     setViewMode("diff");
@@ -122,6 +135,7 @@ export function AiWritePanel({
   }, [candidateId]);
 
   const trimmedPreview = selectionPreview.trim();
+  const trimmedUnitName = unitProfileName?.trim() ?? "";
   const scopeLabel =
     scopeKind === "selection"
       ? tr(`已选文字 · ${scopeCharCount} 字`, `Selection · ${scopeCharCount} chars`)
@@ -133,6 +147,14 @@ export function AiWritePanel({
     if (candidateText === null || candidateIsContinue) return null;
     return computeTextDiff(candidateOriginal, candidateText);
   }, [candidateOriginal, candidateText, candidateIsContinue]);
+
+  const factGuard = useMemo(
+    () =>
+      !candidateIsContinue && candidateText !== null
+        ? inspectFactDrift(candidateOriginal, candidateText, isEn)
+        : null,
+    [candidateOriginal, candidateText, candidateIsContinue, isEn]
+  );
 
   const notePlaceholder =
     action === "revise"
@@ -181,6 +203,24 @@ export function AiWritePanel({
               : tr("仅改当前段", "Current paragraph")}
           </button>
         )}
+
+        {trimmedUnitName && (
+          <span
+            className="od-scope-unit"
+            title={trimmedUnitName}
+            style={{
+              fontSize: 13,
+              color: "var(--muted)",
+              marginLeft: "auto",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              maxWidth: "100%",
+            }}
+          >
+            {trimmedUnitName}
+          </span>
+        )}
       </div>
 
       {scopeKind !== "full" && trimmedPreview && (
@@ -189,7 +229,7 @@ export function AiWritePanel({
         </div>
       )}
 
-      {/* 6 大写作动作 */}
+      {/* 8 大写作动作 */}
       <div
         className="od-actions"
         role="group"
@@ -286,7 +326,7 @@ export function AiWritePanel({
         <div className="od-candidate">
           <div className="od-candidate-head">
             <div className="od-candidate-title">
-              <Sparkles style={{ width: 14, height: 14, color: "var(--blue)" }} />
+              <Sparkles style={{ width: 15, height: 15, color: "var(--blue)" }} />
               <span>
                 {candidateIsContinue
                   ? tr("续写候选", "Continuation")
@@ -325,6 +365,47 @@ export function AiWritePanel({
               </div>
             )}
           </div>
+
+          {factGuard?.hasDrift && (
+            <div className="od-fact-guard" role="alert">
+              <div className="od-fact-guard-head">
+                <div className="od-fact-guard-title">
+                  <AlertTriangle style={{ width: 15, height: 15, flexShrink: 0 }} />
+                  <span>{tr("数字或事实变动提醒", "Fact change alert")}</span>
+                </div>
+                {factGuard.canAutoRestore && (
+                  <button
+                    type="button"
+                    className="od-btn-secondary od-btn-sm od-fact-guard-restore"
+                    disabled={anyBusy}
+                    onClick={() => {
+                      const res = restoreDriftedNumbers(
+                        candidateOriginal,
+                        candidateText
+                      );
+                      onCandidateChange(res.text);
+                    }}
+                  >
+                    <RotateCcw style={{ width: 15, height: 15 }} />
+                    <span>{tr("还原原稿数字", "Restore numbers")}</span>
+                  </button>
+                )}
+              </div>
+              <ul className="od-fact-guard-list">
+                {factGuard.drifts.slice(0, 3).map((drift, idx) => (
+                  <li key={`${drift.kind}-${idx}`}>{drift.detail}</li>
+                ))}
+              </ul>
+              {factGuard.drifts.length > 3 && (
+                <div className="od-fact-guard-more">
+                  {tr(
+                    `另有 ${factGuard.drifts.length - 3} 处变动，请核对原稿`,
+                    `${factGuard.drifts.length - 3} more change(s); verify against original`
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {!candidateIsContinue && viewMode === "diff" && diffResult ? (
             <div className="od-diff-viewer" aria-label={tr("红绿差异对比", "Diff preview")}>
@@ -379,9 +460,9 @@ export function AiWritePanel({
               disabled={anyBusy || !followUpInput.trim()}
             >
               {followUpBusy ? (
-                <LoaderCircle className="od-spin" style={{ width: 13, height: 13 }} />
+                <LoaderCircle className="od-spin" style={{ width: 15, height: 15 }} />
               ) : (
-                <Send style={{ width: 13, height: 13 }} />
+                <Send style={{ width: 15, height: 15 }} />
               )}
               <span>{followUpBusy ? tr("追改中", "Refining") : tr("追改", "Refine")}</span>
             </button>
@@ -406,7 +487,7 @@ export function AiWritePanel({
               onClick={onRetryCandidate}
               title={tr("按相同要求重新生成一版", "Generate another version")}
             >
-              <RefreshCw style={{ width: 14, height: 14 }} />
+              <RefreshCw style={{ width: 15, height: 15 }} />
               {tr("换一版", "Retry")}
             </button>
             <button
@@ -414,8 +495,9 @@ export function AiWritePanel({
               className="od-btn-secondary"
               disabled={anyBusy}
               onClick={onDiscardCandidate}
+              aria-label={tr("放弃候选", "Discard candidate")}
             >
-              <X style={{ width: 14, height: 14 }} />
+              <X style={{ width: 15, height: 15 }} />
             </button>
           </div>
         </div>
@@ -434,9 +516,9 @@ export function AiWritePanel({
             onClick={onGenerateTitles}
           >
             {toolBusy === "titles" ? (
-              <LoaderCircle className="od-spin" style={{ width: 13, height: 13 }} />
+              <LoaderCircle className="od-spin" style={{ width: 15, height: 15 }} />
             ) : (
-              <Heading style={{ width: 13, height: 13 }} />
+              <Heading style={{ width: 15, height: 15 }} />
             )}
             <span>{tr("拟 3 个标题", "3 Titles")}</span>
           </button>
@@ -447,9 +529,9 @@ export function AiWritePanel({
             onClick={onGenerateSummary}
           >
             {toolBusy === "summary" ? (
-              <LoaderCircle className="od-spin" style={{ width: 13, height: 13 }} />
+              <LoaderCircle className="od-spin" style={{ width: 15, height: 15 }} />
             ) : (
-              <FileText style={{ width: 13, height: 13 }} />
+              <FileText style={{ width: 15, height: 15 }} />
             )}
             <span>{tr("提炼汇报摘要", "Summary")}</span>
           </button>
@@ -465,7 +547,7 @@ export function AiWritePanel({
                 onClick={onDismissTitles}
                 aria-label={tr("关闭", "Close")}
               >
-                <X style={{ width: 13, height: 13 }} />
+                <X style={{ width: 15, height: 15 }} />
               </button>
             </div>
             <div className="od-title-list">
@@ -477,7 +559,7 @@ export function AiWritePanel({
                   onClick={() => onApplyTitleCandidate(item)}
                 >
                   <span>{item}</span>
-                  <Check style={{ width: 13, height: 13 }} />
+                  <Check style={{ width: 15, height: 15 }} />
                 </button>
               ))}
             </div>
@@ -494,7 +576,7 @@ export function AiWritePanel({
                   className="od-btn-xs"
                   onClick={onCopySummary}
                 >
-                  <Copy style={{ width: 12, height: 12 }} />
+                  <Copy style={{ width: 15, height: 15 }} />
                   <span>{tr("复制", "Copy")}</span>
                 </button>
                 <button
@@ -503,7 +585,7 @@ export function AiWritePanel({
                   onClick={onDismissSummary}
                   aria-label={tr("关闭", "Close")}
                 >
-                  <X style={{ width: 13, height: 13 }} />
+                  <X style={{ width: 15, height: 15 }} />
                 </button>
               </div>
             </div>
@@ -511,6 +593,55 @@ export function AiWritePanel({
           </div>
         )}
       </div>
+
+      {/* 常用规范用语（可折叠） */}
+      {onInsertPhrase && (
+        <div className="od-glossary-box">
+          <button
+            type="button"
+            className="od-glossary-toggle"
+            aria-expanded={glossaryOpen}
+            onClick={() => setGlossaryOpen((v) => !v)}
+          >
+            <span className="od-glossary-toggle-main">
+              <BookOpen style={{ width: 15, height: 15 }} />
+              <span>{tr("常用规范用语", "Standard phrases")}</span>
+              <span className="od-glossary-count">
+                {OFFICIAL_PHRASE_GLOSSARY.length}
+              </span>
+            </span>
+            {glossaryOpen ? (
+              <ChevronDown style={{ width: 15, height: 15 }} />
+            ) : (
+              <ChevronRight style={{ width: 15, height: 15 }} />
+            )}
+          </button>
+
+          {glossaryOpen && (
+            <div
+              className="od-glossary-chips"
+              role="group"
+              aria-label={tr("常用规范用语列表", "Standard official phrases")}
+            >
+              {OFFICIAL_PHRASE_GLOSSARY.map((item, idx) => (
+                <button
+                  key={`${item.group}-${idx}`}
+                  type="button"
+                  className="od-glossary-chip"
+                  disabled={anyBusy}
+                  title={item.text}
+                  onClick={() => onInsertPhrase(item.text)}
+                >
+                  <span className="od-glossary-chip-group">
+                    {isEn ? item.groupEn : item.group}
+                  </span>
+                  <span className="od-glossary-chip-text">{item.text}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="od-copilot-bar">
         <span>

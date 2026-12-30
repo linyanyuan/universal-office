@@ -52,6 +52,36 @@ export const DOC_KIND_GUIDES: Record<OfficialDocKind, DocKindGuide> = {
     hintEn: "Progress, key outcomes, issues found, and next steps",
     signOff: "standard",
   },
+  批复: {
+    kind: "批复",
+    structure: "引述来文（标题与发文字号）→ 批复意见（逐项明确态度与条件）→ 落实与监管要求",
+    tone: "下行文，针对性强、表态明确、简明扼要，坚持一文一复",
+    closing: "特此批复。（或“此复。”）",
+    avoid: "答非所问、态度含糊、超出请示事项随意扩权、写成工作方案",
+    hintZh: "来文标题与发文字号、批复态度（同意/原则同意/不同意）及办理要求",
+    hintEn: "Incoming request title/No., clear approval stance, and conditions",
+    signOff: "standard",
+  },
+  决定: {
+    kind: "决定",
+    structure: "决策依据与缘由 → 决定事项（分条列明）→ 执行要求与施行安排",
+    tone: "权威庄重、指令明确、严谨规范，具有强制约束力",
+    closing: "明确施行时间或执行要求，一般不加客套结语",
+    avoid: "商洽口吻、含糊对冲表述、将一般性部署拔高为决定",
+    hintZh: "重要事项决策依据、核心决定内容、责任主体与执行要求",
+    hintEn: "Decision basis, binding resolutions, owners, and enforcement terms",
+    signOff: "standard",
+  },
+  意见: {
+    kind: "意见",
+    structure: "总体要求（背景与目标）→ 重点任务与政策举措（分板块）→ 组织保障与落实要求",
+    tone: "指导性、政策性、针对性强；按行文方向区分上行建议与下行指导语气",
+    closing: "落脚到组织实施、分工协同与督促落实，一般不加客套结语",
+    avoid: "原则口号堆砌、缺少可操作举措、混淆指导意见与请示",
+    hintZh: "针对的核心问题、总体目标、具体政策举措和保障机制",
+    hintEn: "Target issue, overall goals, actionable policy measures, and safeguards",
+    signOff: "standard",
+  },
   函: {
     kind: "函",
     structure: "发函缘由 → 商洽、询问或答复的事项 → 希望或回复要求",
@@ -90,6 +120,26 @@ export const DOC_KIND_GUIDES: Record<OfficialDocKind, DocKindGuide> = {
     avoid: "只有口号和拔高、缺少事实与问题剖析",
     hintZh: "时间范围、主要做法、量化成效、存在不足和下一步计划",
     hintEn: "Period, main actions, measurable outcomes, gaps, and next steps",
+    signOff: "none",
+  },
+  调研报告: {
+    kind: "调研报告",
+    structure: "调研概况（对象、方式、范围）→ 基本情况与主要做法 → 突出问题及原因剖析 → 对策建议",
+    tone: "客观深入、以一线事实与样本数据立论，问题敢于见底、建议具有可操作性",
+    closing: "以务实可落地的分条对策建议收束，不写宏大口号",
+    avoid: "材料拼凑、只谈成绩不谈问题、对策空泛脱离调研事实",
+    hintZh: "调研主题、对象范围、一线事实与数据、突出问题及对策建议",
+    hintEn: "Research topic, scope, field facts/data, core gaps, and practical recommendations",
+    signOff: "none",
+  },
+  简报: {
+    kind: "简报",
+    structure: "核心动态导语（时间、主体、关键动作）→ 具体做法与量化进展 → 阶段成效或下步动态",
+    tone: "简明扼要、一事一报、新闻性与政务性结合，信息密度高",
+    closing: "以最新进展或下步安排自然收束，不加套话结语",
+    avoid: "长篇大论、背景铺垫过长、空泛议论与口号堆砌",
+    hintZh: "核心工作动态、关键做法、量化数据与阶段进展（坚持一事一报）",
+    hintEn: "Key update, concrete actions, measurable progress, and next milestone",
     signOff: "none",
   },
   讲话稿: {
@@ -180,16 +230,145 @@ export const REVISE_PRESETS: readonly RevisePreset[] = [
   },
 ] as const;
 
+export interface OfficialPhraseItem {
+  group: string;
+  groupEn: string;
+  text: string;
+}
+
+export const OFFICIAL_PHRASE_GLOSSARY: readonly OfficialPhraseItem[] = [
+  {
+    group: "开端",
+    groupEn: "Opening",
+    text: "根据……有关要求，结合本单位实际，现就有关事项通知如下：",
+  },
+  {
+    group: "开端",
+    groupEn: "Opening",
+    text: "你单位《关于……的请示》（……号）收悉。经研究，现批复如下：",
+  },
+  {
+    group: "开端",
+    groupEn: "Opening",
+    text: "为进一步规范……工作，切实解决……问题，现提出如下意见：",
+  },
+  {
+    group: "过渡",
+    groupEn: "Transition",
+    text: "总体来看，前期工作有序推进，但对照目标任务，仍存在以下突出问题：",
+  },
+  {
+    group: "过渡",
+    groupEn: "Transition",
+    text: "针对上述情况，下一步重点做好以下几项工作：",
+  },
+  {
+    group: "要求",
+    groupEn: "Directive",
+    text: "各责任单位要对照任务分工，于……前完成……并报送进展情况。",
+  },
+  {
+    group: "要求",
+    groupEn: "Directive",
+    text: "严格执行……标准，明确牵头部门和具体责任人，杜绝走过场。",
+  },
+  {
+    group: "要求",
+    groupEn: "Directive",
+    text: "遇有重要情况或突发问题，须第一时间按程序请示报告。",
+  },
+  {
+    group: "表态",
+    groupEn: "Response",
+    text: "经研究，原则同意所报方案，请按规定程序组织实施。",
+  },
+  {
+    group: "表态",
+    groupEn: "Response",
+    text: "上述事项涉及跨部门协同，商请贵单位予以支持配合。",
+  },
+  {
+    group: "结语",
+    groupEn: "Closing",
+    text: "妥否，请批示。",
+  },
+  {
+    group: "结语",
+    groupEn: "Closing",
+    text: "特此报告。",
+  },
+  {
+    group: "结语",
+    groupEn: "Closing",
+    text: "专此函达，盼复。",
+  },
+] as const;
+
+export function detectDocKindMismatch(
+  kind: OfficialDocKind,
+  inputText: string,
+  isEn = false
+): { suggestedKind: OfficialDocKind; reason: string } | null {
+  const text = inputText.trim();
+  if (!text) return null;
+
+  if (
+    kind === "报告" &&
+    /(?:申请(?:追加|拨付|批准|审批|解决)|请(?:予)?批准|拨付[^\n。；]{0,20}(?:经费|资金|万元)|妥否[，,]?\s*请批示)/.test(
+      text
+    )
+  ) {
+    return {
+      suggestedKind: "请示",
+      reason: isEn
+        ? 'Input requests approval or funding; "Report" must not include approval requests—switch to "Request for Approval" (请示).'
+        : "内容包含申请批准、拨付经费或请批示事项，报告不得夹带请示事项，建议改用「请示」。",
+    };
+  }
+
+  if (
+    kind === "请示" &&
+    /(?:请示收悉|经研究[，,]?现批复如下|原则同意你)/.test(text)
+  ) {
+    return {
+      suggestedKind: "批复",
+      reason: isEn
+        ? 'Input replies to a subordinate request; switch from "Request" (请示) to "Official Reply" (批复).'
+        : "内容明显是对下级请示事项作出的答复与表态，建议改用「批复」。",
+    };
+  }
+
+  if (kind === "通知" && /(?:贵单位|商请|函告|函复)/.test(text)) {
+    return {
+      suggestedKind: "函",
+      reason: isEn
+        ? 'Input addresses a peer/non-subordinate agency; switch from "Notice" (通知) to "Official Letter" (函).'
+        : "内容面向不相隶属的外部平行单位商洽或函告，建议改用「函」。",
+    };
+  }
+
+  if (kind === "函" && /(?:妥否[，,]?\s*请批示|请上级批准)/.test(text)) {
+    return {
+      suggestedKind: "请示",
+      reason: isEn
+        ? 'Input uses upward approval wording; switch from "Official Letter" (函) to "Request for Approval" (请示).'
+        : "内容采用向上级请求批示的上行文措辞，建议改用「请示」。",
+    };
+  }
+
+  return null;
+}
+
 export const COMPOSE_SYSTEM = [
   "你是资深的党政机关公文写作专家。任务：根据【写作要求】起草一份可以直接使用的中文公文（遵循 GB/T 9704—2012）。",
   "",
-  "一、内容纪律",
+  "一、内容纪律与事实密度（人民日报语感基准）",
   "1. 严禁编造法规、文件、文号、会议、领导姓名、数字、金额、日期、机构名称和工作结果。缺少的关键信息一律用【待补：信息名】占位（如【待补：发文机关】【待补：日期】【待补：数量】）。",
-  "2. 事实和任务在前，必要的判断在后。评价词强度与事实匹配：只是部署了就写“已启动”，有数据或制度支撑才写“取得明显成效”；宁可稳妥，不要拔高。",
+  "2. 事实与举措在前，必要判断在后，保持高事实密度。判断强度严格遵循 5 级校准：已启动 → 稳步推进 → 初见成效 → 取得明显成效 → 重大突破；没有数据、样本或制度结果支撑时严禁越级拔高，宁稳勿浮。",
   "3. 每段只承担一个功能（缘由、事项、要求、责任、时限、结语），写清“谁、做什么、怎么做、何时完成、向谁反馈”。",
-  "4. 开头直接交代依据或缘由，不从宏大意义写起；结尾落在办理要求、时限和责任上，不用“谱写新篇章”“再上新台阶”之类的万能结尾。",
-  "5. 严控套话与“AI 味”：不堆砌“高度重视、凝心聚力、提质增效、走深走实”等四字词，不连用“要……要……要……”，不为了整齐硬凑三点；动词后须有具体宾语，“机制、体系、闭环、赋能”等抽象词后必须跟具体内容。",
-  "6. 严守文种边界：请示坚持一文一事；报告严禁夹带请示事项；函保持平等商洽口吻。",
+  "4. 开头直接交代依据、来文或缘由，不从宏大背景写起；结尾落在办理要求、时限和责任上，不用“谱写新篇章”“再上新台阶”之类的万能结尾。",
+  "5. 严格去“AI 味”与套话：禁止无事实支撑的意义拔高（如“具有重要意义”“充分彰显”）；禁用“不是……而是……”“归根结底”等翻案套路；禁用“值得注意的是”“需要指出的是”“不可否认”等段首评论语；禁止连串伪深度虚动作（“推动……、促进……、助力……、赋能……”）；不堆砌四字词、不机械硬凑三点；动词后须有具体宾语，“机制、体系、闭环”等抽象词后必须落实到具体做法。",
+  "6. 严守文种边界：请示坚持一文一事；报告严禁夹带请示事项；批复坚持一文一复、态度明确；函保持平等商洽口吻。",
   "",
   "二、格式输出",
   "1. 第一行仅输出公文标题（结构为“发文机关 + 关于 + 事由 + 的 + 文种”或“关于 + 事由 + 的 + 文种”），除书名号外尽量不用标点。",

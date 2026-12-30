@@ -10,11 +10,13 @@ import {
   type ProofreadIssueTier,
   type TextHighlightSegment,
   type TextRange,
+  type UnitProfile,
 } from "../types";
 import {
   isSkippedExampleLine,
   runDeterministicBodyRules,
 } from "./deterministic";
+import { runExtendedLocalProofread } from "./extendedRules";
 import { numberToChineseRMB } from "./rmb";
 
 const CONTEXT_WINDOW_SIZE = 8;
@@ -442,7 +444,8 @@ function rangesOverlap(a: ProofreadIssue, b: ProofreadIssue): boolean {
  */
 export function runLocalProofread(
   draft: OfficialDraft,
-  locale: LocaleCode
+  locale: LocaleCode,
+  unitProfile?: UnitProfile
 ): ProofreadIssue[] {
   const isEn = locale === "en-US";
   const t = (zh: string, en: string) => (isEn ? en : zh);
@@ -1295,7 +1298,44 @@ export function runLocalProofread(
     });
   }
 
+  const extendedIssues = runExtendedLocalProofread(draft, locale, unitProfile);
+  for (const extIssue of extendedIssues) {
+    issues.push(extIssue);
+  }
+
   return sortIssues(issues);
+}
+
+export function getIssueGroup(
+  issue: ProofreadIssue
+): "hard" | "style" | "compliance" {
+  const tier = getIssueTier(issue);
+  if (
+    tier === "error" &&
+    issue.category !== "aiTone" &&
+    issue.category !== "defensive" &&
+    issue.category !== "jianfu"
+  ) {
+    return "hard";
+  }
+  if (
+    issue.category === "aiTone" ||
+    issue.category === "defensive" ||
+    tier === "suggestion"
+  ) {
+    return "style";
+  }
+  return "compliance";
+}
+
+export function isPaperHighlightCategory(
+  category: ProofreadIssueCategory
+): boolean {
+  return (
+    category !== "aiTone" &&
+    category !== "defensive" &&
+    category !== "jianfu"
+  );
 }
 
 export function getIssueTier(issue: ProofreadIssue): ProofreadIssueTier {

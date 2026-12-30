@@ -80,16 +80,25 @@ export function inferLayoutPresetForKind(
   redHeaderEnabled = false
 ): OfficialLayoutPreset {
   switch (kind) {
-    case "函":
-      return "letter";
-    case "请示":
-    case "报告":
-      return "upward";
-    case "纪要":
-      return "minutes";
+    case "批复":
+    case "决定":
+    case "意见":
     case "通知":
     case "通报":
       return "formal";
+    case "请示":
+    case "报告":
+      return "upward";
+    case "函":
+      return "letter";
+    case "纪要":
+      return "minutes";
+    case "工作方案":
+    case "工作总结":
+    case "调研报告":
+    case "简报":
+    case "讲话稿":
+    case "通用材料":
     default:
       return redHeaderEnabled ? "formal" : "plain";
   }
@@ -676,6 +685,10 @@ export function detectKindFromContent(draft: OfficialDraft): OfficialDocKind {
   const titleCompact = draft.title.replace(/\s+/g, "").replace(/[》”"」』）)\s。！？]+$/, "");
   const tryMatch = (val: string): OfficialDocKind | null => {
     if (!val) return null;
+    if (val.endsWith("调研报告")) return "调研报告";
+    if (val.endsWith("批复")) return "批复";
+    if (val.endsWith("决定")) return "决定";
+    if (val.endsWith("意见")) return "意见";
     if (val.endsWith("请示")) return "请示";
     if (val.endsWith("通报")) return "通报";
     if (val.endsWith("报告")) return "报告";
@@ -684,6 +697,7 @@ export function detectKindFromContent(draft: OfficialDraft): OfficialDocKind {
     if (val.endsWith("函")) return "函";
     if (val.endsWith("工作方案") || val.endsWith("方案")) return "工作方案";
     if (val.endsWith("工作总结") || val.endsWith("总结")) return "工作总结";
+    if (val.endsWith("简报") || val.endsWith("信息稿")) return "简报";
     if (val.endsWith("讲话稿") || val.endsWith("发言稿") || val.endsWith("讲话")) {
       return "讲话稿";
     }
@@ -694,6 +708,8 @@ export function detectKindFromContent(draft: OfficialDraft): OfficialDocKind {
   if (fromTitle) return fromTitle;
 
   const docNoPrefix = draft.meta.docNo.split(/[〔\[\(（【]/)[0] ?? "";
+  if (docNoPrefix.endsWith("批") || docNoPrefix.endsWith("复")) return "批复";
+  if (docNoPrefix.endsWith("决")) return "决定";
   if (docNoPrefix.endsWith("函")) return "函";
   if (docNoPrefix.endsWith("请")) return "请示";
   if (docNoPrefix.endsWith("报")) return "报告";
@@ -701,12 +717,136 @@ export function detectKindFromContent(draft: OfficialDraft): OfficialDocKind {
   if (docNoPrefix.endsWith("通")) return "通知";
 
   const tail = draft.text.slice(-180);
+  if (/特此批复|此复/.test(tail)) return "批复";
   if (/妥否[，,]?请批示|请予批准/.test(tail)) return "请示";
   if (/特此报告|专此报告/.test(tail)) return "报告";
+  if (/特此通报/.test(tail)) return "通报";
   if (/特此通知/.test(tail)) return "通知";
   if (/盼复|为荷|专此函达|特此函告/.test(tail)) return "函";
 
   return normalizeDocKind(draft.kind);
+}
+
+export interface OutlineNavItem {
+  id: string;
+  level: 1 | 2 | 3;
+  text: string;
+  start: number;
+  end: number;
+  charCount: number;
+}
+
+const OUTLINE_H1_RE = /^([一二三四五六七八九十百]+、)(.+)$/;
+const OUTLINE_H2_RE = /^(（[一二三四五六七八九十百]+）)(.+)$/;
+const OUTLINE_H3_RE = /^(\d{1,2}\.)(?!\d)(.+)$/;
+
+/**
+ * Extracts level 1 (`一、`), level 2 (`（一）`), and level 3 (`1.`) headings
+ * with exact UTF-16 offsets and approximate section char counts for live outline navigation.
+ */
+export function extractOfficialOutline(text: string): OutlineNavItem[] {
+  if (!text) return [];
+
+  interface RawHeading {
+    level: 1 | 2 | 3;
+    text: string;
+    start: number;
+    end: number;
+    lineStart: number;
+  }
+
+  const rawHeadings: RawHeading[] = [];
+  let inAttachmentBlock = false;
+  let pos = 0;
+  const totalLen = text.length;
+
+  while (pos <= totalLen) {
+    let lineEnd = text.indexOf("\n", pos);
+    let nextPos: number;
+    if (lineEnd === -1) {
+      lineEnd = totalLen;
+      nextPos = totalLen + 1;
+    } else {
+      nextPos = lineEnd + 1;
+    }
+
+    const contentEnd =
+      lineEnd > pos && text.charCodeAt(lineEnd - 1) === 13
+        ? lineEnd - 1
+        : lineEnd;
+    const rawLine = text.slice(pos, contentEnd);
+    const trimmedStart = rawLine.replace(/^[\s\u3000]+/, "");
+    const leadingWs = rawLine.length - trimmedStart.length;
+    const trimmed = trimmedStart.trimEnd();
+
+    if (!trimmed) {
+      inAttachmentBlock = false;
+      pos = nextPos;
+      continue;
+    }
+
+    if (ATTACH_RE.test(rawLine)) {
+      inAttachmentBlock = true;
+      pos = nextPos;
+      continue;
+    }
+
+    if (inAttachmentBlock && ATTACH_ITEM_RE.test(rawLine)) {
+      pos = nextPos;
+      continue;
+    }
+
+    inAttachmentBlock = false;
+
+    let level: 1 | 2 | 3 | null = null;
+    if (OUTLINE_H1_RE.test(trimmed)) {
+      level = 1;
+    } else if (OUTLINE_H2_RE.test(trimmed)) {
+      level = 2;
+    } else if (OUTLINE_H3_RE.test(trimmed)) {
+      level = 3;
+    }
+
+    if (level !== null) {
+      const periodIdx = findTopLevelPeriodIndex(trimmed);
+      const headingText =
+        periodIdx !== -1 && periodIdx < trimmed.length - 1
+          ? trimmed.slice(0, periodIdx)
+          : trimmed;
+      const start = pos + leadingWs;
+      const end = start + headingText.length;
+      rawHeadings.push({
+        level,
+        text: headingText,
+        start,
+        end,
+        lineStart: pos,
+      });
+    }
+
+    pos = nextPos;
+  }
+
+  return rawHeadings.map((item, idx) => {
+    let sectionEnd = totalLen;
+    for (let j = idx + 1; j < rawHeadings.length; j++) {
+      if (rawHeadings[j].level <= item.level) {
+        sectionEnd = rawHeadings[j].lineStart;
+        break;
+      }
+    }
+    const sectionText = text.slice(item.lineStart, sectionEnd);
+    const charCount = sectionText.replace(/\s/g, "").length;
+
+    return {
+      id: `outline-${item.level}-${idx}-${item.start}`,
+      level: item.level,
+      text: item.text,
+      start: item.start,
+      end: item.end,
+      charCount,
+    };
+  });
 }
 
 export interface OfficialFormatResult {

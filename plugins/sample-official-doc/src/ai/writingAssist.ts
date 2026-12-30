@@ -3,6 +3,9 @@ import type {
   ComposeLengthKey,
   OfficialDocKind,
   OfficialDraft,
+  OutlineHeadingStyle,
+  OutlineProposal,
+  OutlineSectionItem,
   TextRange,
 } from "../types";
 import {
@@ -74,8 +77,15 @@ export function resolveParagraphRangeAtCaret(
   return null;
 }
 
+function formatUnitProfileSection(unitProfileBlock?: string): string {
+  const block = (unitProfileBlock ?? "").trim();
+  if (!block) return "";
+  if (block.startsWith("【本单位档案")) return block;
+  return `【本单位档案与写作约束】\n${block}`;
+}
+
 /* ------------------------------------------------------------------ *
- * 1. 首页成篇起草提示词
+ * 1. 首页成篇起草提示词与大纲先行（两步起草）
  * ------------------------------------------------------------------ */
 
 export function buildComposePrompt(params: {
@@ -83,6 +93,7 @@ export function buildComposePrompt(params: {
   topic: string;
   length: ComposeLengthKey;
   reference?: string;
+  unitProfileBlock?: string;
 }): { instruction: string; content: string } {
   const size =
     COMPOSE_LENGTH_OPTIONS.find((item) => item.key === params.length) ??
@@ -92,6 +103,9 @@ export function buildComposePrompt(params: {
     formatDocKindGuideBlock(params.kind),
     `【篇幅】正文约 ${size.chars} 字，可上下浮动两成；事项简单时宁短勿长。`,
   ];
+
+  const profileSection = formatUnitProfileSection(params.unitProfileBlock);
+  if (profileSection) parts.push(profileSection);
 
   const refText = (params.reference ?? "").trim().slice(0, COMPOSE_REFERENCE_MAX);
   if (refText) {
@@ -109,8 +123,245 @@ export function buildComposePrompt(params: {
   };
 }
 
+const OUTLINE_SYSTEM = [
+  "你是资深的党政机关公文写作策划专家。任务：根据【目标文种】与【写作要求】，一次性拟定 3 套不同标题风格的结构大纲方案，供用户择优确认后再成文。",
+  "要求：",
+  "1. 3 套方案必须严格对应 3 种标题风格：",
+  '   - "action"（动宾式）：以动词+具体宾语构题，务实直接、突出动作与任务抓手（如“一、明确排查范围与重点”）。',
+  '   - "parallel"（对仗式）：前后结构工整对称、气势端庄，适合总结、意见、讲话等（如“一、聚焦源头治理，筑牢安全防线”）。',
+  '   - "progressive"（递进式）：按逻辑层层推进，从依据/现状到举措再到保障落实（如“一、准确把握当前形势”）。',
+  "2. 每套方案包含 3 至 5 个一级结构模块，标题使用规范层次序数「一、」「二、」「三、」；每个模块写明 1 句话要点摘要（summary）和建议字数（approxChars）。",
+  "3. 严禁编造数字、日期、文号、人名、机构或结果；缺失关键要素标注【待补：信息名】。",
+  "4. 严格只输出单个合法 JSON 对象，不要 Markdown 代码块、不要 <think> 标签、不要任何前后解释，格式如下：",
+  '{"title":"拟定公文标题","proposals":[{"style":"action","title":"拟定公文标题","sections":[{"heading":"一、……","summary":"本部分要点","approxChars":200}]}]}',
+].join("\n");
+
+export function buildOutlinePrompt(params: {
+  kind: OfficialDocKind;
+  topic: string;
+  length: ComposeLengthKey;
+  reference?: string;
+  unitProfileBlock?: string;
+}): { instruction: string; content: string } {
+  const size =
+    COMPOSE_LENGTH_OPTIONS.find((item) => item.key === params.length) ??
+    COMPOSE_LENGTH_OPTIONS[1];
+
+  const parts: string[] = [
+    formatDocKindGuideBlock(params.kind),
+    `【目标总篇幅】约 ${size.chars} 字（各节 approxChars 之和应大致匹配）。`,
+  ];
+
+  const profileSection = formatUnitProfileSection(params.unitProfileBlock);
+  if (profileSection) parts.push(profileSection);
+
+  const refText = (params.reference ?? "").trim().slice(0, COMPOSE_REFERENCE_MAX);
+  if (refText) {
+    parts.push(
+      `【参考材料】（事实与数据以此为准，不得编造）\n${refText}`
+    );
+  }
+
+  parts.push(`【写作要求】\n${params.topic.trim()}`);
+  parts.push(
+    '【输出】只输出严格 JSON 对象，包含 title 和 3 个 style 分别为 "action"、"parallel"、"progressive" 的 proposals。'
+  );
+
+  return {
+    instruction: OUTLINE_SYSTEM,
+    content: parts.join("\n\n"),
+  };
+}
+
+const OUTLINE_STYLE_ORDER: readonly OutlineHeadingStyle[] = [
+  "action",
+  "parallel",
+  "progressive",
+];
+
+function normalizeOutlineStyle(
+  raw: unknown,
+  fallbackIndex: number
+): OutlineHeadingStyle {
+  const s = String(raw ?? "")
+    .trim()
+    .toLowerCase();
+  if (s === "action" || s.includes("动宾")) return "action";
+  if (s === "parallel" || s.includes("对仗")) return "parallel";
+  if (s === "progressive" || s.includes("递进")) return "progressive";
+  return OUTLINE_STYLE_ORDER[fallbackIndex % OUTLINE_STYLE_ORDER.length];
+}
+
+function extractJsonSlice(raw: string): string {
+  let text = String(raw || "").replace(/\r\n?/g, "\n");
+  text = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/^\s*<think>[\s\S]*$/i, "")
+    .trim();
+  const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    text = fenceMatch[1].trim();
+  }
+  const objStart = text.indexOf("{");
+  const objEnd = text.lastIndexOf("}");
+  const arrStart = text.indexOf("[");
+  const arrEnd = text.lastIndexOf("]");
+
+  if (objStart >= 0 && objEnd > objStart) {
+    if (arrStart >= 0 && arrStart < objStart && arrEnd > arrStart) {
+      return text.slice(arrStart, arrEnd + 1);
+    }
+    return text.slice(objStart, objEnd + 1);
+  }
+  if (arrStart >= 0 && arrEnd > arrStart) {
+    return text.slice(arrStart, arrEnd + 1);
+  }
+  return text;
+}
+
+export function parseOutlineProposals(
+  raw: string,
+  fallbackTitle = ""
+): OutlineProposal[] {
+  const slice = extractJsonSlice(raw);
+  if (!slice) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(slice);
+  } catch {
+    return [];
+  }
+
+  let rootTitle = fallbackTitle.trim();
+  let rawList: unknown[] = [];
+
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.title === "string" && obj.title.trim()) {
+      rootTitle = obj.title.trim();
+    }
+    if (Array.isArray(obj.proposals)) {
+      rawList = obj.proposals;
+    } else if (Array.isArray(obj.outlines)) {
+      rawList = obj.outlines;
+    } else if (Array.isArray(obj.sections)) {
+      rawList = [obj];
+    }
+  }
+
+  const results: OutlineProposal[] = [];
+  const usedStyles = new Set<OutlineHeadingStyle>();
+
+  for (let i = 0; i < rawList.length && results.length < 3; i += 1) {
+    const item = rawList[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const rawSections = Array.isArray(rec.sections) ? rec.sections : [];
+
+    const sections: OutlineSectionItem[] = [];
+    for (const sec of rawSections) {
+      if (!sec || typeof sec !== "object") continue;
+      const s = sec as Record<string, unknown>;
+      const heading = String(s.heading ?? "").trim();
+      const summary = String(s.summary ?? "").trim();
+      if (!heading) continue;
+      const numChars = Number(s.approxChars);
+      const entry: OutlineSectionItem = {
+        heading,
+        summary,
+        ...(Number.isFinite(numChars) && numChars > 0
+          ? { approxChars: Math.round(numChars) }
+          : {}),
+      };
+      sections.push(entry);
+    }
+
+    if (sections.length === 0) continue;
+
+    let style = normalizeOutlineStyle(rec.style, i);
+    if (usedStyles.has(style)) {
+      const alt = OUTLINE_STYLE_ORDER.find((st) => !usedStyles.has(st));
+      if (alt) style = alt;
+    }
+    usedStyles.add(style);
+
+    const itemTitle =
+      typeof rec.title === "string" && rec.title.trim()
+        ? rec.title.trim()
+        : rootTitle;
+
+    results.push({
+      style,
+      title: itemTitle,
+      sections,
+    });
+  }
+
+  return results;
+}
+
+export function buildComposeFromOutlinePrompt(params: {
+  kind: OfficialDocKind;
+  topic: string;
+  length: ComposeLengthKey;
+  proposal: OutlineProposal;
+  reference?: string;
+  unitProfileBlock?: string;
+}): { instruction: string; content: string } {
+  const size =
+    COMPOSE_LENGTH_OPTIONS.find((item) => item.key === params.length) ??
+    COMPOSE_LENGTH_OPTIONS[1];
+
+  const outlineLines = params.proposal.sections.map((sec, idx) => {
+    const charsNote = sec.approxChars ? `（约 ${sec.approxChars} 字）` : "";
+    return `${idx + 1}. ${sec.heading}${charsNote}${
+      sec.summary ? `\n   要点：${sec.summary}` : ""
+    }`;
+  });
+
+  const parts: string[] = [
+    formatDocKindGuideBlock(params.kind),
+    `【篇幅】正文约 ${size.chars} 字，可上下浮动两成；事项简单时宁短勿长。`,
+  ];
+
+  const profileSection = formatUnitProfileSection(params.unitProfileBlock);
+  if (profileSection) parts.push(profileSection);
+
+  parts.push(
+    [
+      "【已选定大纲】（成文必须严格采用以下标题与各节结构顺序，不得擅自删改小标题）",
+      params.proposal.title.trim()
+        ? `拟定标题：${params.proposal.title.trim()}`
+        : "",
+      ...outlineLines,
+    ]
+      .filter(Boolean)
+      .join("\n")
+  );
+
+  const refText = (params.reference ?? "").trim().slice(0, COMPOSE_REFERENCE_MAX);
+  if (refText) {
+    parts.push(
+      `【参考材料】（事实、依据、数据以此为准，未提及的关键信息用【待补：信息名】占位，不得编造）\n${refText}`
+    );
+  }
+
+  parts.push(`【写作要求】\n${params.topic.trim()}`);
+  parts.push(
+    "【输出】首行严格输出已选定大纲的公文标题，次行起严格按已选定大纲的各节小标题顺序展开正文，只输出公文本身。"
+  );
+
+  return {
+    instruction: `${COMPOSE_SYSTEM}\n4. 若提供了【已选定大纲】，必须严格沿用大纲标题和各节小标题，按序展开内容，不跳过、不擅自合并或改写既定层级。`,
+    content: parts.join("\n\n"),
+  };
+}
+
 /* ------------------------------------------------------------------ *
- * 2. 6 大写作改写动作提示词（全动作带前后文语境窗）
+ * 2. 8 大写作改写动作提示词（全动作带前后文语境窗与单位档案约束）
  * ------------------------------------------------------------------ */
 
 const ACTION_SYSTEMS: Record<AiRewriteActionId, string> = {
@@ -122,6 +373,28 @@ const ACTION_SYSTEMS: Record<AiRewriteActionId, string> = {
     `3. 保持原有段落数量与顺序：原文有几段就输出几段；${PARAGRAPH_RULE}`,
     "4. 篇幅与原文大体相当，不扩写，不添加标题、小结或客套话。",
     `5. ${OUTPUT_ONLY}原文已无需修改时，原样输出。`,
+  ].join("\n"),
+
+  deai: [
+    "你是资深的党政机关公文审稿与“去 AI 味”专家。任务：对【待去AI味文字】进行深度去 AI 味改写，恢复平实、具体、克制的真实机关文风。",
+    "要求：",
+    `1. 事实冻结：${KEEP_FACTS}；绝不编造任何数据、案例、文件依据或工作成果。`,
+    "2. 清除典型 AI 腔：删去宏大开头（如“随着……深入推进”“在新时代背景下”）、段首评论语（“值得注意的是”“需要指出的是”“不可否认”）、翻案句（“不是……而是……”“归根结底”）、译文腔与互联网黑话（“赋能”“抓手”“闭环”“颗粒度”“底层逻辑”）、无事实支撑的空泛拔高（“具有重要意义”“充分彰显”）及虚动作连串（“推动……、促进……、助力……”）。",
+    "3. 保留正当公文写法：保留规范的发文依据、法定结语（如“现就有关事项通知如下”“妥否，请批示”“特此报告”）、主送/落款习惯和层次序数，不要改成口语或散文。",
+    "4. 评价词强度按「已启动 → 稳步推进 → 初见成效 → 取得明显成效 → 重大突破」与事实对齐，宁稳勿浮。",
+    `5. 保持原有段落数量与顺序；${PARAGRAPH_RULE}`,
+    `6. ${OUTPUT_ONLY}原文已自然平实无需修改时，原样输出。`,
+  ].join("\n"),
+
+  direct: [
+    "你是资深的党政机关公文审稿专家。任务：清除【待去防御腔文字】中的防御性套话与无效对冲，让观点、指令与权责边界清晰直给。",
+    "要求：",
+    `1. 事实冻结：${KEEP_FACTS}；不得替用户或上级擅自拍板，不得凭空扩大授权或编造结论。`,
+    "2. 清除免责声明与对冲腔：删去“在一定程度上”“某种意义上”“或许”“可能存在一定”“总体而言但也不排除”等模糊修饰，以及各打五十大板的平衡腔（如无实质信息的“既要看到……也要看到……”）。",
+    "3. 按确定性层级校准部署措辞：对明确的工作部署和要求，把含糊的“建议/可以考虑/不妨/尽量”改按确定性层级表达——刚性指令用“要/须”，协同事项用“请”，弹性举措用“可”。",
+    "4. 保留真正必要的风险提示、前置条件与法定依据，不删去合法合规的限定条件。",
+    `5. 保持原有段落数量与顺序；${PARAGRAPH_RULE}`,
+    `6. ${OUTPUT_ONLY}原文已直截了当无需修改时，原样输出。`,
   ].join("\n"),
 
   rewrite: [
@@ -175,6 +448,8 @@ const ACTION_SYSTEMS: Record<AiRewriteActionId, string> = {
 
 const ACTION_HEADINGS: Record<AiRewriteActionId, string> = {
   polish: "待润色文字",
+  deai: "待去AI味文字",
+  direct: "待去防御腔文字",
   rewrite: "待重写文字",
   expand: "待扩写文字",
   shorten: "待缩写文字",
@@ -187,16 +462,19 @@ export function buildRewritePrompt(params: {
   draft: OfficialDraft;
   range: TextRange;
   instruction?: string;
+  unitProfileBlock?: string;
 }): { instruction: string; content: string } {
-  const { action, draft, range, instruction = "" } = params;
+  const { action, draft, range, instruction = "", unitProfileBlock } = params;
   const brief = buildDraftBrief(draft);
   const note = instruction.trim().slice(0, 500);
+  const profileSection = formatUnitProfileSection(unitProfileBlock);
 
   if (action === "continue") {
     const before = tailText(draft.text.slice(0, range.end), CONTINUE_BEFORE_CHARS);
     const after = headText(draft.text.slice(range.end), CONTINUE_AFTER_CHARS);
     const parts: string[] = [];
     if (brief) parts.push(`【全局背景】${brief}`);
+    if (profileSection) parts.push(profileSection);
     if (note) parts.push(`【补充续写要求】\n${note}`);
     parts.push(`【上文内容】\n${before}`);
     parts.push(
@@ -219,6 +497,7 @@ export function buildRewritePrompt(params: {
 
   const parts: string[] = [];
   if (brief) parts.push(`【全局背景】${brief}`);
+  if (profileSection) parts.push(profileSection);
   if (before.trim()) parts.push(`【参考上文】${CONTEXT_RULE}\n${before}`);
   if (note) {
     parts.push(
@@ -227,9 +506,9 @@ export function buildRewritePrompt(params: {
   }
   parts.push(`【${heading}】\n${targetText}`);
   if (after.trim()) parts.push(`【参考下文】${CONTEXT_RULE}\n${after}`);
-  if (action === "polish") {
+  if (action === "polish" || action === "deai" || action === "direct") {
     parts.push(
-      `【输出】只输出润色后的【${heading}】${
+      `【输出】只输出处理后的【${heading}】${
         lineCount > 1 ? `，保持 ${lineCount} 段，用换行分隔` : "，保持单段不换行"
       }。`
     );
@@ -253,16 +532,26 @@ export function buildFollowUpPrompt(params: {
   candidate: string;
   followUpInstruction: string;
   isContinue: boolean;
+  unitProfileBlock?: string;
 }): { instruction: string; content: string } {
-  const { draft, range, original, candidate, followUpInstruction, isContinue } =
-    params;
+  const {
+    draft,
+    range,
+    original,
+    candidate,
+    followUpInstruction,
+    isContinue,
+    unitProfileBlock,
+  } = params;
   const brief = buildDraftBrief(draft);
+  const profileSection = formatUnitProfileSection(unitProfileBlock);
   const beforeEnd = isContinue ? range.end : range.start;
   const before = tailText(draft.text.slice(0, beforeEnd), POLISH_BEFORE_CHARS);
   const after = headText(draft.text.slice(range.end), POLISH_AFTER_CHARS);
 
   const parts: string[] = [];
   if (brief) parts.push(`【全局背景】${brief}`);
+  if (profileSection) parts.push(profileSection);
   if (before.trim()) parts.push(`【参考上文】${CONTEXT_RULE}\n${before}`);
   if (!isContinue && original.trim()) {
     parts.push(`【原文】\n${original}`);
@@ -410,7 +699,7 @@ export function cleanRewriteOutput(
     .map((line) => stripMarkdownLine(line.trim()).trim())
     .filter(Boolean);
 
-  if (action === "polish") {
+  if (action === "polish" || action === "deai" || action === "direct") {
     const origMulti =
       original.split("\n").filter((line) => line.trim()).length > 1;
     return origMulti ? lines.join("\n") : lines.join("");

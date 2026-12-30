@@ -301,7 +301,6 @@ html.dark .od-root {
   isolation: isolate;
   position: relative;
   padding: 45px 8px 33px;
-  pointer-events: none;
 }
 
 .od-hero h1 {
@@ -327,6 +326,7 @@ html.dark .od-root {
   right: -3%;
   bottom: -38%;
   z-index: -1;
+  pointer-events: none;
   opacity: var(--od-mountains-opacity);
   filter: var(--od-mountains-filter);
   mask-image: linear-gradient(90deg, transparent, #000 21%, #000 76%, transparent 100%);
@@ -617,7 +617,7 @@ html.dark .od-root .od-action:hover:not(:disabled) {
 /* Editor Top Bar */
 .od-bar {
   position: relative;
-  z-index: 15;
+  z-index: 36;
   flex: none;
   border-bottom: 1px solid var(--edge);
   background: var(--paper);
@@ -4096,4 +4096,989 @@ html.dark .od-float-bar {
   padding: 4px;
   border-radius: 999px;
   color: var(--muted);
+}
+
+/* ==========================================================================
+   Official Doc v4.0 Additions — Clean, Calm, Theme-Aware (Light / Eyecare / Dark)
+   ========================================================================== */
+
+/* Portal Layer Z-Index Hygiene (above host chrome, below ToastHost z-300) */
+.od-root.od-portal-layer,
+.od-root.od-portal-root {
+  position: fixed;
+  inset: 0;
+  flex: none;
+  flex-direction: row;
+}
+
+.od-root.od-portal-layer {
+  z-index: 110 !important;
+}
+
+.od-root.od-portal-root {
+  z-index: 130 !important;
+}
+
+/* Dark-mode & Eye-care safe <select> / <option> styling */
+.od-root select,
+.od-root select option,
+.od-root select optgroup {
+  background-color: var(--elevated);
+  color: var(--ink);
+}
+
+/* Home Hero Header & Unit Profile Button */
+.od-hero-head {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.od-hero-sub {
+  font-size: 13.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.od-root .od-unit-profile-btn {
+  flex: none;
+  pointer-events: auto;
+  max-width: 240px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: color-mix(in srgb, var(--paper) 84%, transparent);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  gap: 6px;
+}
+
+.od-root .od-unit-profile-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--edge));
+  background: var(--paper);
+  color: var(--blue);
+}
+
+.od-root .od-unit-profile-btn svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+
+/* Two-Group 15-Kind Picker Popup */
+.od-popup.od-popup-grouped {
+  width: min(360px, calc(100vw - 28px));
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.od-popup-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 2px 4px;
+}
+
+.od-popup-group-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.od-popup-group-grid button {
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 13.5px;
+  border-radius: 7px;
+  justify-content: space-between;
+}
+
+.od-popup-group-grid button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+/* Smart Doc-Kind Mismatch Inline Bar */
+.od-kind-mismatch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--od-warn) 28%, var(--edge));
+  background: var(--od-warn-bg);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.od-kind-mismatch-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--od-warn);
+  flex: none;
+}
+
+.od-kind-mismatch-text {
+  flex: 1;
+  min-width: 180px;
+}
+
+.od-root .od-kind-mismatch-btn {
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--od-warn) 42%, var(--edge));
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.od-root .od-kind-mismatch-btn:hover:not(:disabled) {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+/* Optional Outline-First Toggle & 3-Style Preview */
+.od-outline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.od-outline-toggle:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.od-outline-toggle input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--blue);
+  cursor: pointer;
+  flex: none;
+}
+
+.od-outline-preview {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--gray);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.od-outline-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.od-outline-style-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+}
+
+.od-root .od-outline-style-tabs button {
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.od-root .od-outline-style-tabs button[aria-selected="true"] {
+  background: var(--tint);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.od-outline-preview-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.od-outline-preview-sections {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.od-outline-preview-sections li {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.od-outline-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.od-outline-sec-head strong {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.od-outline-sec-head span {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.od-outline-sec-summary {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.od-outline-preview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* Recent Drafts Search, Filter & Pin */
+.od-recent-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 8px;
+  flex-wrap: wrap;
+}
+
+.od-recent-search {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.od-recent-search:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 16%, transparent);
+}
+
+.od-recent-search > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+
+.od-recent-search input {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.od-root .od-recent-clear {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px;
+  color: var(--muted);
+}
+
+.od-recent-kind-select {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.od-file-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.od-pin-indicator {
+  width: 14px !important;
+  height: 14px !important;
+  color: var(--blue);
+  flex: none;
+}
+
+/* Export Dropdown */
+.od-popup.od-export-popup {
+  min-width: 204px;
+}
+
+.od-popup.od-export-popup button {
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+/* Editor Grid with Default-Collapsed Left Rail (224px on >=1180px) */
+.od-editor.od-has-left-rail {
+  grid-template-columns: 224px minmax(0, 1fr) clamp(324px, 30%, 408px);
+}
+
+.od-editor.od-has-left-rail.od-panel-collapsed,
+.od-editor.od-has-left-rail:has(.od-panel.od-collapsed) {
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+
+.od-left-rail {
+  width: 224px;
+  min-width: 224px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.od-left-rail-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 28;
+  background: rgba(15, 23, 42, 0.24);
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+.od-left-rail.od-left-rail-overlay {
+  width: 264px;
+  min-width: 264px;
+  height: 100%;
+  box-shadow: var(--od-shadow);
+  background: var(--elevated);
+}
+
+.od-left-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--edge);
+  flex: none;
+}
+
+.od-left-rail-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.od-root .od-left-rail-tabs button {
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.od-root .od-left-rail-tabs button[aria-selected="true"] {
+  background: var(--tint);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.od-root .od-rail-close {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  color: var(--muted);
+}
+
+.od-left-rail-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.od-rail-empty {
+  padding: 20px 14px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.od-outline-nav-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.od-root .od-outline-nav-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  justify-content: space-between;
+  text-align: left;
+  font-size: 13px;
+  color: var(--ink);
+  border-radius: 6px;
+}
+
+.od-root .od-outline-nav-item.od-outline-lvl-1 {
+  font-weight: 600;
+}
+
+.od-root .od-outline-nav-item.od-outline-lvl-2 {
+  padding-left: 18px;
+  color: var(--sub);
+}
+
+.od-root .od-outline-nav-item.od-outline-lvl-3 {
+  padding-left: 28px;
+  color: var(--muted);
+}
+
+.od-outline-nav-chars {
+  font-size: 13px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.od-rail-summary {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--edge);
+  background: var(--gray);
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.od-rail-summary-warn {
+  color: var(--od-warn);
+  font-weight: 500;
+}
+
+.od-rail-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--edge);
+  flex: none;
+}
+
+.od-rail-ref-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.od-rail-ref-card {
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--gray);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.od-rail-ref-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.od-rail-ref-name {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.od-rail-ref-chars {
+  font-size: 13px;
+  color: var(--muted);
+  flex: none;
+}
+
+.od-root .od-rail-ref-remove {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px;
+  color: var(--muted);
+}
+
+.od-rail-ref-excerpt {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* Floating Find & Replace Bar (zero layout shift, anchored top-right inside canvas-shell) */
+.od-find-bar {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 32;
+  width: min(396px, calc(100% - 24px));
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: var(--od-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.od-find-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.od-find-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+  flex: none;
+}
+
+.od-root .od-find-input {
+  flex: 1;
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13.5px;
+}
+
+.od-root .od-find-input:focus {
+  border-color: var(--blue);
+}
+
+.od-find-count {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+.od-root .od-find-icon-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  color: var(--muted);
+}
+
+.od-root .od-find-icon-btn[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--blue);
+}
+
+/* Floating RedHeader Metadata Popover (never pushes A4 paper down) */
+.od-meta-popover {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(760px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: var(--od-shadow);
+  overflow: hidden;
+}
+
+.od-meta-popover-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--paper);
+  flex: none;
+}
+
+.od-meta-popover-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.od-meta-popover-body .od-redheader-bar {
+  border-bottom: 0;
+  background: var(--elevated);
+}
+
+.od-redheader-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.od-root .od-redheader-disclosure-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 13px;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.od-root .od-redheader-disclosure-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--blue) 42%, var(--edge));
+}
+
+/* A4 Red-Header Top-Left Urgency Stamp */
+.od-paper-urgency {
+  align-self: flex-start;
+  font-family: var(--od-font-heiti);
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: 0.2em;
+  color: var(--ink);
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+
+/* Right Panel — AiWritePanel v4 Extensions (Unit Tag, Fact Guard, Phrase Glossary) */
+.od-scope-unit {
+  display: inline-flex;
+  align-items: center;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--edge);
+  background: var(--gray);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.od-fact-guard {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--od-warn) 36%, var(--edge));
+  background: var(--od-warn-bg);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.od-fact-guard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.od-fact-guard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--od-warn);
+}
+
+.od-fact-guard-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.od-fact-guard-more {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.od-glossary-box {
+  margin-top: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--gray);
+  overflow: hidden;
+}
+
+.od-root .od-glossary-toggle {
+  width: 100%;
+  justify-content: space-between;
+  padding: 8px 12px;
+  min-height: 36px;
+  border-radius: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.od-glossary-toggle-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.od-glossary-count {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.od-glossary-chips {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--edge);
+  background: var(--paper);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.od-root .od-glossary-chip {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--gray);
+  color: var(--ink);
+  font-size: 13px;
+  gap: 6px;
+  white-space: normal;
+  text-align: left;
+}
+
+.od-root .od-glossary-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--edge));
+  background: var(--tint);
+  color: var(--blue);
+}
+
+.od-glossary-chip-group {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.od-glossary-chip-text {
+  font-size: 13px;
+  color: inherit;
+}
+
+/* Right Panel — Proofread Category Tabs */
+.od-cat-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 8px 12px 6px;
+  border-bottom: 1px solid var(--edge);
+}
+
+.od-root .od-cat-tabs button {
+  min-height: 30px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  gap: 5px;
+}
+
+.od-root .od-cat-tabs button[aria-pressed="true"],
+.od-root .od-cat-tabs button[aria-selected="true"] {
+  background: var(--tint);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.od-cat-count {
+  font-style: normal;
+  font-size: 13px;
+  color: inherit;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Right Panel — Pre-Send Checklist Container */
+.od-checklist {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Unit Profile Drawer, Security Modal & Mobile Drawer Sheet */
+.od-drawer {
+  background: var(--elevated);
+  color: var(--ink);
+}
+
+.od-security-modal {
+  background: var(--elevated);
+  color: var(--ink);
+}
+
+.od-drawer-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px 22px 0 0;
+  border-top: 1px solid var(--edge);
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: var(--od-shadow);
+  padding-top: 8px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+}
+
+.od-drawer-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.od-drawer-sheet-body .od-redheader-bar {
+  border-bottom: 0;
+  background: var(--elevated);
+}
+
+/* Mobile 390px Symmetrical 3-Action Glass Dock & Recent Controls */
+.od-root.od-is-mobile .od-mobile-dock-3 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  min-width: min(336px, calc(100vw - 24px));
+}
+
+.od-root.od-is-mobile .od-mobile-dock-3 button {
+  flex: 1;
+  justify-content: center;
+  padding: 0 10px;
+  font-size: calc(13.5px * var(--uo-mobile-scale, 1));
+}
+
+.od-root.od-is-mobile .od-recent-controls {
+  gap: 6px;
+}
+
+.od-root.od-is-mobile .od-recent-search,
+.od-root.od-is-mobile .od-recent-kind-select {
+  background: var(--uo-mobile-surface, var(--paper));
+}
+
+.od-root.od-is-mobile .od-find-bar {
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  width: auto;
+}
+
+.od-root.od-is-mobile .od-paper-urgency {
+  font-size: 16px;
+}
+
+/* Warm Eye-Care Specific Refinements for v4 Overlays */
+html:not(.dark)[data-uo-light-palette="eyecare"] .od-meta-popover,
+html:not(.dark)[data-uo-light-palette="eyecare"] .od-find-bar,
+html:not(.dark)[data-uo-light-palette="eyecare"] .od-left-rail.od-left-rail-overlay {
+  border-color: color-mix(in srgb, #9c8a6b 28%, var(--edge));
+}
+
+/* Dark Mode Specific Refinements for v4 Overlays */
+html.dark .od-left-rail-backdrop {
+  background: rgba(0, 0, 0, 0.48);
+}
+
+html.dark .od-find-bar,
+html.dark .od-meta-popover,
+html.dark .od-drawer-sheet {
+  border-color: color-mix(in srgb, #94a3b8 24%, var(--edge));
 }

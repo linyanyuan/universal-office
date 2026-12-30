@@ -1,7 +1,9 @@
 export { numberToChineseRMB } from "./rmb";
 export {
   computeIssueFingerprint,
+  getIssueGroup,
   getIssueTier,
+  isPaperHighlightCategory,
   isSafeBatchFixIssue,
   runLocalProofread,
   mergeAndFilterIssues,

@@ -1,15 +1,51 @@
 import { type JSX, useEffect, useId, useRef, useState } from "react";
-import { CalendarDays, ChevronDown, ChevronRight } from "lucide-react";
+import { Building2, CalendarDays, ChevronDown, ChevronRight, X } from "lucide-react";
 import { getLayoutPresetDescriptor } from "../formatEngine";
-import type { OfficialDocMeta, OfficialLayoutPreset } from "../types";
+import type {
+  OfficialDisclosure,
+  OfficialDocMeta,
+  OfficialLayoutPreset,
+  OfficialUrgency,
+} from "../types";
 
 export interface RedHeaderFormProps {
   meta: OfficialDocMeta;
   preset?: OfficialLayoutPreset;
   isEn: boolean;
   disabled?: boolean;
+  hasUnitDefaults?: boolean;
+  onApplyUnitDefaults?: () => void;
+  onClose?: () => void;
   onChange: (patch: Partial<OfficialDocMeta>) => void;
 }
+
+const OPTION_STYLE = {
+  backgroundColor: "var(--elevated)",
+  color: "var(--ink)",
+} as const;
+
+const URGENCY_OPTIONS: ReadonlyArray<{
+  value: OfficialUrgency;
+  zh: string;
+  en: string;
+}> = [
+  { value: "", zh: "普通", en: "Normal" },
+  { value: "加急", zh: "加急", en: "Urgent (加急)" },
+  { value: "特急", zh: "特急", en: "Express (特急)" },
+  { value: "特提", zh: "特提", en: "Top Urgent (特提)" },
+  { value: "平急", zh: "平急", en: "Priority (平急)" },
+];
+
+const DISCLOSURE_OPTIONS: ReadonlyArray<{
+  value: OfficialDisclosure;
+  zh: string;
+  en: string;
+}> = [
+  { value: "", zh: "未标注", en: "Unspecified" },
+  { value: "主动公开", zh: "主动公开", en: "Proactive (主动公开)" },
+  { value: "依申请公开", zh: "依申请公开", en: "On Request (依申请公开)" },
+  { value: "不予公开", zh: "不予公开", en: "Restricted (不予公开)" },
+];
 
 function formatTodayZh(): string {
   const now = new Date();
@@ -21,6 +57,9 @@ export function RedHeaderForm({
   preset,
   isEn,
   disabled = false,
+  hasUnitDefaults = false,
+  onApplyUnitDefaults,
+  onClose,
   onChange,
 }: RedHeaderFormProps): JSX.Element {
   const tr = (zh: string, en: string) => (isEn ? en : zh);
@@ -31,6 +70,8 @@ export function RedHeaderForm({
   const recipientId = `${idPrefix}-recipient`;
   const signerId = `${idPrefix}-signer`;
   const dateId = `${idPrefix}-date`;
+  const urgencyId = `${idPrefix}-urgency`;
+  const disclosureId = `${idPrefix}-disclosure`;
   const footnoteId = `${idPrefix}-footnote`;
   const ccId = `${idPrefix}-cc`;
   const printInfoId = `${idPrefix}-printinfo`;
@@ -112,11 +153,8 @@ export function RedHeaderForm({
           <span
             className="od-redheader-priority-badge"
             style={{
-              fontSize: 11,
-              fontWeight: 600,
-              padding: "1px 6px",
-              borderRadius: 999,
-              background: "var(--tint)",
+              fontSize: 13,
+              fontWeight: 500,
               color: "var(--blue)",
             }}
           >
@@ -207,12 +245,72 @@ export function RedHeaderForm({
               "Insert today's date (GB/T 9704 format)"
             )}
           >
-            <CalendarDays />
+            <CalendarDays style={{ width: 15, height: 15 }} />
             {tr("填入今日", "Today")}
           </button>
         </div>
       </div>
     </>
+  );
+
+  const renderGovernanceFields = () => (
+    <>
+      <div className="od-redheader-field">
+        <label className="od-field-label" htmlFor={urgencyId}>
+          {tr("紧急程度", "Urgency Level")}
+        </label>
+        <select
+          id={urgencyId}
+          className="od-field-input"
+          value={meta.urgency ?? ""}
+          disabled={disabled}
+          onChange={(e) =>
+            onChange({ urgency: e.target.value as OfficialUrgency })
+          }
+          style={{ color: "var(--ink)" }}
+        >
+          {URGENCY_OPTIONS.map((opt) => (
+            <option
+              key={opt.value || "normal"}
+              value={opt.value}
+              style={OPTION_STYLE}
+            >
+              {isEn ? opt.en : opt.zh}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="od-redheader-field">
+        <label className="od-field-label" htmlFor={disclosureId}>
+          {tr("信息公开属性", "Disclosure Attribute")}
+        </label>
+        <select
+          id={disclosureId}
+          className="od-field-input"
+          value={meta.disclosure ?? ""}
+          disabled={disabled}
+          onChange={(e) =>
+            onChange({ disclosure: e.target.value as OfficialDisclosure })
+          }
+          style={{ color: "var(--ink)" }}
+        >
+          {DISCLOSURE_OPTIONS.map((opt) => (
+            <option
+              key={opt.value || "unspecified"}
+              value={opt.value}
+              style={OPTION_STYLE}
+            >
+              {isEn ? opt.en : opt.zh}
+            </option>
+          ))}
+        </select>
+      </div>
+    </>
+  );
+
+  const showHeaderBar = Boolean(
+    presetDesc || (hasUnitDefaults && onApplyUnitDefaults) || onClose
   );
 
   return (
@@ -221,7 +319,7 @@ export function RedHeaderForm({
       role="region"
       aria-label={tr("红头与版式要素", "Red-header & layout metadata")}
     >
-      {presetDesc && (
+      {showHeaderBar && (
         <div
           className="od-redheader-head"
           style={{
@@ -229,8 +327,9 @@ export function RedHeaderForm({
             alignItems: "center",
             justifyContent: "space-between",
             gap: 8,
+            flexWrap: "wrap",
             maxWidth: 790,
-            margin: "0 auto 8px",
+            margin: "0 auto 10px",
           }}
         >
           <span
@@ -238,28 +337,48 @@ export function RedHeaderForm({
             style={{
               display: "inline-flex",
               alignItems: "center",
-              padding: "2px 8px",
+              padding: "3px 10px",
               borderRadius: 999,
-              fontSize: 11.5,
+              fontSize: 13,
               fontWeight: 600,
               background: "var(--tint)",
               color: "var(--blue)",
             }}
           >
-            {isEn ? presetDesc.nameEn : presetDesc.nameZh}
+            {presetDesc
+              ? isEn
+                ? presetDesc.nameEn
+                : presetDesc.nameZh
+              : tr("红头与版式要素", "Red-header metadata")}
           </span>
-          <span
-            className="od-redheader-preset-hint"
-            style={{
-              fontSize: 11.5,
-              color: "var(--muted)",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
+
+          <div
+            className="od-redheader-head-actions"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
           >
-            {isEn ? presetDesc.descEn : presetDesc.descZh}
-          </span>
+            {hasUnitDefaults && onApplyUnitDefaults && (
+              <button
+                type="button"
+                className="od-btn-secondary od-btn-sm"
+                disabled={disabled}
+                onClick={onApplyUnitDefaults}
+              >
+                <Building2 style={{ width: 15, height: 15 }} />
+                <span>{tr("套用单位默认红头", "Apply unit default")}</span>
+              </button>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                className="od-btn-sm"
+                onClick={onClose}
+                aria-label={tr("收起", "Close")}
+              >
+                <X style={{ width: 15, height: 15 }} />
+                <span>{tr("收起", "Close")}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -315,6 +434,7 @@ export function RedHeaderForm({
 
         {!isMinutes && renderIssuerField()}
         {!isMinutes && renderRecipientSignerDateFields()}
+        {renderGovernanceFields()}
 
         {isMinutes && (
           <div className="od-redheader-field od-redheader-field-full">
@@ -326,19 +446,19 @@ export function RedHeaderForm({
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 4,
+                gap: 5,
                 alignSelf: "flex-start",
-                padding: "2px 6px",
+                padding: "3px 6px",
                 borderRadius: 6,
-                fontSize: 12,
+                fontSize: 13,
                 fontWeight: 500,
                 color: "var(--muted)",
               }}
             >
               {minutesSecondaryOpen ? (
-                <ChevronDown style={{ width: 14, height: 14 }} />
+                <ChevronDown style={{ width: 15, height: 15 }} />
               ) : (
-                <ChevronRight style={{ width: 14, height: 14 }} />
+                <ChevronRight style={{ width: 15, height: 15 }} />
               )}
               <span>
                 {minutesSecondaryOpen
@@ -368,19 +488,19 @@ export function RedHeaderForm({
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 4,
+              gap: 5,
               alignSelf: "flex-start",
-              padding: "2px 6px",
+              padding: "3px 6px",
               borderRadius: 6,
-              fontSize: 12,
+              fontSize: 13,
               fontWeight: 500,
               color: "var(--muted)",
             }}
           >
             {colophonOpen ? (
-              <ChevronDown style={{ width: 14, height: 14 }} />
+              <ChevronDown style={{ width: 15, height: 15 }} />
             ) : (
-              <ChevronRight style={{ width: 14, height: 14 }} />
+              <ChevronRight style={{ width: 15, height: 15 }} />
             )}
             <span>
               {colophonOpen

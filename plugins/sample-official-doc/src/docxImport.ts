@@ -1,6 +1,7 @@
 import { strFromU8, unzipSync } from "fflate";
 import type { HostContext, OpenedFileHandle } from "@uoffice/plugin-sdk";
 import { getOfficialDocLocale, ot } from "./i18n";
+import { scanDocxBytesForSecrets, type SecretHit } from "./security/secretGate";
 import type {
   OfficialDocKind,
   OfficialDocMeta,
@@ -981,7 +982,12 @@ export function parseDocxBytes(
     }
   }
 
-  return extractStructuredParagraphs(paragraphs, fileName, true);
+  const parsed = extractStructuredParagraphs(paragraphs, fileName, true);
+  const secretHits = scanDocxBytesForSecrets(bytes);
+  return {
+    ...parsed,
+    secretHits: secretHits.length > 0 ? secretHits : undefined,
+  };
 }
 
 export function parseTextFileContent(
@@ -1097,6 +1103,7 @@ export interface UploadedReferenceFile {
   charCount: number;
   source?: "file" | "note";
   noteId?: string;
+  secretHits?: SecretHit[];
 }
 
 function buildReferenceFullText(parsed: ParsedImportedDocument): string {
@@ -1156,11 +1163,20 @@ function pickMultipleReferenceFilesViaBrowser(): Promise<UploadedReferenceFile[]
             name: file.name,
             content,
             charCount: content.replace(/\s/g, "").length,
+            ...(parsed.secretHits && parsed.secretHits.length > 0
+              ? { secretHits: parsed.secretHits }
+              : {}),
           };
         })
       )
         .then((items) =>
-          resolve(items.filter((x): x is UploadedReferenceFile => x !== null && x.content.length > 0))
+          resolve(
+            items.filter(
+              (x): x is UploadedReferenceFile =>
+                x !== null &&
+                (x.content.length > 0 || (x.secretHits?.length ?? 0) > 0)
+            )
+          )
         )
         .catch(reject);
     });
@@ -1189,12 +1205,14 @@ export async function pickReferenceFiles(
     const handle = handles[i];
     const parsed = await importDocumentFromHandle(ctx, handle);
     const content = buildReferenceFullText(parsed);
-    if (!content) continue;
+    const hasSecretHits = Boolean(parsed.secretHits && parsed.secretHits.length > 0);
+    if (!content && !hasSecretHits) continue;
     results.push({
       id: `ref-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       name: handle.name,
       content,
       charCount: content.replace(/\s/g, "").length,
+      ...(hasSecretHits ? { secretHits: parsed.secretHits } : {}),
     });
   }
   return results;
