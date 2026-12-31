@@ -73,6 +73,78 @@ pub(crate) struct PluginKvSyncOutcome {
     pub remote_only_plugin_data: Vec<SyncRemotePluginDataSummary>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PluginSyncPolicy {
+    pub syncable: bool,
+    pub exclude_keys: Vec<String>,
+}
+
+impl Default for PluginSyncPolicy {
+    fn default() -> Self {
+        Self {
+            syncable: true,
+            exclude_keys: Vec::new(),
+        }
+    }
+}
+
+impl PluginSyncPolicy {
+    pub(crate) fn is_key_excluded(&self, key: &str) -> bool {
+        self.exclude_keys.iter().any(|pattern| {
+            let trimmed = pattern.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if let Some(prefix) = trimmed.strip_suffix('*') {
+                key.starts_with(prefix)
+            } else {
+                key == trimmed
+            }
+        })
+    }
+}
+
+pub(crate) fn load_plugin_sync_policies(
+    storage: &Storage,
+) -> AppResult<HashMap<String, PluginSyncPolicy>> {
+    storage.with_main_db(|conn| {
+        let mut stmt = conn.prepare("SELECT plugin_id, manifest_json FROM installed_plugins")?;
+        let mut rows = stmt.query([])?;
+        let mut map = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let pid: String = row.get(0)?;
+            let manifest_json: String = row.get(1)?;
+            let Ok(manifest) = serde_json::from_str::<JsonValue>(&manifest_json) else {
+                continue;
+            };
+            let syncable = manifest
+                .get("syncable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let exclude_keys: Vec<String> = manifest
+                .get("syncExcludeKeys")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !syncable || !exclude_keys.is_empty() {
+                map.insert(
+                    pid,
+                    PluginSyncPolicy {
+                        syncable,
+                        exclude_keys,
+                    },
+                );
+            }
+        }
+        Ok(map)
+    })
+}
+
 /// Returns `true` for cache/temp/snapshot/legacy/conflict keys that must NOT be synced.
 /// Explicitly preserves real content keys such as `official-doc.draft.v3:*`.
 pub fn is_transient_kv_key(key: &str) -> bool {
@@ -155,10 +227,13 @@ pub(crate) async fn sync_all_plugin_kv(
     sorted_plugin_ids.sort();
 
     let now_ms = Utc::now().timestamp_millis();
+    let plugin_policies = load_plugin_sync_policies(storage).unwrap_or_default();
 
     for plugin_id in sorted_plugin_ids {
-        if !is_plugin_data_enabled(&cfg.scope, &plugin_id) {
-            // Preserve base rows for disabled plugins so re-enabling later keeps its 3-way base.
+        let policy = plugin_policies.get(&plugin_id);
+        let policy_disables_sync = policy.map(|p| !p.syncable).unwrap_or(false);
+        if policy_disables_sync || !is_plugin_data_enabled(&cfg.scope, &plugin_id) {
+            // Preserve base rows for disabled/non-syncable plugins so re-enabling later keeps its 3-way base.
             for ((etype, eid), row) in base_entities {
                 if etype == ENTITY_TYPE_PLUGIN_KV {
                     if let Some((pid, _)) = parse_plugin_kv_entity_id(eid) {
@@ -174,7 +249,9 @@ pub(crate) async fn sync_all_plugin_kv(
         // Load local non-transient KV rows for this plugin.
         let mut local_map: HashMap<String, (JsonValue, String, i64, usize)> = HashMap::new();
         for (key, value_json, updated_at) in storage.kv_list_namespace(&plugin_id)? {
-            if is_transient_kv_key(&key) {
+            if is_transient_kv_key(&key)
+                || policy.map(|p| p.is_key_excluded(&key)).unwrap_or(false)
+            {
                 continue;
             }
             let size_bytes = value_json.len();
@@ -197,14 +274,17 @@ pub(crate) async fn sync_all_plugin_kv(
             all_keys.insert(k.clone());
         }
         for k in remote_plugin_map.keys() {
-            if !is_transient_kv_key(k) {
+            if !is_transient_kv_key(k) && !policy.map(|p| p.is_key_excluded(k)).unwrap_or(false) {
                 all_keys.insert(k.clone());
             }
         }
         for (etype, eid) in base_entities.keys() {
             if etype == ENTITY_TYPE_PLUGIN_KV {
                 if let Some((pid, k)) = parse_plugin_kv_entity_id(eid) {
-                    if pid == plugin_id && !is_transient_kv_key(k) {
+                    if pid == plugin_id
+                        && !is_transient_kv_key(k)
+                        && !policy.map(|p| p.is_key_excluded(k)).unwrap_or(false)
+                    {
                         all_keys.insert(k.to_string());
                     }
                 }

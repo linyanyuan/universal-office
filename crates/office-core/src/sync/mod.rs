@@ -30,7 +30,9 @@ use crate::sync::notes_codec::{
     remove_note_search_index, sanitize_filename, save_notes_state, sync_note_search_index,
     vault_lock_sha256, NotesPersistedState, SyncFolderRecord, SyncNoteRecord,
 };
-use crate::sync::plugin_kv_codec::{is_transient_kv_key, sync_all_plugin_kv, RemotePluginKvEntry};
+use crate::sync::plugin_kv_codec::{
+    is_transient_kv_key, load_plugin_sync_policies, sync_all_plugin_kv, RemotePluginKvEntry,
+};
 use crate::sync::profile_codec::sync_workspace_profile;
 use crate::sync::s3::S3Adapter;
 use crate::sync::webdav::WebDavAdapter;
@@ -394,17 +396,20 @@ impl StoredSyncConfig {
         match self.provider {
             SyncProviderKind::None => "none".to_string(),
             SyncProviderKind::Webdav => format!(
-                "webdav|{}|{}|{}",
+                "webdav|{}|{}|{}|{}",
                 self.webdav.url.trim(),
                 self.webdav.username.trim(),
-                self.webdav.remote_path.trim()
+                self.webdav.remote_path.trim(),
+                self.e2ee_enabled
             ),
             SyncProviderKind::S3 => format!(
-                "s3|{}|{}|{}|{}",
+                "s3|{}|{}|{}|{}|{}|{}",
                 self.s3.endpoint.trim(),
+                self.s3.region.trim(),
                 self.s3.bucket.trim(),
                 self.s3.prefix.trim(),
-                self.s3.force_path_style
+                self.s3.force_path_style,
+                self.e2ee_enabled
             ),
             SyncProviderKind::LocalFolder => format!(
                 "local_folder|{}|{}|{}",
@@ -465,7 +470,7 @@ impl RemoteManifest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BaseEntityRow {
     pub(crate) rev: i64,
     pub(crate) sha256: String,
@@ -797,16 +802,20 @@ impl SyncEngine {
 
     pub fn list_plugin_storage_stats(&self) -> AppResult<Vec<SyncPluginStorageStat>> {
         let namespaces = self.storage.kv_namespace_stats()?;
+        let policies = load_plugin_sync_policies(&self.storage).unwrap_or_default();
         let mut stats = Vec::new();
         for (ns, _, _) in namespaces {
             if ns == "com.uoffice.host" {
                 continue;
             }
+            let policy = policies.get(&ns);
             let rows = self.storage.kv_list_namespace(&ns)?;
             let mut key_count = 0usize;
             let mut total_bytes = 0u64;
             for (key, value_json, _) in rows {
-                if is_transient_kv_key(&key) {
+                if is_transient_kv_key(&key)
+                    || policy.map(|p| p.is_key_excluded(&key)).unwrap_or(false)
+                {
                     continue;
                 }
                 key_count += 1;
@@ -815,11 +824,15 @@ impl SyncEngine {
             if key_count == 0 {
                 continue;
             }
-            let sync_mode = match ns.as_str() {
-                "com.uoffice.notes" | "com.uoffice.ledger" | "com.uoffice.official-doc" => {
-                    "fine_grained".to_string()
+            let sync_mode = if policy.map(|p| !p.syncable).unwrap_or(false) {
+                "local_only".to_string()
+            } else {
+                match ns.as_str() {
+                    "com.uoffice.notes" | "com.uoffice.ledger" | "com.uoffice.official-doc" => {
+                        "fine_grained".to_string()
+                    }
+                    _ => "generic_kv".to_string(),
                 }
-                _ => "generic_kv".to_string(),
             };
             stats.push(SyncPluginStorageStat {
                 plugin_id: ns,
@@ -1020,7 +1033,7 @@ impl SyncEngine {
         let vault_lock_path = format!("{meta_prefix}/vault_lock.json");
 
         // 2. Load Base (SQLite sync_entities), Local (notes.state.v2), and Remote (manifest.json).
-        let mut base_entities = self.load_base_entities()?;
+        let base_entities = self.load_base_entities()?;
         let mut local_state = load_notes_state(&self.storage)?;
 
         let (mut remote_manifest, remote_manifest_existed) =
@@ -1032,6 +1045,11 @@ impl SyncEngine {
                 }
                 None => (RemoteManifest::new(&cfg.device_id), false),
             };
+        let initial_manifest_snapshot = if remote_manifest_existed {
+            Some(remote_manifest.clone())
+        } else {
+            None
+        };
 
         let mut uploaded = 0usize;
         let mut downloaded = 0usize;
@@ -1662,23 +1680,35 @@ impl SyncEngine {
             next_folders_sha = final_folders_sha;
         }
 
+        let folders_base_key = (ENTITY_TYPE_FOLDERS.to_string(), "all".to_string());
+        let folders_ts = base_entities
+            .get(&folders_base_key)
+            .filter(|b| b.sha256 == next_folders_sha)
+            .map(|b| b.updated_at)
+            .unwrap_or(now_ms);
         next_base_entities.insert(
-            (ENTITY_TYPE_FOLDERS.to_string(), "all".to_string()),
+            folders_base_key,
             BaseEntityRow {
                 rev: 1,
                 sha256: next_folders_sha,
-                updated_at: now_ms,
+                updated_at: folders_ts,
                 deleted_at: None,
                 remote_etag: None,
             },
         );
         if let Some(vsha) = next_vault_sha {
+            let vault_base_key = (ENTITY_TYPE_VAULT_LOCK.to_string(), "default".to_string());
+            let vault_ts = base_entities
+                .get(&vault_base_key)
+                .filter(|b| b.sha256 == vsha)
+                .map(|b| b.updated_at)
+                .unwrap_or(now_ms);
             next_base_entities.insert(
-                (ENTITY_TYPE_VAULT_LOCK.to_string(), "default".to_string()),
+                vault_base_key,
                 BaseEntityRow {
                     rev: 1,
                     sha256: vsha,
-                    updated_at: now_ms,
+                    updated_at: vault_ts,
                     deleted_at: None,
                     remote_etag: None,
                 },
@@ -1743,7 +1773,28 @@ impl SyncEngine {
             || profile_outcome.ai_providers_changed;
 
         // 8. Upload updated manifest to remote.
+        //    Before overwriting an existing manifest, re-read once to preserve concurrent updates
+        //    written by another device to untouched entries while this sync was in flight.
         if remote_manifest_dirty {
+            if let Some(ref initial_manifest) = initial_manifest_snapshot {
+                if let Ok(Some(raw_latest)) = remote.get_bytes(&manifest_path).await {
+                    if let Ok(plain_latest) = decode_payload(&raw_latest, e2ee_key.as_ref()) {
+                        if let Ok(latest_remote) =
+                            serde_json::from_slice::<RemoteManifest>(&plain_latest)
+                        {
+                            if latest_remote.updated_at != initial_manifest.updated_at
+                                || latest_remote.device_id != initial_manifest.device_id
+                            {
+                                merge_concurrent_remote_manifest(
+                                    &mut remote_manifest,
+                                    initial_manifest,
+                                    &latest_remote,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             remote_manifest.updated_at = Utc::now().timestamp_millis();
             remote_manifest.device_id = cfg.device_id.clone();
             let raw_manifest = serde_json::to_vec_pretty(&remote_manifest)?;
@@ -1751,9 +1802,11 @@ impl SyncEngine {
             remote.put_bytes(&manifest_path, &encoded).await?;
         }
 
-        // 9. Persist updated base snapshot in SQLite `sync_entities` & reconcile summary in `host_meta`.
-        base_entities.clear();
-        self.replace_base_entities(&next_base_entities)?;
+        // 9. Persist updated base snapshot in SQLite `sync_entities` (skip write tx if unchanged)
+        //    & reconcile summary in `host_meta`.
+        if base_entities != next_base_entities {
+            self.replace_base_entities(&next_base_entities)?;
+        }
 
         let raw_reconcile = SyncReconcileSummary {
             remote_device_name: profile_outcome.remote_device_name,
@@ -2241,11 +2294,33 @@ impl SyncEngine {
     }
 
     fn record_sync_log(&self, result: &SyncRunResult) -> AppResult<()> {
-        let id = Uuid::new_v4().to_string();
         let json = serde_json::to_string(result)?;
         let created_at = result.timestamp;
+        let incoming_noop = is_noop_sync_result(result);
         self.storage.with_main_db(|conn| {
             let tx = conn.transaction()?;
+            if incoming_noop {
+                let latest: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT id, result_json FROM sync_logs ORDER BY created_at DESC LIMIT 1",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((latest_id, latest_json)) = latest {
+                    if let Ok(parsed) = serde_json::from_str::<SyncRunResult>(&latest_json) {
+                        if is_noop_sync_result(&parsed) {
+                            tx.execute(
+                                "UPDATE sync_logs SET result_json = ?1, created_at = ?2 WHERE id = ?3",
+                                params![json, created_at, latest_id],
+                            )?;
+                            tx.commit()?;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            let id = Uuid::new_v4().to_string();
             tx.execute(
                 "INSERT INTO sync_logs (id, result_json, created_at) VALUES (?1, ?2, ?3)",
                 params![id, json, created_at],
@@ -2464,6 +2539,89 @@ impl SyncEngine {
             .flatten()
             .map(|s| !s.is_empty())
             .unwrap_or(false)
+    }
+}
+
+fn is_noop_sync_result(result: &SyncRunResult) -> bool {
+    result.ok
+        && result.uploaded == 0
+        && result.downloaded == 0
+        && result.deleted == 0
+        && result.conflicts == 0
+        && !result.local_changed
+        && result.changed_plugin_ids.is_empty()
+        && !result.profile_changed
+        && !result.ai_providers_changed
+}
+
+fn merge_concurrent_remote_manifest(
+    current: &mut RemoteManifest,
+    initial: &RemoteManifest,
+    latest: &RemoteManifest,
+) {
+    if current.folders_sha256 == initial.folders_sha256
+        && latest.folders_sha256 != initial.folders_sha256
+    {
+        current.folders_sha256 = latest.folders_sha256.clone();
+        current.folders_updated_at = latest.folders_updated_at;
+    }
+    if current.vault_lock_sha256 == initial.vault_lock_sha256
+        && latest.vault_lock_sha256 != initial.vault_lock_sha256
+    {
+        current.vault_lock_sha256 = latest.vault_lock_sha256.clone();
+        current.vault_lock_updated_at = latest.vault_lock_updated_at;
+    }
+
+    for (note_id, latest_entry) in &latest.notes {
+        let initial_entry = initial.notes.get(note_id);
+        let our_entry = current.notes.get(note_id);
+        let we_touched = match (initial_entry, our_entry) {
+            (None, None) => false,
+            (Some(i), Some(o)) => {
+                i.rev != o.rev || i.sha256 != o.sha256 || i.deleted_at != o.deleted_at
+            }
+            _ => true,
+        };
+        let remote_changed = match initial_entry {
+            None => true,
+            Some(i) => {
+                latest_entry.rev > i.rev
+                    || latest_entry.sha256 != i.sha256
+                    || latest_entry.deleted_at != i.deleted_at
+            }
+        };
+        if !we_touched && remote_changed {
+            current.notes.insert(note_id.clone(), latest_entry.clone());
+        }
+    }
+
+    for (plugin_id, latest_keys) in &latest.plugin_kv {
+        for (key, latest_entry) in latest_keys {
+            let initial_entry = initial.plugin_kv.get(plugin_id).and_then(|m| m.get(key));
+            let our_entry = current.plugin_kv.get(plugin_id).and_then(|m| m.get(key));
+            let we_touched = match (initial_entry, our_entry) {
+                (None, None) => false,
+                (Some(i), Some(o)) => {
+                    i.rev != o.rev || i.sha256 != o.sha256 || i.deleted_at != o.deleted_at
+                }
+                _ => true,
+            };
+            let remote_changed = match initial_entry {
+                None => true,
+                Some(i) => {
+                    latest_entry.rev > i.rev
+                        || latest_entry.sha256 != i.sha256
+                        || latest_entry.deleted_at != i.deleted_at
+                }
+            };
+            if !we_touched && remote_changed {
+                current
+                    .plugin_kv
+                    .entry(plugin_id.clone())
+                    .or_default()
+                    .insert(key.clone(), latest_entry.clone());
+            }
+        }
     }
 }
 
@@ -4305,6 +4463,189 @@ mod tests {
             secrets_b.is_empty(),
             "deleted cloud provider secret must be removed on Device B"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn noop_sync_deduplicates_logs_and_preserves_base_timestamps() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-noop-{}", Uuid::new_v4()));
+        let sync_dir = root.join("remote");
+        let app_dir = root.join("app");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        let core = crate::OfficeCore::with_options(app_dir, false).unwrap();
+        core.sync_save_config(make_test_local_folder_input(
+            &sync_dir,
+            "Device-Noop",
+            false,
+            None,
+            None,
+        ))
+        .unwrap();
+
+        // First sync uploads initial state.
+        let r1 = core.sync_run_now().await.unwrap();
+        assert!(r1.ok);
+        let base_after_first = core.sync.load_base_entities().unwrap();
+
+        // Second & third syncs are no-ops: base_entities timestamps stay identical and
+        // consecutive no-op log rows are collapsed into a single entry.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let r2 = core.sync_run_now().await.unwrap();
+        assert!(is_noop_sync_result(&r2));
+        let base_after_second = core.sync.load_base_entities().unwrap();
+        assert_eq!(base_after_first, base_after_second);
+
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let r3 = core.sync_run_now().await.unwrap();
+        assert!(is_noop_sync_result(&r3));
+
+        let status = core.sync_get_status().unwrap();
+        let noop_count = status
+            .history
+            .iter()
+            .filter(|item| is_noop_sync_result(item))
+            .count();
+        assert_eq!(noop_count, 1, "consecutive no-op sync logs should collapse into one row");
+        assert_eq!(status.last_sync_at, Some(r3.timestamp));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn target_fingerprint_tracks_e2ee_for_webdav_and_s3() {
+        let mut cfg = StoredSyncConfig::default_with_device("dev-1".to_string());
+        cfg.provider = SyncProviderKind::Webdav;
+        cfg.webdav.url = "https://dav.example.com/dav".to_string();
+        cfg.webdav.username = "alice".to_string();
+        cfg.e2ee_enabled = false;
+        let fp_plain = cfg.target_fingerprint();
+        cfg.e2ee_enabled = true;
+        let fp_e2ee = cfg.target_fingerprint();
+        assert_ne!(fp_plain, fp_e2ee);
+
+        cfg.provider = SyncProviderKind::S3;
+        cfg.s3.endpoint = "https://s3.example.com".to_string();
+        cfg.s3.bucket = "bkt".to_string();
+        cfg.s3.region = "us-east-1".to_string();
+        cfg.e2ee_enabled = false;
+        let s3_plain = cfg.target_fingerprint();
+        cfg.e2ee_enabled = true;
+        let s3_e2ee = cfg.target_fingerprint();
+        assert_ne!(s3_plain, s3_e2ee);
+    }
+
+    #[test]
+    fn merge_concurrent_remote_manifest_preserves_untouched_peer_entries() {
+        let initial = RemoteManifest::new("dev-a");
+        let mut current = initial.clone();
+        current.notes.insert(
+            "note-a".to_string(),
+            RemoteNoteEntry {
+                id: "note-a".to_string(),
+                rev: 1,
+                sha256: "sha-a".to_string(),
+                updated_at: 100,
+                deleted_at: None,
+                rel_path: None,
+            },
+        );
+
+        let mut latest = initial.clone();
+        latest.device_id = "dev-b".to_string();
+        latest.updated_at = 200;
+        latest.notes.insert(
+            "note-b".to_string(),
+            RemoteNoteEntry {
+                id: "note-b".to_string(),
+                rev: 1,
+                sha256: "sha-b".to_string(),
+                updated_at: 200,
+                deleted_at: None,
+                rel_path: None,
+            },
+        );
+
+        merge_concurrent_remote_manifest(&mut current, &initial, &latest);
+        assert!(current.notes.contains_key("note-a"));
+        assert!(current.notes.contains_key("note-b"));
+    }
+
+    #[tokio::test]
+    async fn plugin_manifest_syncable_false_and_exclude_keys_are_respected() {
+        let root = std::env::temp_dir().join(format!("uoffice-sync-policy-{}", Uuid::new_v4()));
+        let sync_dir = root.join("remote");
+        let app_dir = root.join("app");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        let core = crate::OfficeCore::with_options(app_dir, false).unwrap();
+        // Register two installed plugins: one syncable=false, one with syncExcludeKeys.
+        core.storage
+            .with_main_db(|conn| {
+                conn.execute(
+                    "INSERT INTO installed_plugins (
+                        plugin_id, version, is_builtin, enabled, install_path,
+                        manifest_json, sha256, sort_order, installed_at, updated_at
+                     ) VALUES (?1, '1.0.0', 0, 1, '/tmp/p1', ?2, 'sha1', 0, 1, 1),
+                              (?3, '1.0.0', 0, 1, '/tmp/p2', ?4, 'sha2', 1, 1, 1)",
+                    params![
+                        "com.test.device-only",
+                        r#"{"id":"com.test.device-only","name":"Device Only","syncable":false}"#,
+                        "com.test.partial",
+                        r#"{"id":"com.test.partial","name":"Partial","syncExcludeKeys":["device:*","exact-secret"]}"#,
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        core.storage
+            .kv_set("com.test.device-only", "cred", &serde_json::json!({"k": "v"}))
+            .unwrap();
+        core.storage
+            .kv_set("com.test.partial", "device:id", &serde_json::json!("dev-1"))
+            .unwrap();
+        core.storage
+            .kv_set("com.test.partial", "exact-secret", &serde_json::json!("s3cr3t"))
+            .unwrap();
+        core.storage
+            .kv_set("com.test.partial", "shared:data", &serde_json::json!({"ok": true}))
+            .unwrap();
+
+        let mut scope = SyncScopeConfig::default();
+        scope.enabled_plugin_data_ids.push("com.test.device-only".to_string());
+        scope.enabled_plugin_data_ids.push("com.test.partial".to_string());
+
+        core.sync_save_config(make_test_local_folder_input(
+            &sync_dir,
+            "Device-Policy",
+            false,
+            None,
+            Some(scope),
+        ))
+        .unwrap();
+
+        let res = core.sync_run_now().await.unwrap();
+        assert!(res.ok);
+
+        // Storage stats must report local_only for syncable=false and exclude filtered keys.
+        let stats = core.sync_list_plugin_storage_stats().unwrap();
+        let dev_stat = stats.iter().find(|s| s.plugin_id == "com.test.device-only").unwrap();
+        assert_eq!(dev_stat.sync_mode, "local_only");
+        let part_stat = stats.iter().find(|s| s.plugin_id == "com.test.partial").unwrap();
+        assert_eq!(part_stat.key_count, 1);
+
+        // Remote manifest must NOT include com.test.device-only or excluded keys from com.test.partial.
+        let manifest_raw = std::fs::read(sync_dir.join(".uoffice-sync/manifest.json")).unwrap();
+        let manifest: RemoteManifest = serde_json::from_slice(&manifest_raw).unwrap();
+        assert!(!manifest.plugin_kv.contains_key("com.test.device-only"));
+        let partial_remote = manifest.plugin_kv.get("com.test.partial").unwrap();
+        assert!(partial_remote.contains_key("shared:data"));
+        assert!(!partial_remote.contains_key("device:id"));
+        assert!(!partial_remote.contains_key("exact-secret"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

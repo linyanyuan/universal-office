@@ -600,7 +600,7 @@ export interface SyncPluginStorageStat {
   pluginId: string;
   keyCount: number;
   totalBytes: number;
-  syncMode: "fine_grained" | "generic_kv" | string;
+  syncMode: "fine_grained" | "generic_kv" | "local_only" | string;
   oversizedWarning: boolean;
 }
 
@@ -1721,6 +1721,18 @@ function emitHostKvMutated(namespace: string, key: string): void {
   }
 }
 
+function emitHostProfileMutated(
+  section: "profile.ai_providers" | "profile.extensions"
+): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("host:kv-mutated", {
+        detail: { namespace: "com.uoffice.host", key: section },
+      })
+    );
+  }
+}
+
 function listBrowserPluginStorageStats(): SyncPluginStorageStat[] {
   if (typeof window === "undefined") return [];
   const buckets = new Map<string, { keyCount: number; totalBytes: number }>();
@@ -2238,11 +2250,13 @@ export const tauriBridge = {
     stagingId: string,
     grantedPermissions: string[]
   ): Promise<PluginRecord | null> {
-    return invokeOrFallback<PluginRecord | null>(
+    const record = await invokeOrFallback<PluginRecord | null>(
       "plugin_confirm_install",
       { stagingId, grantedPermissions },
       () => null
     );
+    emitHostProfileMutated("profile.extensions");
+    return record;
   },
 
   async pluginSetEnabled(pluginId: string, enabled: boolean): Promise<void> {
@@ -2254,6 +2268,7 @@ export const tauriBridge = {
       };
       safeLsSet(PLUGIN_STATE_KEY, state);
     });
+    emitHostProfileMutated("profile.extensions");
   },
 
   async pluginUninstall(pluginId: string, purgeData = false): Promise<void> {
@@ -2271,6 +2286,7 @@ export const tauriBridge = {
         keysToRemove.forEach((k) => window.localStorage.removeItem(k));
       }
     });
+    emitHostProfileMutated("profile.extensions");
   },
 
   async pluginReorder(orderedIds: string[]): Promise<void> {
@@ -2850,6 +2866,7 @@ export const tauriBridge = {
         safeLsSet(PROVIDERS_KEY, list);
       }
     );
+    emitHostProfileMutated("profile.ai_providers");
   },
 
   async aiProviderDelete(providerId: string): Promise<void> {
@@ -2860,6 +2877,7 @@ export const tauriBridge = {
       deleteWebFallbackApiKey(providerId);
       safeLsSet(PROVIDERS_KEY, list);
     });
+    emitHostProfileMutated("profile.ai_providers");
   },
 
   async aiProviderFetchModels(request: FetchModelsRequest): Promise<FetchModelsResult> {

@@ -170,6 +170,10 @@ export interface PluginManifest {
     url?: string;
   };
   platforms: Platform[];
+  /** Set to `false` for device-local plugins (e.g. local credentials/relays) whose KV must never sync across devices. */
+  syncable?: boolean;
+  /** Optional KV keys or `prefix*` patterns excluded from cross-device sync. */
+  syncExcludeKeys?: string[];
   entry?: {
     module?: string;
     style?: string;

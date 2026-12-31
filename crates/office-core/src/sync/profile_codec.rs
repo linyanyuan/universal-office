@@ -532,7 +532,16 @@ pub(crate) async fn sync_workspace_profile(
                         local_kv_sha
                     }
                 };
-                record_base_section(next_base_entities, SECTION_EXTENSIONS_KV, final_kv_sha, now_ms);
+                let kv_base_ts = base_kv
+                    .filter(|b| b.sha256 == final_kv_sha)
+                    .map(|b| b.updated_at)
+                    .unwrap_or(now_ms);
+                record_base_section(
+                    next_base_entities,
+                    SECTION_EXTENSIONS_KV,
+                    final_kv_sha,
+                    kv_base_ts,
+                );
 
                 // 1b. Reconcile `installed` list without clobbering remote entries on a fresh device.
                 let remote_inst_sha = extensions_installed_sha256(&remote_ext.installed);
@@ -603,11 +612,15 @@ pub(crate) async fn sync_workspace_profile(
                     .collect();
 
                 remote_profile.extensions = Some(remote_ext);
+                let inst_base_ts = base_inst
+                    .filter(|b| b.sha256 == local_inst_sha)
+                    .map(|b| b.updated_at)
+                    .unwrap_or(now_ms);
                 record_base_section(
                     next_base_entities,
                     SECTION_EXTENSIONS_INSTALLED,
                     local_inst_sha,
-                    now_ms,
+                    inst_base_ts,
                 );
             }
         }
@@ -656,7 +669,16 @@ pub(crate) async fn sync_workspace_profile(
             (Some((local_fields, local_ts)), Some(remote_sec)) => {
                 let remote_sha = fields_sha256(&remote_sec.fields);
                 if local_sha == remote_sha {
-                    record_base_section(next_base_entities, SECTION_APPEARANCE, local_sha, now_ms);
+                    let preserved_ts = base_row
+                        .filter(|b| b.sha256 == local_sha)
+                        .map(|b| b.updated_at)
+                        .unwrap_or(now_ms);
+                    record_base_section(
+                        next_base_entities,
+                        SECTION_APPEARANCE,
+                        local_sha,
+                        preserved_ts,
+                    );
                 } else {
                     let local_changed = base_row
                         .map(|b| b.sha256 != local_sha)
@@ -758,7 +780,16 @@ pub(crate) async fn sync_workspace_profile(
             (Some((local_fields, local_ts)), Some(remote_sec)) => {
                 let remote_sha = fields_sha256(&remote_sec.fields);
                 if local_sha == remote_sha {
-                    record_base_section(next_base_entities, SECTION_SHORTCUTS, local_sha, now_ms);
+                    let preserved_ts = base_row
+                        .filter(|b| b.sha256 == local_sha)
+                        .map(|b| b.updated_at)
+                        .unwrap_or(now_ms);
+                    record_base_section(
+                        next_base_entities,
+                        SECTION_SHORTCUTS,
+                        local_sha,
+                        preserved_ts,
+                    );
                 } else {
                     let local_changed = base_row
                         .map(|b| b.sha256 != local_sha)
@@ -876,11 +907,15 @@ pub(crate) async fn sync_workspace_profile(
                 let remote_sha = ai_providers_sha256(&remote_clean);
 
                 if local_sha == remote_sha {
+                    let preserved_ts = base_row
+                        .filter(|b| b.sha256 == local_sha)
+                        .map(|b| b.updated_at)
+                        .unwrap_or(now_ms);
                     record_base_section(
                         next_base_entities,
                         SECTION_AI_PROVIDERS,
                         local_sha,
-                        now_ms,
+                        preserved_ts,
                     );
                 } else {
                     let local_changed = base_row.map(|b| b.sha256 != local_sha).unwrap_or(true);
@@ -1101,7 +1136,16 @@ async fn sync_ai_secrets_e2ee(
             let remote_sha = secrets_sha256(&remote_secrets);
 
             if local_sha == remote_sha {
-                record_base_section(next_base_entities, SECTION_AI_SECRETS, local_sha, now_ms);
+                let preserved_ts = base_row
+                    .filter(|b| b.sha256 == local_sha)
+                    .map(|b| b.updated_at)
+                    .unwrap_or(now_ms);
+                record_base_section(
+                    next_base_entities,
+                    SECTION_AI_SECRETS,
+                    local_sha,
+                    preserved_ts,
+                );
                 return Ok(());
             }
 

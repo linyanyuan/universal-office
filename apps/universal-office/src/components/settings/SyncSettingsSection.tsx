@@ -968,8 +968,10 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
         const nextEnabled = new Set<string>(prev.enabledPluginDataIds);
         const nextDisabled = new Set<string>(prev.disabledPluginDataIds);
         for (const app of installedBusinessApps) {
+          const isLocalOnly = statsByPluginId.get(app.id)?.syncMode === "local_only";
           const isCross =
-            app.platforms.length === 0 || app.platforms.includes("android");
+            !isLocalOnly &&
+            (app.platforms.length === 0 || app.platforms.includes("android"));
           if (isCross) {
             nextEnabled.add(app.id);
             nextDisabled.delete(app.id);
@@ -2257,7 +2259,8 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
           ) : (
             installedBusinessApps.map((app) => {
               const stat = statsByPluginId.get(app.id);
-              const enabled = isPluginDataSyncEnabled(draft.scope, app.id);
+              const isLocalOnly = stat?.syncMode === "local_only";
+              const enabled = !isLocalOnly && isPluginDataSyncEnabled(draft.scope, app.id);
               const isDesktopOnly =
                 app.platforms.length > 0 && !app.platforms.includes("android");
               const isFineGrained = stat
@@ -2267,7 +2270,9 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
                   app.id === "com.uoffice.official-doc";
               const displayName =
                 locale === "en-US" && app.nameEn ? app.nameEn : app.name;
-              const modeLabel = isFineGrained
+              const modeLabel = isLocalOnly
+                ? t("settings.sync.scopeModeLocalOnly")
+                : isFineGrained
                 ? t("settings.sync.scopeModeFine")
                 : t("settings.sync.scopeModeGeneric");
 
@@ -2318,6 +2323,7 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
                   <div className="shrink-0">
                     <SettingsToggle
                       checked={enabled}
+                      disabled={isLocalOnly}
                       onChange={(next) =>
                         updateScope((s) => togglePluginInScope(s, app.id, next))
                       }
@@ -3903,7 +3909,8 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
           ) : (
             installedBusinessApps.map((app) => {
               const stat = statsByPluginId.get(app.id);
-              const enabled = isPluginDataSyncEnabled(draft.scope, app.id);
+              const isLocalOnly = stat?.syncMode === "local_only";
+              const enabled = !isLocalOnly && isPluginDataSyncEnabled(draft.scope, app.id);
               const isDesktopOnly =
                 app.platforms.length > 0 && !app.platforms.includes("android");
               const isFineGrained = stat
@@ -3913,7 +3920,9 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
                   app.id === "com.uoffice.official-doc";
               const displayName =
                 locale === "en-US" && app.nameEn ? app.nameEn : app.name;
-              const modeHint = isFineGrained
+              const modeHint = isLocalOnly
+                ? t("settings.sync.scopeModeLocalOnlyHint")
+                : isFineGrained
                 ? t("settings.sync.scopeModeFineHint")
                 : t("settings.sync.scopeModeGenericHint");
 
@@ -3939,7 +3948,9 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
                           {displayName}
                         </span>
                         <span className="px-2 py-0.5 rounded-full text-[11px] border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
-                          {isFineGrained
+                          {isLocalOnly
+                            ? t("settings.sync.scopeModeLocalOnly")
+                            : isFineGrained
                             ? t("settings.sync.scopeModeFine")
                             : t("settings.sync.scopeModeGeneric")}
                         </span>
@@ -3977,6 +3988,7 @@ export function SyncSettingsSection({ isActive = true }: { isActive?: boolean })
                   <div className="shrink-0">
                     <SettingsToggle
                       checked={enabled}
+                      disabled={isLocalOnly}
                       onChange={(next) =>
                         updateScope((s) => togglePluginInScope(s, app.id, next))
                       }

@@ -828,15 +828,20 @@ export function App() {
     };
   }, [booting, preferences.updateAutoCheck]);
 
-  // Foreground pull (60s cooldown) & debounced silent sync (8s) on KV mutations
+  // Foreground pull (up to 5m cooldown), background/unload flush & debounced silent sync (15s) on KV/profile mutations
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         useSyncStore.getState().pullOnForeground();
+      } else if (document.visibilityState === "hidden") {
+        useSyncStore.getState().flushPendingSync();
       }
     };
     const onWindowFocus = () => {
       useSyncStore.getState().pullOnForeground();
+    };
+    const onBeforeUnload = () => {
+      useSyncStore.getState().flushPendingSync();
     };
     const onWindowKvMutated = (event: Event) => {
       const detail = (
@@ -857,10 +862,12 @@ export function App() {
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("host:kv-mutated", onWindowKvMutated);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("host:kv-mutated", onWindowKvMutated);
       pluginKvMutatedSub.dispose();
     };

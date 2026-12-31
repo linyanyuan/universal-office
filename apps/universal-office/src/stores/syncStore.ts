@@ -52,15 +52,19 @@ const DISABLED_SKILLS_KV_KEY = "marketplace.disabled_skills.v1";
 const DISABLED_SKILLS_LS_KEY = "uoffice:marketplace:disabled_skills_v1";
 
 const DEBOUNCE_SYNC_MS = 15_000;
-const FOREGROUND_PULL_COOLDOWN_MS = 60_000;
+const FOREGROUND_PULL_MAX_COOLDOWN_MS = 5 * 60_000;
+const STARTUP_PULL_DELAY_MS = 4_000;
 const POST_SYNC_SUPPRESS_MS = 2_000;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 10 * 60_000;
 
 let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let debouncedSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let startupPullTimer: ReturnType<typeof setTimeout> | null = null;
 let initInFlight: Promise<void> | null = null;
 let syncInFlight = false;
+let isRehydratingAfterSync = false;
+let pendingLocalMutation = false;
 let suppressMutatedUntil = 0;
 let lastForegroundPullAt = 0;
 let consecutiveRateLimitErrors = 0;
@@ -192,6 +196,41 @@ function clearDebouncedSyncTimer(): void {
   }
 }
 
+function clearStartupPullTimer(): void {
+  if (startupPullTimer !== null) {
+    clearTimeout(startupPullTimer);
+    startupPullTimer = null;
+  }
+}
+
+function scheduleStartupPull(config: SyncConfigView | null): void {
+  clearStartupPullTimer();
+  if (
+    typeof window === "undefined" ||
+    !config ||
+    !config.enabled ||
+    config.provider === "none" ||
+    !config.autoSync
+  ) {
+    return;
+  }
+  startupPullTimer = setTimeout(() => {
+    startupPullTimer = null;
+    const latest = useSyncStore.getState().config;
+    if (
+      !latest ||
+      !latest.enabled ||
+      latest.provider === "none" ||
+      !latest.autoSync ||
+      syncInFlight ||
+      Date.now() < backoffUntil
+    ) {
+      return;
+    }
+    void useSyncStore.getState().syncNow(true);
+  }, STARTUP_PULL_DELAY_MS);
+}
+
 function configureAutoSyncTimer(config: SyncConfigView | null): void {
   clearAutoSyncTimer();
   if (
@@ -284,6 +323,7 @@ async function installExtensionById(
 }
 
 async function rehydrateProfileAfterSync(): Promise<void> {
+  isRehydratingAfterSync = true;
   suppressMutatedUntil = Date.now() + POST_SYNC_SUPPRESS_MS;
 
   // 1. Re-hydrate settingsStore (preferences, theme, locale, shortcuts, action ring, providers)
@@ -361,6 +401,7 @@ async function rehydrateProfileAfterSync(): Promise<void> {
   } catch {
     // Ignore transient plugin store reload error
   } finally {
+    isRehydratingAfterSync = false;
     suppressMutatedUntil = Date.now() + POST_SYNC_SUPPRESS_MS;
   }
 }
@@ -387,6 +428,7 @@ interface SyncStoreState {
   scheduleDebouncedSync: (
     detail?: string | { namespace?: string; key?: string }
   ) => void;
+  flushPendingSync: () => void;
   pullOnForeground: () => void;
   togglePluginDataSync: (pluginId: string, enabled: boolean) => Promise<void>;
   reconcileMissingExtensions: (
@@ -430,6 +472,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
           loading: false,
           lastError: null,
         });
+        scheduleStartupPull(config);
       } catch (err) {
         const msg = extractErrorMessage(err);
         set({
@@ -488,6 +531,10 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         saved.provider === "none"
       ) {
         clearDebouncedSyncTimer();
+        pendingLocalMutation = false;
+      }
+      if (!saved.enabled || !saved.autoSync || saved.provider === "none") {
+        clearStartupPullTimer();
       }
       set({
         config: saved,
@@ -568,13 +615,28 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       if (isTransientSyncKey(key)) {
         return;
       }
-      if (ns && ns !== HOST_PLUGIN_ID && !isPluginDataSyncEnabled(cfg.scope, ns)) {
+      if (ns === HOST_PLUGIN_ID) {
+        if (key === "profile.ai_providers" && !cfg.scope.aiProviders) {
+          return;
+        }
+        if (key === "profile.extensions" && !cfg.scope.workspaceExtensions) {
+          return;
+        }
+      } else if (ns && !isPluginDataSyncEnabled(cfg.scope, ns)) {
         return;
       }
     }
 
+    if (isRehydratingAfterSync) {
+      return;
+    }
+
     const now = Date.now();
-    if (syncInFlight || now < suppressMutatedUntil) {
+    if (syncInFlight) {
+      pendingLocalMutation = true;
+      return;
+    }
+    if (now < suppressMutatedUntil) {
       return;
     }
     clearDebouncedSyncTimer();
@@ -598,13 +660,36 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     }, delayMs);
   },
 
-  pullOnForeground() {
+  flushPendingSync() {
+    if (debouncedSyncTimer === null && !pendingLocalMutation) {
+      return;
+    }
     const cfg = get().config;
     if (
       !cfg ||
       !cfg.enabled ||
       !cfg.autoSync ||
       !cfg.syncOnChange ||
+      cfg.provider === "none"
+    ) {
+      clearDebouncedSyncTimer();
+      pendingLocalMutation = false;
+      return;
+    }
+    if (syncInFlight || get().status.syncing || Date.now() < backoffUntil) {
+      return;
+    }
+    clearDebouncedSyncTimer();
+    pendingLocalMutation = false;
+    void get().syncNow(true);
+  },
+
+  pullOnForeground() {
+    const cfg = get().config;
+    if (
+      !cfg ||
+      !cfg.enabled ||
+      !cfg.autoSync ||
       cfg.provider === "none"
     ) {
       return;
@@ -616,14 +701,18 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     if (now < backoffUntil) {
       return;
     }
-    if (now - lastForegroundPullAt < FOREGROUND_PULL_COOLDOWN_MS) {
+    const cooldownMs = Math.min(
+      FOREGROUND_PULL_MAX_COOLDOWN_MS,
+      Math.max(1, Math.round(cfg.intervalMins || 5)) * 60_000
+    );
+    if (now - lastForegroundPullAt < cooldownMs) {
       return;
     }
     const lastSyncAt = get().status.lastSyncAt;
     if (
       typeof lastSyncAt === "number" &&
       Number.isFinite(lastSyncAt) &&
-      now - lastSyncAt < FOREGROUND_PULL_COOLDOWN_MS
+      now - lastSyncAt < cooldownMs
     ) {
       return;
     }
@@ -783,6 +872,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       return null;
     }
     clearDebouncedSyncTimer();
+    clearStartupPullTimer();
+    pendingLocalMutation = false;
     syncInFlight = true;
     suppressMutatedUntil = Date.now() + POST_SYNC_SUPPRESS_MS;
     set((s) => ({
@@ -865,14 +956,16 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         }
       } else if (result.conflicts > 0) {
         toast(`同步完成，发现 ${result.conflicts} 处冲突已保留副本`, "warning");
-      } else if (hasChanges) {
-        const parts: string[] = [];
-        if (result.uploaded > 0) parts.push(`上传 ${result.uploaded}`);
-        if (result.downloaded > 0) parts.push(`下载 ${result.downloaded}`);
-        if (result.deleted > 0) parts.push(`删除 ${result.deleted}`);
-        toast(`同步完成：${parts.join(" · ")}`, "success");
       } else if (!silent) {
-        toast(result.message || "同步完成，数据已是最新", "success");
+        if (hasChanges) {
+          const parts: string[] = [];
+          if (result.uploaded > 0) parts.push(`上传 ${result.uploaded}`);
+          if (result.downloaded > 0) parts.push(`下载 ${result.downloaded}`);
+          if (result.deleted > 0) parts.push(`删除 ${result.deleted}`);
+          toast(`同步完成：${parts.join(" · ")}`, "success");
+        } else {
+          toast(result.message || "同步完成，数据已是最新", "success");
+        }
       }
 
       return result;
@@ -890,6 +983,12 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     } finally {
       suppressMutatedUntil = Date.now() + POST_SYNC_SUPPRESS_MS;
       syncInFlight = false;
+      if (pendingLocalMutation) {
+        pendingLocalMutation = false;
+        setTimeout(() => {
+          useSyncStore.getState().scheduleDebouncedSync();
+        }, POST_SYNC_SUPPRESS_MS + 100);
+      }
     }
   },
 }));
