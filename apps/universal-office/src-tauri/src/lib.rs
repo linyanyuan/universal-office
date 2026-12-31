@@ -251,6 +251,7 @@ pub fn run() {
             commands::file_reveal_in_explorer,
             commands::file_open_default,
             commands::system_open_external_url,
+            commands::system_set_android_bars,
             commands::net_proxy_fetch,
             commands::system_get_info,
             commands::system_open_data_dir,

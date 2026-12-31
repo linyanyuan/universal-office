@@ -145,7 +145,12 @@ export function MobileMyView() {
     mobileTabCandidates.length > 0 ? mobileTabCandidates : railPlugins
   ).slice(0, 3);
   const primaryIds = new Set(primaryPlugins.map((p) => p.id));
-  const overflowPlugins = railPlugins.filter((p) => !primaryIds.has(p.id));
+  // When >=4 apps are installed, the dedicated Workspace tab handles all apps cleanly;
+  // only show overflow list here if <=3 apps had a mobileTab:false desktop-only plugin.
+  const overflowPlugins =
+    railPlugins.length >= 4
+      ? []
+      : railPlugins.filter((p) => !primaryIds.has(p.id));
 
   const readyProvidersCount = providers.filter((p) => {
     const isLocal =

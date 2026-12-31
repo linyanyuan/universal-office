@@ -204,7 +204,7 @@ function localAttachmentToContextRef(
 }
 
 function getDynamicQuickActions(
-  activeView: "plugin" | "marketplace" | "settings",
+  activeView: "plugin" | "marketplace" | "settings" | "workspace",
   activePluginId: string | null,
   t: TranslateFn,
   locale: ResolvedLocale

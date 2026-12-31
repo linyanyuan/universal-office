@@ -347,6 +347,24 @@ class AndroidSystemPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  @Command
+  fun setSystemBars(invoke: Invoke) {
+    try {
+      val args = invoke.getArgs()
+      val rawColor = args.getString("backgroundColor", "")?.trim().orEmpty()
+      val isDark = args.getBoolean("isDark", false)
+      if (!Regex("^#[0-9a-fA-F]{6}$").matches(rawColor)) {
+        invoke.reject("无效的系统栏颜色值")
+        return
+      }
+      val parsedColor = android.graphics.Color.parseColor(rawColor)
+      (activity as? MainActivity)?.setSystemBarCanvas(parsedColor, isDark)
+      invoke.resolve(JSObject().apply { put("ok", true) })
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "更新 Android 系统栏颜色失败", e)
+    }
+  }
+
   override fun onPause(activity: AppCompatActivity) {
     super.onPause(activity)
     synchronized(permissionLock) {

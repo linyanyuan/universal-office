@@ -210,6 +210,14 @@ struct CancelPluginRemindersRequest<'a> {
 }
 
 #[cfg(target_os = "android")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSystemBarsRequest<'a> {
+    background_color: &'a str,
+    is_dark: bool,
+}
+
+#[cfg(target_os = "android")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConsumeLaunchTargetResponse {
@@ -323,6 +331,21 @@ impl<R: tauri::Runtime> AndroidSystemBridge<R> {
             .await
             .map_err(|e| AppError::Internal(format!("读取 Android 通知跳转目标失败: {e}")))?;
         Ok(resp.target)
+    }
+
+    pub async fn set_system_bars(&self, background_color: &str, is_dark: bool) -> AppResult<()> {
+        let _: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async(
+                "setSystemBars",
+                SetSystemBarsRequest {
+                    background_color,
+                    is_dark,
+                },
+            )
+            .await
+            .map_err(|e| AppError::Internal(format!("更新 Android 系统栏颜色失败: {e}")))?;
+        Ok(())
     }
 }
 

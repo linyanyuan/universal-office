@@ -70,10 +70,55 @@ function isSafeHttpsUrl(url: string | undefined | null): url is string {
   }
 }
 
+type ReleaseListItem = {
+  text: string;
+  indented: boolean;
+};
+
 type ReleaseBlock =
   | { type: "heading"; level: 2 | 3; text: string; category?: "new" | "improve" | "fix" }
-  | { type: "list"; items: string[] }
+  | { type: "list"; items: ReleaseListItem[] }
   | { type: "paragraph"; text: string };
+
+const IN_APP_CUTOFF_HEADING_RE =
+  /(?:安装包选择指南|安装指南|安装包说明|安装包下载|下载与安装|下载指南|(?:package|installer|download|installation)\s*(?:selection\s*)?guide)/i;
+
+function replaceBrandInPlainText(text: string): string {
+  return text
+    .replace(/\bUniversal\s+Office\s*[（(]\s*万能办公\s*[）)]/gi, "万能办公")
+    .replace(/\bUniversal\s+Office\b/gi, "万能办公");
+}
+
+function localizeReleaseText(text: string, locale: string): string {
+  if (locale === "en-US" || !/universal\s+office/i.test(text)) {
+    return text;
+  }
+  const tokenRegex =
+    /(`[^`]+`|\[([^\]\n]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\))/g;
+  let result = "";
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      result += replaceBrandInPlainText(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("`")) {
+      result += token;
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      result += `[${replaceBrandInPlainText(match[2])}](${match[3]})`;
+    } else {
+      result += token;
+    }
+    lastIndex = tokenRegex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    result += replaceBrandInPlainText(text.slice(lastIndex));
+  }
+  return result;
+}
 
 function detectHeadingCategory(text: string): "new" | "improve" | "fix" | undefined {
   const lower = text.toLowerCase();
@@ -103,10 +148,10 @@ function detectHeadingCategory(text: string): "new" | "improve" | "fix" | undefi
   return undefined;
 }
 
-function parseReleaseNotes(raw: string): ReleaseBlock[] {
+function parseReleaseNotes(raw: string, locale: string): ReleaseBlock[] {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReleaseBlock[] = [];
-  let pendingList: string[] = [];
+  let pendingList: ReleaseListItem[] = [];
 
   const flushList = () => {
     if (pendingList.length > 0) {
@@ -122,11 +167,23 @@ function parseReleaseNotes(raw: string): ReleaseBlock[] {
       continue;
     }
 
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    // Ignore standalone Markdown horizontal rules (---, ***, ___)
+    if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed)) {
+      flushList();
+      continue;
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       flushList();
-      const text = headingMatch[2].replace(/#+$/, "").trim();
-      if (!text) continue;
+      const rawHeading = headingMatch[2].replace(/\s*#+$/, "").trim();
+      if (!rawHeading) continue;
+      // Omit the package selection / download guide and everything below it in the in-app modal
+      const plainHeading = rawHeading.replace(/[*_`~]/g, "").trim();
+      if (IN_APP_CUTOFF_HEADING_RE.test(plainHeading)) {
+        break;
+      }
+      const text = localizeReleaseText(rawHeading, locale);
       const level = headingMatch[1].length <= 2 ? 2 : 3;
       blocks.push({
         type: "heading",
@@ -137,14 +194,23 @@ function parseReleaseNotes(raw: string): ReleaseBlock[] {
       continue;
     }
 
-    const bulletMatch = /^(?:[-*•]|\d+\.)\s+(.+)$/.exec(trimmed);
+    const bulletMatch = /^(\s*)(?:[-*•]|\d+\.)\s+(.+)$/.exec(rawLine);
     if (bulletMatch) {
-      pendingList.push(bulletMatch[1].trim());
+      const indentWidth = bulletMatch[1].replace(/\t/g, "  ").length;
+      pendingList.push({
+        text: localizeReleaseText(bulletMatch[2].trim(), locale),
+        indented: indentWidth >= 2,
+      });
       continue;
     }
 
     flushList();
-    blocks.push({ type: "paragraph", text: trimmed });
+    const cleanedParagraph = trimmed.replace(/^>\s*/, "").trim();
+    if (!cleanedParagraph) continue;
+    blocks.push({
+      type: "paragraph",
+      text: localizeReleaseText(cleanedParagraph, locale),
+    });
   }
 
   flushList();
@@ -279,8 +345,8 @@ function ReleaseNotesView({
   notes: string;
   onOpenUrl: (url: string) => void;
 }) {
-  const { t } = useT();
-  const blocks = useMemo(() => parseReleaseNotes(notes), [notes]);
+  const { t, locale } = useT();
+  const blocks = useMemo(() => parseReleaseNotes(notes, locale), [notes, locale]);
 
   if (blocks.length === 0) {
     return (
@@ -343,9 +409,11 @@ function ReleaseNotesView({
               {block.items.map((item, itemIdx) => (
                 <li
                   key={`li-${idx}-${itemIdx}`}
-                  className="text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant break-words"
+                  className={`text-[13px] leading-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant break-words ${
+                    item.indented ? "ml-4 list-[circle]" : ""
+                  }`}
                 >
-                  {renderInlineMarkdown(item, onOpenUrl)}
+                  {renderInlineMarkdown(item.text, onOpenUrl)}
                 </li>
               ))}
             </ul>
@@ -575,7 +643,7 @@ export function UpdateModal() {
             </div>
 
             {/* Body: Release Notes */}
-            <div className="flex-1 min-h-0 max-h-[340px] overflow-y-auto px-4 sm:px-6 py-4 selectable-text">
+            <div className="flex-1 min-h-0 max-h-[52dvh] sm:max-h-[340px] overflow-y-auto px-4 sm:px-6 py-4 selectable-text">
               <div className="text-[11.5px] font-medium uppercase tracking-wide text-light-on-surface-variant/80 dark:text-dark-on-surface-variant/80 mb-2.5">
                 {t("updater.releaseNotesTitle")}
               </div>

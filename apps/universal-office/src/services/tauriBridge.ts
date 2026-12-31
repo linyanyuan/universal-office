@@ -3253,6 +3253,18 @@ export const tauriBridge = {
     }
   },
 
+  async systemSetAndroidBars(backgroundColor: string, isDark: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("system_set_android_bars", {
+        backgroundColor,
+        isDark,
+      });
+    } catch {
+      // Non-fatal on desktop or older native shells
+    }
+  },
+
   async netProxyFetch(
     pluginId: string,
     url: string,

@@ -16,6 +16,7 @@ import { ActivityRail } from "@/components/shell/ActivityRail";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { ConfirmModal } from "@/components/shell/ConfirmModal";
 import { MobileShell } from "@/components/shell/MobileShell";
+import { MobileWorkspaceView } from "@/components/shell/MobileWorkspaceView";
 import { PluginErrorBoundary } from "@/components/shell/PluginErrorBoundary";
 import { StatusBar } from "@/components/shell/StatusBar";
 import { ThemeArtworkHost } from "@/components/shell/ThemeArtworkHost";
@@ -997,6 +998,15 @@ export function App() {
         ws.setCopilotOpen(false);
         return true;
       }
+      if (layoutMode === "mobile" && ws.activeView === "workspace") {
+        const backEvent = new CustomEvent("uoffice:mobile-workspace-back", {
+          cancelable: true,
+        });
+        const notHandled = window.dispatchEvent(backEvent);
+        if (!notHandled) {
+          return true;
+        }
+      }
       if (layoutMode === "mobile" && ws.activeView === "marketplace") {
         const backEvent = new CustomEvent("uoffice:mobile-marketplace-back", {
           cancelable: true,
@@ -1004,7 +1014,7 @@ export function App() {
         const notHandled = window.dispatchEvent(backEvent);
         if (notHandled) {
           ws.setMobileSettingsSection(null);
-          ws.openSystemView("settings");
+          ws.openSystemView(ws.mobileMarketplaceReturnView ?? "settings");
         }
         return true;
       }
@@ -1040,6 +1050,22 @@ export function App() {
         if (ws.mobileImmersive) {
           ws.setMobileImmersive(false);
           return true;
+        }
+        // In Scheme B (>=4 plugins), pressing Back from a non-pinned overflow app returns to Workspace
+        const railList = usePluginStore.getState().getRailPlugins();
+        if (railList.length >= 4 && resolvedPluginId) {
+          const mobileCands = railList.filter(
+            (p) => p.manifest?.contributes?.views?.[0]?.mobileTab !== false
+          );
+          const pinnedSet = new Set(
+            (mobileCands.length > 0 ? mobileCands : railList)
+              .slice(0, 2)
+              .map((p) => p.id)
+          );
+          if (!pinnedSet.has(resolvedPluginId)) {
+            ws.openSystemView("workspace");
+            return true;
+          }
         }
       }
       return false;
@@ -1436,6 +1462,14 @@ export function App() {
     </div>
   ) : (
     <>
+      {layoutMode === "mobile" && activeView === "workspace" && (
+        <div
+          key="slot-mobile-workspace"
+          className="flex-1 min-w-0 min-h-0 flex overflow-hidden"
+        >
+          <MobileWorkspaceView />
+        </div>
+      )}
       {hasMarketplaceMounted && (
         <div
           key="slot-marketplace"

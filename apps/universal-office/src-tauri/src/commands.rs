@@ -1053,6 +1053,35 @@ pub async fn system_open_external_url(
 }
 
 #[tauri::command]
+pub async fn system_set_android_bars(
+    app: AppHandle,
+    background_color: String,
+    is_dark: bool,
+) -> AppResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let trimmed = background_color.trim();
+        let valid_hex = trimmed.len() == 7
+            && trimmed.starts_with('#')
+            && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid_hex {
+            return Err(AppError::Validation("无效的系统栏颜色格式".into()));
+        }
+        if let Some(bridge) = app.try_state::<crate::android_bridge::AndroidSystemBridge>() {
+            bridge.set_system_bars(trimmed, is_dark).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, background_color, is_dark);
+        Ok(())
+    }
+}
+
+#[tauri::command]
 pub async fn net_proxy_fetch(
     core: State<'_, OfficeCore>,
     plugin_id: String,

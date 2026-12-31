@@ -19,7 +19,7 @@ function maybeStartFreshAiSession(): void {
   ai.createNewSession();
 }
 
-export type SystemViewKind = "marketplace" | "settings";
+export type SystemViewKind = "marketplace" | "settings" | "workspace";
 
 type DetachedFocusHandler = (pluginId: string) => void | Promise<unknown>;
 let detachedFocusHandler: DetachedFocusHandler | null = null;
@@ -139,9 +139,38 @@ function normalizeRestoredTabTitle(pluginId: string, rawTitle: unknown): string 
 
 function getSystemViewTitle(view: SystemViewKind): string {
   const locale = getCurrentLocale();
-  return view === "marketplace"
-    ? translate(locale, "rail.pluginMarket")
-    : translate(locale, "rail.settings");
+  if (view === "marketplace") return translate(locale, "rail.pluginMarket");
+  if (view === "workspace") return translate(locale, "mobile.tabWorkspace");
+  return translate(locale, "rail.settings");
+}
+
+const MOBILE_RECENT_PLUGINS_KEY = "uoffice:mobile:recent_plugins_v1";
+
+function loadRecentMobilePlugins(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(MOBILE_RECENT_PLUGINS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentMobilePlugin(prev: string[], pluginId: string): string[] {
+  const next = [pluginId, ...prev.filter((id) => id !== pluginId)].slice(0, 8);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(MOBILE_RECENT_PLUGINS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return next;
 }
 
 function buildDefaultPluginTab(pluginId: string): WorkspaceTab {
@@ -227,6 +256,8 @@ export interface WorkspaceState {
   commandPaletteOpen: boolean;
   mobileImmersive: boolean;
   mobileSettingsSection: string | null;
+  recentMobilePluginIds: string[];
+  mobileMarketplaceReturnView: "settings" | "workspace";
   toasts: ToastItem[];
   confirmDialog: ConfirmDialogState | null;
   statusHint: string;
@@ -303,6 +334,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   commandPaletteOpen: false,
   mobileImmersive: false,
   mobileSettingsSection: null,
+  recentMobilePluginIds: loadRecentMobilePlugins(),
+  mobileMarketplaceReturnView: "settings",
   toasts: [],
   confirmDialog: null,
   statusHint: translate(getCurrentLocale(), "statusbar.localReady"),
@@ -429,6 +462,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             }
           : t
       );
+      const nextRecent = recordRecentMobilePlugin(get().recentMobilePluginIds, pluginId);
       set({
         openTabs: updatedTabs,
         activeTabId: existing.id,
@@ -437,6 +471,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeViewId: viewId ?? existing.viewId ?? null,
         activeViewParams: params ?? existing.params,
         mobileImmersive: false,
+        recentMobilePluginIds: nextRecent,
       });
       persistTabsSnapshot(updatedTabs, existing.id);
       return;
@@ -453,6 +488,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     };
 
     const nextTabs = normalizeTabOrder([...openTabs, newTab]);
+    const nextRecent = recordRecentMobilePlugin(get().recentMobilePluginIds, pluginId);
     set({
       openTabs: nextTabs,
       activeTabId: newTab.id,
@@ -461,13 +497,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeViewId: viewId ?? null,
       activeViewParams: params,
       mobileImmersive: false,
+      recentMobilePluginIds: nextRecent,
     });
     persistTabsSnapshot(nextTabs, newTab.id);
   },
 
   openSystemView(view) {
-    const { openTabs } = get();
+    const { openTabs, activeView } = get();
     const localizedTitle = getSystemViewTitle(view);
+    const nextMarketplaceReturnView =
+      view === "marketplace"
+        ? activeView === "workspace"
+          ? "workspace"
+          : "settings"
+        : get().mobileMarketplaceReturnView;
+
+    if (view === "workspace") {
+      set({
+        activeView: "workspace",
+        activePluginId: null,
+        activeViewId: null,
+        activeViewParams: undefined,
+        mobileImmersive: false,
+      });
+      return;
+    }
+
     const existing = openTabs.find((t) => t.kind === view);
     if (existing) {
       const updatedTabs =
@@ -484,6 +539,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeViewId: null,
         activeViewParams: undefined,
         mobileImmersive: false,
+        mobileMarketplaceReturnView: nextMarketplaceReturnView,
       });
       return;
     }
@@ -500,6 +556,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeViewId: null,
       activeViewParams: undefined,
       mobileImmersive: false,
+      mobileMarketplaceReturnView: nextMarketplaceReturnView,
     });
   },
 

@@ -562,6 +562,7 @@ interface PluginStoreState {
   reloadPlugin: (pluginId: string) => Promise<void>;
   uninstallPlugin: (pluginId: string, purgeData?: boolean) => Promise<void>;
   reorderRail: (fromIndex: number, toIndex: number) => Promise<void>;
+  setPinnedRailPlugins: (pinnedIds: string[]) => Promise<void>;
   getRailPlugins: () => CatalogPluginItem[];
 }
 
@@ -2228,6 +2229,33 @@ export const usePluginStore = create<PluginStoreState>((set, get) => {
     const nextOrder = baseOrder.map((id) =>
       visibleSet.has(id) ? visibleIds[cursor++] : id
     );
+    set({ railOrder: nextOrder });
+    await persistRailOrder(nextOrder);
+  },
+
+  async setPinnedRailPlugins(pinnedIds) {
+    const uniquePinned: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of pinnedIds) {
+      const id = raw.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      uniquePinned.push(id);
+    }
+    if (uniquePinned.length === 0) return;
+
+    const current = normalizeRailOrderIds(get().railOrder);
+    const installedIds = get()
+      .getRailPlugins()
+      .map((p) => p.id);
+    const mergedTail: string[] = [];
+    for (const id of [...current, ...installedIds]) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        mergedTail.push(id);
+      }
+    }
+    const nextOrder = [...uniquePinned, ...mergedTail];
     set({ railOrder: nextOrder });
     await persistRailOrder(nextOrder);
   },

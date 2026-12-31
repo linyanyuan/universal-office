@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   BadgeCheck,
+  ExternalLink,
+  Info,
   Loader2,
   Power,
   SlidersHorizontal,
@@ -447,12 +449,12 @@ function resolveActionButtonMeta(
   }
   const label = isSkill
     ? t("marketplace.skillAddedBtn")
-    : locale === "en-US"
-    ? "Installed"
-    : "已安装";
+    : t("marketplace.openAppBtn");
   return {
     label,
-    cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/18",
+    cls: isSkill
+      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/18"
+      : "bg-office-blue/10 dark:bg-dark-primary/15 text-office-blue dark:text-dark-primary hover:bg-office-blue/18",
     title: isSkill ? t("marketplace.trySkillBtn") : t("marketplace.openInWorkspace"),
   };
 }
@@ -513,9 +515,18 @@ export function PluginCard({
   const hasRating = p.ratingAvg != null && p.ratingCount > 0;
   const hasDownloads = (p.downloads ?? 0) > 0;
 
+  const isDirectLaunchable =
+    isMobile && p.installed && p.enabled && p.kind === "plugin" && !p.hasUpdate;
+
   return (
     <article
-      onClick={() => onSelect(p.id)}
+      onClick={(e) => {
+        if (isDirectLaunchable) {
+          onPrimaryAction(e, p);
+        } else {
+          onSelect(p.id);
+        }
+      }}
       className={`group flex items-center gap-3.5 px-2.5 py-2.5 -mx-2.5 rounded-[14px] hover:bg-light-surface-container-low/80 dark:hover:bg-dark-surface-container-low/80 transition-colors cursor-pointer ${
         isYanked ? "opacity-75" : ""
       }`}
@@ -598,19 +609,35 @@ export function PluginCard({
         )}
       </div>
 
-      {/* Right: Restrained neutral/semantic capsule */}
-      <button
-        type="button"
-        disabled={isDownloading}
-        title={actionMeta.title}
-        onClick={(e) => onPrimaryAction(e, p)}
-        className={`${
-          isMobile ? "h-8 px-3.5 uo-m-sub" : "h-[28px] px-3.5 text-[12px]"
-        } rounded-full font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
-      >
-        {isDownloading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
-        <span>{actionMeta.label}</span>
-      </button>
+      {/* Right: Restrained neutral/semantic capsule (+ detail button for installed launchable apps on mobile) */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {isDirectLaunchable && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(p.id);
+            }}
+            aria-label={t("marketplace.detailsBtn")}
+            title={t("marketplace.detailsBtn")}
+            className="w-8 h-8 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-center active:opacity-75 transition-opacity shrink-0"
+          >
+            <Info className="w-4 h-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={isDownloading}
+          title={actionMeta.title}
+          onClick={(e) => onPrimaryAction(e, p)}
+          className={`${
+            isMobile ? "h-8 px-3.5 uo-m-sub" : "h-[28px] px-3.5 text-[12px]"
+          } rounded-full font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors disabled:opacity-55 ${actionMeta.cls}`}
+        >
+          {isDownloading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+          <span>{actionMeta.label}</span>
+        </button>
+      </div>
     </article>
   );
 }
@@ -656,9 +683,17 @@ export function PluginListRow({
       ? rawThemeSwatches.filter((hex) => isSafeColorLiteral(hex)).slice(0, 3)
       : [];
 
+    const isLaunchableApp = p.enabled && p.kind === "plugin" && !p.hasUpdate;
+
     return (
       <article
-        onClick={() => onSelect(p.id)}
+        onClick={(e) => {
+          if (isLaunchableApp) {
+            onPrimaryAction(e, p);
+          } else {
+            onSelect(p.id);
+          }
+        }}
         className={`uo-mobile-inset-card overflow-hidden transition-colors cursor-pointer ${
           isYanked ? "opacity-75" : ""
         }`}
@@ -749,6 +784,16 @@ export function PluginListRow({
         {/* Bottom Tier: Dedicated Action Bar */}
         <div className="px-3.5 py-2.5 border-t border-light-outline-variant/75 dark:border-dark-outline-variant/75 bg-light-surface-container-low/55 dark:bg-dark-surface-container-low/55 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            {isLaunchableApp && !p.hasUpdate && (
+              <button
+                type="button"
+                onClick={(e) => onPrimaryAction(e, p)}
+                className="h-9 px-3.5 rounded-full bg-office-blue text-white uo-m-sub font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 active:opacity-90 transition-opacity max-w-full"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t("marketplace.openAppBtn")}</span>
+              </button>
+            )}
             {p.hasUpdate && (
               <button
                 type="button"
@@ -793,6 +838,17 @@ export function PluginListRow({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(p.id);
+              }}
+              className="h-9 px-3 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant active:text-light-on-surface dark:active:text-dark-on-surface uo-m-sub font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>{t("marketplace.detailsBtn")}</span>
+            </button>
             <button
               type="button"
               onClick={(e) => onToggleEnabled?.(e, p)}

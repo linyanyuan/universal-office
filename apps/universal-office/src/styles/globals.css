@@ -503,6 +503,21 @@ html[data-uo-layout="mobile"].dark:not([data-uo-custom-theme]) {
   padding-bottom: var(--uo-mobile-dock-clearance, calc(84px + env(safe-area-inset-bottom, 0px)));
 }
 
+/* Auto-hide floating mobile dock & collapse clearance while Android/mobile soft keyboard is open */
+html[data-uo-layout="mobile"][data-uo-keyboard-open="true"] {
+  --uo-mobile-dock-clearance: 0px;
+}
+
+.uo-mobile-floating-dock {
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+html[data-uo-layout="mobile"][data-uo-keyboard-open="true"] .uo-mobile-floating-dock {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: translateY(96px) !important;
+}
+
 html[data-uo-layout="mobile"] header em,
 html[data-uo-layout="mobile"] header i,
 html[data-uo-layout="mobile"] nav em,

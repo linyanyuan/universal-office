@@ -218,6 +218,9 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
   const uninstallPlugin = usePluginStore((s) => s.uninstallPlugin);
 
   const openPluginView = useWorkspaceStore((s) => s.openPluginView);
+  const mobileMarketplaceReturnView = useWorkspaceStore(
+    (s) => s.mobileMarketplaceReturnView
+  );
   const openSystemView = useWorkspaceStore((s) => s.openSystemView);
   const setMobileSettingsSection = useWorkspaceStore((s) => s.setMobileSettingsSection);
   const addToast = useWorkspaceStore((s) => s.addToast);
@@ -1858,7 +1861,7 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
                   return;
                 }
                 setMobileSettingsSection(null);
-                openSystemView("settings");
+                openSystemView(mobileMarketplaceReturnView ?? "settings");
               }}
               className="justify-self-start h-9 px-1.5 -ml-1 rounded-lg inline-flex items-center gap-1 uo-m-body font-medium text-office-blue dark:text-dark-primary active:bg-light-surface-container dark:active:bg-dark-surface-container transition-colors whitespace-nowrap"
             >
@@ -1866,6 +1869,8 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
               <span>
                 {drawerPluginId
                   ? t("marketplace.detailBack")
+                  : mobileMarketplaceReturnView === "workspace"
+                  ? t("mobile.tabWorkspace")
                   : t("mobile.backToMy")}
               </span>
             </button>
