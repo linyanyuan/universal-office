@@ -5,6 +5,20 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.7] - 2026-12-31
+
+### Added
+- **Detached Plugin Windows & Desktop Shell Context Menu (`app_window.rs` / `DetachedPluginApp`)**:
+  - Added native multi-window support allowing installed plugins to be detached into independent desktop windows with dedicated capabilities (`capabilities/plugin-window.json`), window lifecycle & always-on-top controls, system tray linkage, and right-click shell context menus (`ShellContextMenu`) across the Activity Rail and Title Bar tabs.
+- **Official Doc Assistant v4.0 (`com.uoffice.official-doc`)**:
+  - Upgraded the built-in Official Doc plugin into a 3-layer native architecture: 0ms deterministic local guards (confidentiality blocker with local-LLM fallback, length-preserving PII redaction & lossless restoration, FactGuard for numbers/dates/document numbers/filenames, unit profile & banned-word library), outline-first 2-step AI drafting with persistent reference materials, and an upgraded `official-writing` skill with `read_unit_profile` tool.
+  - Expanded document types to 15 (9 statutory + 6 administrative) with mismatch warnings, pre-send checklist (`PreSendChecklist`), urgency/disclosure metadata, find & replace, OA plain-text copy/PDF print, quieter proofreading highlights, collapsible sidebars, and 390px mobile 3-button action bar + Bottom Sheet back-key hierarchy.
+
+### Changed
+- **Plugin HTTP Proxy & Binary/Encoding Upgrade (`net_proxy_fetch` / `ctx.net.fetch`)**:
+  - Fixed missing `ok` field in `ctx.net.fetch` responses and added `url`, `bodyBase64`, and `arrayBuffer()` support across Rust `office-core`, Tauri commands, `tauriBridge`, and `@uoffice/plugin-sdk`.
+  - Added controlled per-hop redirect following (up to 8 hops) with per-hop `has_net_permission` allowlist checks, automatic cross-origin `Authorization`/`Cookie` stripping, same-origin `Set-Cookie` merging/forwarding, `bodyBase64` request bodies, automatic `bodyBase64` responses for non-UTF-8 (e.g. GBK/GB2312) sites, default desktop User-Agent, and a 16 MB response cap.
+
 ## [0.3.6] - 2026-12-27
 
 ### Added
