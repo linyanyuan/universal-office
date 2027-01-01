@@ -33,7 +33,9 @@ hex = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
 dirs = { workspace = true }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = "0.15"
 
 [dev-dependencies]
 reqwest = { workspace = true }

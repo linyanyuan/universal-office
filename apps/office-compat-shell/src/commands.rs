@@ -206,11 +206,10 @@ pub async fn dispatch_command(
         // ---------------------------------------------------------------------
         "plugin_list" => to_json(core.plugin_list()?),
         "plugin_pick_uop_file" => {
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter("Universal Office Plugin (.uop)", &["uop"])
-                .pick_file()
-                .await;
-            to_json(picked.map(|h| h.path().to_string_lossy().into_owned()))
+            let picked =
+                crate::file_dialog::pick_file(Some("Universal Office Plugin (.uop)"), &["uop"])
+                    .await;
+            to_json(picked.map(|p| p.to_string_lossy().into_owned()))
         }
         "plugin_install_local" => {
             #[derive(Deserialize)]
@@ -241,11 +240,10 @@ pub async fn dispatch_command(
             to_json(core.plugin_install_dir_preview(&PathBuf::from(args.dir_path))?)
         }
         "plugin_pick_skill_md_file" => {
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter("Skill Markdown (.md)", &["md", "markdown"])
-                .pick_file()
-                .await;
-            to_json(picked.map(|h| h.path().to_string_lossy().into_owned()))
+            let picked =
+                crate::file_dialog::pick_file(Some("Skill Markdown (.md)"), &["md", "markdown"])
+                    .await;
+            to_json(picked.map(|p| p.to_string_lossy().into_owned()))
         }
         "plugin_install_skill_md" => {
             #[derive(Deserialize)]
@@ -374,8 +372,8 @@ pub async fn dispatch_command(
             to_json(core.plugin_read_theme_palette(&args.plugin_id, &args.palette_path)?)
         }
         "plugin_pick_dir" => {
-            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-            to_json(picked.map(|h| h.path().to_string_lossy().into_owned()))
+            let picked = crate::file_dialog::pick_folder().await;
+            to_json(picked.map(|p| p.to_string_lossy().into_owned()))
         }
         "plugin_dev_mount_dir" => {
             #[derive(Deserialize)]
@@ -439,15 +437,16 @@ pub async fn dispatch_command(
             }
             let args: Args = parse_args(payload)?;
             let default_name = core.plugin_publish_staged_file_name(&args.staging_id)?;
-            let picked = rfd::AsyncFileDialog::new()
-                .set_file_name(&default_name)
-                .add_filter("Universal Office Plugin (.uop)", &["uop"])
-                .save_file()
-                .await;
-            let Some(handle) = picked else {
+            let picked = crate::file_dialog::save_file(
+                &default_name,
+                Some("Universal Office Plugin (.uop)"),
+                &["uop"],
+            )
+            .await;
+            let Some(path) = picked else {
                 return Ok(JsonValue::Null);
             };
-            let saved = core.plugin_publish_export_uop(&args.staging_id, handle.path())?;
+            let saved = core.plugin_publish_export_uop(&args.staging_id, &path)?;
             to_json(Some(saved))
         }
         "plugin_publish_github_token_status" => {
@@ -925,30 +924,26 @@ pub async fn dispatch_command(
                 multiple: bool,
             }
             let args: Args = parse_args(payload)?;
-            let mut dialog = rfd::AsyncFileDialog::new();
             let clean_exts: Vec<String> = args
                 .extensions
                 .iter()
                 .map(|e| e.trim().trim_start_matches('.').to_string())
                 .filter(|e| !e.is_empty())
                 .collect();
-            if !clean_exts.is_empty() {
-                let refs: Vec<&str> = clean_exts.iter().map(String::as_str).collect();
-                dialog = dialog.add_filter("Supported Files", &refs);
-            }
+            let refs: Vec<&str> = clean_exts.iter().map(String::as_str).collect();
+            let filter_label = if refs.is_empty() {
+                None
+            } else {
+                Some("Supported Files")
+            };
             let paths: Vec<PathBuf> = if args.multiple {
-                dialog
-                    .pick_files()
+                crate::file_dialog::pick_files(filter_label, &refs)
                     .await
                     .unwrap_or_default()
-                    .into_iter()
-                    .map(|h| h.path().to_path_buf())
-                    .collect()
             } else {
-                dialog
-                    .pick_file()
+                crate::file_dialog::pick_file(filter_label, &refs)
                     .await
-                    .map(|h| vec![h.path().to_path_buf()])
+                    .map(|p| vec![p])
                     .unwrap_or_default()
             };
             let mut handles = Vec::with_capacity(paths.len());
@@ -989,31 +984,34 @@ pub async fn dispatch_command(
             }
             let args: Args = parse_args(payload)?;
             let effective_name = sanitize_save_dialog_filename(&args.default_name);
-            let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&effective_name);
-            if let Some(ext) = std::path::Path::new(&effective_name)
+            let ext_opt = std::path::Path::new(&effective_name)
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.trim().to_ascii_lowercase())
-                .filter(|e| !e.is_empty())
-            {
-                let filter_label = match ext.as_str() {
-                    "md" | "markdown" => "Markdown (*.md)",
-                    "html" | "htm" => "HTML (*.html)",
-                    "txt" => "Plain Text (*.txt)",
-                    "json" => "JSON (*.json)",
-                    "csv" => "CSV (*.csv)",
-                    "docx" => "Word Document (*.docx)",
-                    "pdf" => "PDF (*.pdf)",
-                    _ => "File",
-                };
-                dialog = dialog.add_filter(filter_label, &[ext.as_str()]);
-            }
+                .filter(|e| !e.is_empty());
+            let (filter_label, ext_slice): (Option<&str>, Vec<&str>) = match ext_opt.as_deref() {
+                Some(ext) => {
+                    let label = match ext {
+                        "md" | "markdown" => "Markdown (*.md)",
+                        "html" | "htm" => "HTML (*.html)",
+                        "txt" => "Plain Text (*.txt)",
+                        "json" => "JSON (*.json)",
+                        "csv" => "CSV (*.csv)",
+                        "docx" => "Word Document (*.docx)",
+                        "pdf" => "PDF (*.pdf)",
+                        _ => "File",
+                    };
+                    (Some(label), vec![ext])
+                }
+                None => (None, Vec::new()),
+            };
 
-            let Some(picked) = dialog.save_file().await else {
+            let Some(path) =
+                crate::file_dialog::save_file(&effective_name, filter_label, &ext_slice).await
+            else {
                 return Ok(JsonValue::Null);
             };
 
-            let path = picked.path().to_path_buf();
             let write_path = path.clone();
             let bytes = args.data;
             tokio::task::spawn_blocking(move || -> AppResult<()> {
@@ -1208,8 +1206,8 @@ pub async fn dispatch_command(
             Ok(JsonValue::Null)
         }
         "system_pick_directory" => {
-            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-            to_json(picked.map(|h| h.path().to_string_lossy().into_owned()))
+            let picked = crate::file_dialog::pick_folder().await;
+            to_json(picked.map(|p| p.to_string_lossy().into_owned()))
         }
         "system_set_data_dir" => {
             #[derive(Deserialize)]
@@ -1326,29 +1324,22 @@ pub async fn dispatch_command(
                 max_chars: Option<usize>,
             }
             let args: Args = parse_args(payload)?;
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter(
-                    "文档与代码文件",
-                    &[
-                        "md", "markdown", "txt", "json", "csv", "ts", "tsx", "js", "jsx", "py",
-                        "rs", "go", "java", "html", "css", "xml", "yaml", "yml", "toml", "sql",
-                        "log", "docx",
-                    ],
-                )
-                .pick_files()
-                .await;
+            let picked = crate::file_dialog::pick_files(
+                Some("文档与代码文件"),
+                &[
+                    "md", "markdown", "txt", "json", "csv", "ts", "tsx", "js", "jsx", "py", "rs",
+                    "go", "java", "html", "css", "xml", "yaml", "yml", "toml", "sql", "log",
+                    "docx",
+                ],
+            )
+            .await;
 
-            let Some(handles) = picked else {
+            let Some(paths) = picked else {
                 return to_json(Vec::<JsonValue>::new());
             };
-            if handles.is_empty() {
+            if paths.is_empty() {
                 return to_json(Vec::<JsonValue>::new());
             }
-
-            let paths: Vec<PathBuf> = handles
-                .into_iter()
-                .map(|handle| handle.path().to_path_buf())
-                .collect();
             let core_owned = core.clone();
             let max_chars = args.max_chars;
 
@@ -1389,11 +1380,10 @@ pub async fn dispatch_command(
                 max_chars: Option<usize>,
             }
             let args: Args = parse_args(payload)?;
-            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-            let Some(handle) = picked else {
+            let picked = crate::file_dialog::pick_folder().await;
+            let Some(path) = picked else {
                 return Ok(JsonValue::Null);
             };
-            let path = handle.path().to_path_buf();
             let core_owned = core.clone();
             let att = tokio::task::spawn_blocking(move || {
                 core_owned

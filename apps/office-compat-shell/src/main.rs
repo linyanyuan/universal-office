@@ -4,6 +4,7 @@ mod auth;
 mod commands;
 mod dev_watcher;
 mod events;
+mod file_dialog;
 mod launcher;
 mod server;
 mod single_instance;
