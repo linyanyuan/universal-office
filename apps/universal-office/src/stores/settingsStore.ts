@@ -1024,7 +1024,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   allowOfflineDemoMode: loadInitialBool(ALLOW_OFFLINE_DEMO_LS_KEY, false),
   previewArtworkOverride: null,
   systemInfo: {
-    appVersion: "0.3.7",
+    appVersion: "0.3.8",
     platform: detectClientPlatform(),
     vaultPath: "~/Documents/UniversalOffice/Vault",
     dataDir: "~/Documents/UniversalOffice/Vault",

@@ -476,7 +476,7 @@ export function FeedbackSettingsSection() {
 
   const environmentPayload = useMemo<FeedbackEnvironmentInput>(
     () => ({
-      appVersion: systemInfo.appVersion || "0.3.7",
+      appVersion: systemInfo.appVersion || "0.3.8",
       os: systemInfo.platform || "unknown",
       arch: systemInfo.arch || "unknown",
       installKind: installKind || "unknown",

@@ -5,6 +5,22 @@ All notable changes to **Universal Office** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.8] - 2027-01-01
+
+### Added
+- **Windows 7 SP1 & Legacy UOS / Kylin Single-Binary Compat Shell (`apps/office-compat-shell`)**:
+  - Added a dedicated standalone compat shell reusing `crates/office-core` and embedded frontend assets over a hardened `127.0.0.1` HTTP/SSE bridge (Host DNS-rebinding check, one-time 60s TTL `boot_token` exchanged for `HttpOnly; SameSite=Strict` cookie, `X-UOffice-Client` + Origin CSRF guard, `nosniff`, 100% coverage of all 140 IPC commands with automated coverage tests, SSE graceful shutdown, and single-instance window refocus).
+  - Enabled Win7 SP1 x64 native builds (`Universal-Office_<ver>_win7-x64-compat.exe`, ~11 MB) via `thunk-rs` (`YY-Thunks Win7(x64)` + `VC-LTL` + `/SUBSYSTEM:WINDOWS,6.01`), paired with decoupled portable Supermium `--app` launching and automated PE import/GUI gate (`scripts/check-win7-pe-imports.mjs --expect-gui`).
+  - Enabled zero-GLIBC static `musl` Linux/UOS compat binaries (`amd64` / `arm64`, plus LoongArch64 build guide) and `VITE_COMPAT_LEGACY_CSS=1` CSS downleveling (flattening Tailwind v4 `@layer`, converting `oklch()` and individual transform properties for Chrome 88+ / legacy UOS browsers).
+  - Extended `crates/office-core/src/updater.rs` with `WindowsWin7Portable` (Win7 PowerShell 2.0 compatible staged self-replace + read-only directory precheck) and `LinuxCompatPortable` (ELF + SHA-256 atomic self-replace, `.deb` preference in read-only install dirs), while isolating compat assets from existing Win10/11 portable & Linux `.deb` channels.
+  - Added `linux.deb.depends` to `tauri.conf.json`, extended `.github/workflows/release.yml` with parallel `build-compat-win7` and `build-compat-linux` (static `musl`) jobs, and added `scripts/build-win7-compat.ps1`, `scripts/build-uos-compat.sh`, and `docs/win7-uos-compat-guide.md`.
+
+### Changed
+- **Mobile Multi-Extension Navigation Workbench & System Bar Polish**:
+  - Improved mobile multi-extension navigation workbench, unified system bottom bar background styling, and added automatic bottom-bar hiding when the software keyboard is active.
+- **Silent Sync Reliability & Local-Only Extension Isolation**:
+  - Fixed frequent silent sync popups, missed scheduled pushes, and concurrent sync consistency issues, and added support for isolating local-only extensions from workspace sync.
+
 ## [0.3.7] - 2026-12-31
 
 ### Added
