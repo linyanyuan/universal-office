@@ -31,10 +31,12 @@ function formatInstallKind(
 ): string {
   const map: Record<InstallKind, I18nKey> = {
     windows_portable: "updater.installKind.windows_portable",
+    windows_win7_portable: "updater.installKind.windows_win7_portable",
     windows_installer: "updater.installKind.windows_installer",
     macos_dmg: "updater.installKind.macos_dmg",
     linux_app_image: "updater.installKind.linux_app_image",
     linux_package: "updater.installKind.linux_package",
+    linux_compat_portable: "updater.installKind.linux_compat_portable",
     android_apk: "updater.installKind.android_apk",
     unknown: "updater.installKind.unknown",
   };
@@ -522,7 +524,9 @@ export function UpdateModal() {
 
   const isRestartInstall =
     effectiveInstallKind === "windows_portable" ||
-    effectiveInstallKind === "windows_installer";
+    effectiveInstallKind === "windows_win7_portable" ||
+    effectiveInstallKind === "windows_installer" ||
+    effectiveInstallKind === "linux_compat_portable";
 
   const handleBackdropClick = () => {
     if (applying) return;

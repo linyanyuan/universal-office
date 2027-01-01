@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   LocalReminderInput,
@@ -10,16 +10,49 @@ import type {
 } from "@uoffice/plugin-sdk";
 import { detectIsAndroid, detectIsMobileLayout } from "@/runtime/layoutDetect";
 import { resolveEndpointUrl } from "@/runtime/providerPresets";
+import {
+  compatInvoke,
+  compatStreamAi,
+  isCompatShellRuntime,
+  isNativeTauriRuntime,
+  shutdownCompatEventStream,
+} from "@/services/compatTransport";
 
 // ============================================================================
 // Runtime Detection
 // ============================================================================
 
+export { isCompatShellRuntime, isNativeTauriRuntime };
+
 export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return isNativeTauriRuntime() || isCompatShellRuntime();
+}
+
+async function callBackend<T>(
+  cmd: string,
+  args?: Record<string, unknown>
+): Promise<T> {
+  if (isNativeTauriRuntime()) {
+    return tauriInvoke<T>(cmd, args);
+  }
+  if (isCompatShellRuntime()) {
+    return compatInvoke<T>(cmd, args);
+  }
+  throw new Error(
+    `Backend command "${cmd}" requires native Tauri or compat-shell runtime.`
+  );
 }
 
 export function detectClientPlatform(): Platform {
+  if (typeof window !== "undefined" && isCompatShellRuntime()) {
+    const compatPlatform = (
+      window as unknown as Record<string, unknown>
+    ).__UOFFICE_COMPAT_PLATFORM__;
+    if (compatPlatform === "linux") return "linux" as unknown as Platform;
+    if (compatPlatform === "windows") return "windows";
+    if (compatPlatform === "macos") return "macos";
+    if (compatPlatform === "android") return "android";
+  }
   if (typeof navigator === "undefined") return "windows";
   const ua = navigator.userAgent.toLowerCase();
   if (ua.includes("android")) return "android";
@@ -744,6 +777,9 @@ export type CloseBehavior = "exit" | "tray";
 
 export type UpdateChannel = "stable" | "prerelease";
 export type UpdateNotifyMode = "modal" | "badge";
+export type CompatInstallKind =
+  | "windows_win7_portable"
+  | "linux_compat_portable";
 export type InstallKind =
   | "windows_portable"
   | "windows_installer"
@@ -751,7 +787,8 @@ export type InstallKind =
   | "linux_app_image"
   | "linux_package"
   | "android_apk"
-  | "unknown";
+  | "unknown"
+  | CompatInstallKind;
 
 export interface UpdateAssetInfo {
   name: string;
@@ -917,6 +954,9 @@ interface SimulatedDataDirState {
 }
 
 function getBrowserDefaultDataDir(platform: Platform): string {
+  if ((platform as string) === "linux") {
+    return "~/.local/share/com.uoffice.desktop";
+  }
   return platform === "macos"
     ? "~/Library/Application Support/universal-office"
     : "%APPDATA%\\universal-office";
@@ -2050,7 +2090,7 @@ async function invokeOrFallback<T>(
     return await fallback();
   }
   try {
-    return await invoke<T>(cmd, args);
+    return await callBackend<T>(cmd, args);
   } catch (err) {
     console.warn(`[tauriBridge] invoke("${cmd}") failed, falling back:`, err);
     return await fallback();
@@ -2084,7 +2124,7 @@ export const tauriBridge = {
 
   async pluginPickUopFile(): Promise<string | null> {
     if (isTauriRuntime()) {
-      return invoke<string | null>("plugin_pick_uop_file");
+      return callBackend<string | null>("plugin_pick_uop_file");
     }
     const handles = await openBrowserFilePicker({ extensions: [".uop"], multiple: false });
     return handles[0]?.name ?? null;
@@ -2115,7 +2155,7 @@ export const tauriBridge = {
         warnings: ["当前运行在浏览器预览模式，仅模拟 .uop 清单解析与权限确认流程（真实安装请在客户端执行）。"],
       };
     }
-    return invoke<PluginInstallPreview>("plugin_install_local", { filePath });
+    return callBackend<PluginInstallPreview>("plugin_install_local", { filePath });
   },
 
   async pluginInstallLocalBytes(
@@ -2126,7 +2166,7 @@ export const tauriBridge = {
       return this.pluginInstallLocal(fileName);
     }
     const base64Data = uint8ArrayToBase64(bytes);
-    return invoke<PluginInstallPreview>("plugin_install_local_bytes", {
+    return callBackend<PluginInstallPreview>("plugin_install_local_bytes", {
       fileName,
       base64Data,
     });
@@ -2136,31 +2176,31 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持读取本地插件目录，请在桌面客户端中使用此功能。");
     }
-    return invoke<PluginInstallPreview>("plugin_install_dir_preview", { dirPath });
+    return callBackend<PluginInstallPreview>("plugin_install_dir_preview", { dirPath });
   },
 
   async pluginDevMountDir(dirPath: string): Promise<DevMountInfo> {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持挂载本地插件目录，请在桌面客户端中调试。");
     }
-    return invoke<DevMountInfo>("plugin_dev_mount_dir", { dirPath });
+    return callBackend<DevMountInfo>("plugin_dev_mount_dir", { dirPath });
   },
 
   async pluginDevUnmountDir(pluginId: string): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    return invoke<boolean>("plugin_dev_unmount_dir", { pluginId });
+    return callBackend<boolean>("plugin_dev_unmount_dir", { pluginId });
   },
 
   async pluginDevListMounts(): Promise<DevMountInfo[]> {
     if (!isTauriRuntime()) return [];
-    return invoke<DevMountInfo[]>("plugin_dev_list_mounts");
+    return callBackend<DevMountInfo[]>("plugin_dev_list_mounts");
   },
 
   async pluginDevRefreshManifest(pluginId: string): Promise<DevMountInfo> {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持刷新本地插件清单。");
     }
-    return invoke<DevMountInfo>("plugin_dev_refresh_manifest", { pluginId });
+    return callBackend<DevMountInfo>("plugin_dev_refresh_manifest", { pluginId });
   },
 
   async pluginDevSetAutoReload(
@@ -2170,7 +2210,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持切换本地目录自动热重载。");
     }
-    return invoke<DevMountInfo>("plugin_dev_set_auto_reload", {
+    return callBackend<DevMountInfo>("plugin_dev_set_auto_reload", {
       pluginId,
       autoReload,
     });
@@ -2178,7 +2218,7 @@ export const tauriBridge = {
 
   async pluginFetchRegistry(url: string): Promise<RegistryFetchResult> {
     if (isTauriRuntime()) {
-      return invoke<RegistryFetchResult>("plugin_fetch_registry", { url });
+      return callBackend<RegistryFetchResult>("plugin_fetch_registry", { url });
     }
     const cacheKey = `${LS_PREFIX}registry_cache:${url}`;
     try {
@@ -2230,7 +2270,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持远程下载安装 .uop 插件包，请在桌面端或 Android 客户端中操作。");
     }
-    return invoke<PluginInstallPreview>("plugin_download_and_preview", {
+    return callBackend<PluginInstallPreview>("plugin_download_and_preview", {
       url,
       expectedSha256: expectedSha256 ?? null,
       sourceLabel: sourceLabel ?? null,
@@ -2240,7 +2280,7 @@ export const tauriBridge = {
   async pluginCancelStaging(stagingId: string): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      await invoke<void>("plugin_cancel_staging", { stagingId });
+      await callBackend<void>("plugin_cancel_staging", { stagingId });
     } catch {
       // Ignore cleanup race
     }
@@ -2333,7 +2373,7 @@ export const tauriBridge = {
 
   async pluginPickDir(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string | null>("plugin_pick_dir");
+    return callBackend<string | null>("plugin_pick_dir");
   },
 
   async pluginPublishPrepare(
@@ -2343,7 +2383,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中使用一键打包与发布功能。");
     }
-    return invoke<PreparedPublishPackage>("plugin_publish_prepare", {
+    return callBackend<PreparedPublishPackage>("plugin_publish_prepare", {
       sourcePath,
       isDir,
     });
@@ -2351,21 +2391,21 @@ export const tauriBridge = {
 
   async pluginPublishExportUop(stagingId: string): Promise<string | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string | null>("plugin_publish_export_uop", { stagingId });
+    return callBackend<string | null>("plugin_publish_export_uop", { stagingId });
   },
 
   async pluginPublishGithubTokenStatus(verify = false): Promise<GithubTokenStatus> {
     if (!isTauriRuntime()) {
       return { hasToken: false, login: null, avatarUrl: null };
     }
-    return invoke<GithubTokenStatus>("plugin_publish_github_token_status", { verify });
+    return callBackend<GithubTokenStatus>("plugin_publish_github_token_status", { verify });
   },
 
   async pluginPublishSetGithubToken(token: string): Promise<GithubTokenStatus> {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中保存 GitHub Token。");
     }
-    return invoke<GithubTokenStatus>("plugin_publish_set_github_token", { token });
+    return callBackend<GithubTokenStatus>("plugin_publish_set_github_token", { token });
   },
 
   async pluginPublishViaGateway(
@@ -2375,7 +2415,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中提交发布。");
     }
-    return invoke<PublishSubmitResult>("plugin_publish_via_gateway", {
+    return callBackend<PublishSubmitResult>("plugin_publish_via_gateway", {
       gatewayUrl,
       meta,
     });
@@ -2388,7 +2428,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中提交发布。");
     }
-    return invoke<PublishSubmitResult>("plugin_publish_via_github", {
+    return callBackend<PublishSubmitResult>("plugin_publish_via_github", {
       meta,
       targetRepo: targetRepo ?? null,
     });
@@ -2396,7 +2436,7 @@ export const tauriBridge = {
 
   async pluginPickSkillMdFile(): Promise<string | null> {
     if (isTauriRuntime()) {
-      return invoke<string | null>("plugin_pick_skill_md_file");
+      return callBackend<string | null>("plugin_pick_skill_md_file");
     }
     const handles = await openBrowserFilePicker({ extensions: [".md"], multiple: false });
     return handles[0]?.name ?? null;
@@ -2406,7 +2446,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持直接导入 SKILL.md 文件，请在客户端中操作。");
     }
-    return invoke<PluginInstallPreview>("plugin_install_skill_md", { filePath });
+    return callBackend<PluginInstallPreview>("plugin_install_skill_md", { filePath });
   },
 
   async pluginInstallSkillMdBytes(
@@ -2440,7 +2480,7 @@ export const tauriBridge = {
       };
     }
     const base64Data = uint8ArrayToBase64(bytes);
-    return invoke<PluginInstallPreview>("plugin_install_skill_md_bytes", {
+    return callBackend<PluginInstallPreview>("plugin_install_skill_md_bytes", {
       fileName,
       base64Data,
     });
@@ -2452,7 +2492,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中创建并发布 AI Skill 包。");
     }
-    return invoke<PreparedPublishPackage>("plugin_publish_prepare_skill", { draft });
+    return callBackend<PreparedPublishPackage>("plugin_publish_prepare_skill", { draft });
   },
 
   async pluginPublishPrepareTheme(
@@ -2461,14 +2501,14 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中创建并发布外观主题包。");
     }
-    return invoke<PreparedPublishPackage>("plugin_publish_prepare_theme", { draft });
+    return callBackend<PreparedPublishPackage>("plugin_publish_prepare_theme", { draft });
   },
 
   async pluginPublishListManaged(): Promise<ManagedPublishedPlugin[]> {
     if (!isTauriRuntime()) {
       return [];
     }
-    return invoke<ManagedPublishedPlugin[]>("plugin_publish_list_managed");
+    return callBackend<ManagedPublishedPlugin[]>("plugin_publish_list_managed");
   },
 
   async pluginPublishUnpublish(
@@ -2479,7 +2519,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("请在桌面客户端中执行下架操作。");
     }
-    return invoke<UnpublishResult>("plugin_publish_unpublish", {
+    return callBackend<UnpublishResult>("plugin_publish_unpublish", {
       gatewayUrl,
       pluginId,
       reason,
@@ -2490,7 +2530,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       return [];
     }
-    return invoke<SubmissionStatusItem[]>("plugin_publish_fetch_statuses", {
+    return callBackend<SubmissionStatusItem[]>("plugin_publish_fetch_statuses", {
       gatewayUrl,
     });
   },
@@ -2502,7 +2542,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<WithdrawSubmissionResult>("plugin_publish_withdraw", {
+    return callBackend<WithdrawSubmissionResult>("plugin_publish_withdraw", {
       gatewayUrl,
       pluginId,
     });
@@ -2512,7 +2552,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       return { configured: false };
     }
-    return invoke<AdminTokenStatus>("plugin_admin_status");
+    return callBackend<AdminTokenStatus>("plugin_admin_status");
   },
 
   async pluginAdminSetToken(
@@ -2522,7 +2562,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<AdminTokenStatus>("plugin_admin_set_token", {
+    return callBackend<AdminTokenStatus>("plugin_admin_set_token", {
       gatewayUrl,
       token,
     });
@@ -2532,14 +2572,14 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<AdminTokenStatus>("plugin_admin_clear_token");
+    return callBackend<AdminTokenStatus>("plugin_admin_clear_token");
   },
 
   async pluginAdminListQueue(gatewayUrl: string): Promise<AdminModerationQueue> {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<AdminModerationQueue>("plugin_admin_list_queue", {
+    return callBackend<AdminModerationQueue>("plugin_admin_list_queue", {
       gatewayUrl,
     });
   },
@@ -2554,7 +2594,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<AdminModerateResult>("plugin_admin_moderate", {
+    return callBackend<AdminModerateResult>("plugin_admin_moderate", {
       gatewayUrl,
       pluginId,
       action,
@@ -2570,7 +2610,7 @@ export const tauriBridge = {
     payload?: Record<string, unknown>
   ): Promise<T> {
     if (isTauriRuntime()) {
-      return invoke<T>("plugin_market_api", {
+      return callBackend<T>("plugin_market_api", {
         gatewayBaseUrl,
         path,
         method,
@@ -2882,7 +2922,7 @@ export const tauriBridge = {
 
   async aiProviderFetchModels(request: FetchModelsRequest): Promise<FetchModelsResult> {
     if (isTauriRuntime()) {
-      return invoke<FetchModelsResult>("ai_provider_fetch_models", { request });
+      return callBackend<FetchModelsResult>("ai_provider_fetch_models", { request });
     }
     return browserFetchModels(request);
   },
@@ -2891,7 +2931,7 @@ export const tauriBridge = {
     request: TestConnectionRequest
   ): Promise<TestConnectionResult> {
     if (isTauriRuntime()) {
-      return invoke<TestConnectionResult>("ai_provider_test_connection", { request });
+      return callBackend<TestConnectionResult>("ai_provider_test_connection", { request });
     }
     return browserTestConnection(request);
   },
@@ -3066,16 +3106,21 @@ export const tauriBridge = {
       endpointPath: string;
       body: Record<string, unknown>;
     },
-    onChunk: (event: AiStreamEvent) => void
+    onChunk: (event: AiStreamEvent) => void,
+    signal?: AbortSignal
   ): Promise<void> {
-    if (!isTauriRuntime()) {
+    if (isCompatShellRuntime()) {
+      await compatStreamAi(args, onChunk, signal);
+      return;
+    }
+    if (!isNativeTauriRuntime()) {
       throw new Error("ai_stream_request requires Tauri runtime; use browser fetch transport.");
     }
     const channel = new Channel<AiStreamEvent>();
     channel.onmessage = (msg) => {
       onChunk(msg);
     };
-    await invoke<void>("ai_stream_request", {
+    await tauriInvoke<void>("ai_stream_request", {
       requestId: args.requestId,
       providerId: args.providerId,
       endpointPath: args.endpointPath,
@@ -3087,7 +3132,7 @@ export const tauriBridge = {
   async aiAbortRequest(requestId: string): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      await invoke<void>("ai_abort_request", { requestId });
+      await callBackend<void>("ai_abort_request", { requestId });
     } catch {
       // Ignore abort race
     }
@@ -3106,7 +3151,7 @@ export const tauriBridge = {
     if (!isTauriRuntime() || detectIsAndroid()) {
       return openBrowserFilePicker({ extensions, multiple });
     }
-    return invoke<OpenedFileHandle[]>("file_pick_and_register", {
+    return callBackend<OpenedFileHandle[]>("file_pick_and_register", {
       pluginId,
       extensions,
       multiple,
@@ -3121,9 +3166,10 @@ export const tauriBridge = {
       }
       return entry.data;
     }
-    return invoke<Uint8Array>("file_read_binary", { pluginId, handleId }).then((res) =>
-      res instanceof Uint8Array ? res : new Uint8Array(res as unknown as number[])
-    );
+    return callBackend<Uint8Array | number[]>("file_read_binary", {
+      pluginId,
+      handleId,
+    }).then((res) => (res instanceof Uint8Array ? res : new Uint8Array(res)));
   },
 
   async fileWriteBinary(
@@ -3150,7 +3196,7 @@ export const tauriBridge = {
     data: Uint8Array
   ): Promise<OpenedFileHandle | null> {
     if (isTauriRuntime() && !detectIsAndroid()) {
-      return invoke<OpenedFileHandle | null>("file_save_as", {
+      return callBackend<OpenedFileHandle | null>("file_save_as", {
         pluginId,
         defaultName,
         data: Array.from(data),
@@ -3169,7 +3215,7 @@ export const tauriBridge = {
 
   async fileReadImageDataUrl(path: string, maxBytes?: number): Promise<LocalImageFile> {
     if (isTauriRuntime()) {
-      return invoke<LocalImageFile>("file_read_image_data_url", {
+      return callBackend<LocalImageFile>("file_read_image_data_url", {
         path,
         maxBytes: maxBytes ?? null,
       });
@@ -3185,7 +3231,7 @@ export const tauriBridge = {
     maxBytes?: number
   ): Promise<LocalTextFile> {
     if (isTauriRuntime()) {
-      return invoke<LocalTextFile>("file_read_dropped_text", {
+      return callBackend<LocalTextFile>("file_read_dropped_text", {
         path,
         extensions: extensions ?? null,
         maxBytes: maxBytes ?? null,
@@ -3205,7 +3251,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<ExternalNoteFileInfo>("notes_prepare_external_file", {
+    return callBackend<ExternalNoteFileInfo>("notes_prepare_external_file", {
       noteId,
       title,
       content,
@@ -3220,7 +3266,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<ExternalNoteCheckResult>("notes_check_external_file", {
+    return callBackend<ExternalNoteCheckResult>("notes_check_external_file", {
       path,
       expectedSha256,
     });
@@ -3230,14 +3276,14 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<void>("file_reveal_in_explorer", { path });
+    return callBackend<void>("file_reveal_in_explorer", { path });
   },
 
   async fileOpenDefault(path: string): Promise<void> {
     if (!isTauriRuntime()) {
       throw new Error("此功能仅在桌面客户端可用");
     }
-    return invoke<void>("file_open_default", { path });
+    return callBackend<void>("file_open_default", { path });
   },
 
   async systemOpenExternalUrl(url: string): Promise<void> {
@@ -3246,7 +3292,7 @@ export const tauriBridge = {
       throw new Error("仅支持打开 http:// 或 https:// 外部链接");
     }
     if (isTauriRuntime()) {
-      return invoke<void>("system_open_external_url", { url: trimmed });
+      return callBackend<void>("system_open_external_url", { url: trimmed });
     }
     if (typeof window !== "undefined") {
       window.open(trimmed, "_blank", "noopener,noreferrer");
@@ -3254,9 +3300,9 @@ export const tauriBridge = {
   },
 
   async systemSetAndroidBars(backgroundColor: string, isDark: boolean): Promise<void> {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     try {
-      await invoke<void>("system_set_android_bars", {
+      await callBackend<void>("system_set_android_bars", {
         backgroundColor,
         isDark,
       });
@@ -3360,7 +3406,10 @@ export const tauriBridge = {
   async systemGetInfo(): Promise<SystemInfo> {
     const fallbackPlatform = detectClientPlatform();
     const fallbackDefaultDir = getBrowserDefaultDataDir(fallbackPlatform);
-    const fallbackSep = fallbackPlatform === "macos" ? "/" : "\\";
+    const fallbackSep =
+      fallbackPlatform === "macos" || (fallbackPlatform as string) === "linux"
+        ? "/"
+        : "\\";
     const simState = safeLsGet<SimulatedDataDirState>(BROWSER_DATA_DIR_KEY, {});
     const simActiveDir = simState.activeDataDir?.trim() || fallbackDefaultDir;
     const simIsCustom = simActiveDir !== fallbackDefaultDir;
@@ -3398,14 +3447,14 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       return;
     }
-    await invoke<void>("system_open_data_dir");
+    await callBackend<void>("system_open_data_dir");
   },
 
   async systemPickDirectory(): Promise<string | null> {
     if (!isTauriRuntime()) {
       return null;
     }
-    return invoke<string | null>("system_pick_directory");
+    return callBackend<string | null>("system_pick_directory");
   },
 
   async systemSetDataDir(
@@ -3427,7 +3476,7 @@ export const tauriBridge = {
         message: "浏览器预览模式已记录目标路径（桌面端将执行真实数据迁移并重启生效）",
       };
     }
-    return invoke<DataDirChangeResult>("system_set_data_dir", {
+    return callBackend<DataDirChangeResult>("system_set_data_dir", {
       newDir: trimmed,
       migrateData,
     });
@@ -3449,7 +3498,7 @@ export const tauriBridge = {
         message: "浏览器预览模式已记录恢复默认目录（桌面端将执行真实数据迁移并重启生效）",
       };
     }
-    return invoke<DataDirChangeResult>("system_reset_data_dir", {
+    return callBackend<DataDirChangeResult>("system_reset_data_dir", {
       migrateData,
     });
   },
@@ -3470,11 +3519,21 @@ export const tauriBridge = {
       }
       return;
     }
-    await invoke<void>("system_restart_app");
+    await callBackend<void>("system_restart_app");
+    if (isCompatShellRuntime()) {
+      shutdownCompatEventStream();
+      if (typeof window !== "undefined") {
+        try {
+          window.close();
+        } catch {
+          // Browser may block script-initiated window.close(); UI provides fallback hint
+        }
+      }
+    }
   },
 
   async windowMinimize(): Promise<void> {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     try {
       await getCurrentWindow().minimize();
     } catch {
@@ -3483,9 +3542,9 @@ export const tauriBridge = {
   },
 
   async windowToggleMaximize(): Promise<boolean> {
-    if (!isTauriRuntime()) return false;
+    if (!isNativeTauriRuntime()) return false;
     try {
-      return await invoke<boolean>("system_toggle_maximize");
+      return await callBackend<boolean>("system_toggle_maximize");
     } catch {
       try {
         const win = getCurrentWindow();
@@ -3498,7 +3557,7 @@ export const tauriBridge = {
   },
 
   async windowIsMaximized(): Promise<boolean> {
-    if (!isTauriRuntime()) return false;
+    if (!isNativeTauriRuntime()) return false;
     try {
       return await getCurrentWindow().isMaximized();
     } catch {
@@ -3507,11 +3566,20 @@ export const tauriBridge = {
   },
 
   async windowClose(): Promise<void> {
-    if (!isTauriRuntime()) return;
-    try {
-      await getCurrentWindow().close();
-    } catch {
-      // Ignore outside Tauri
+    if (isNativeTauriRuntime()) {
+      try {
+        await getCurrentWindow().close();
+      } catch {
+        // Ignore outside Tauri
+      }
+      return;
+    }
+    if (isCompatShellRuntime() && typeof window !== "undefined") {
+      try {
+        window.close();
+      } catch {
+        // Ignore if browser blocks window.close()
+      }
     }
   },
 
@@ -3527,7 +3595,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       return { ...DEFAULT_BROWSER_AUTOSTART };
     }
-    return invoke<AutostartState>("system_set_autostart", { enabled, minimized });
+    return callBackend<AutostartState>("system_set_autostart", { enabled, minimized });
   },
 
   async systemListFonts(): Promise<SystemFontInfo[]> {
@@ -3540,13 +3608,13 @@ export const tauriBridge = {
 
   async systemResetWindowState(): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke<void>("system_reset_window_state");
+    await callBackend<void>("system_reset_window_state");
   },
 
   async systemShowMainWindow(): Promise<void> {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     try {
-      await invoke<void>("system_show_main_window");
+      await callBackend<void>("system_show_main_window");
     } catch {
       // Ignore if backend command is unavailable
     }
@@ -3555,7 +3623,7 @@ export const tauriBridge = {
   async systemFocusMainWindow(): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      await invoke<void>("system_focus_main_window");
+      await callBackend<void>("system_focus_main_window");
     } catch {
       // Ignore if backend command is unavailable
     }
@@ -3573,7 +3641,7 @@ export const tauriBridge = {
       return;
     }
     try {
-      await invoke<void>("system_set_close_behavior", { behavior });
+      await callBackend<void>("system_set_close_behavior", { behavior });
     } catch {
       // Ignore if backend command is unavailable
     }
@@ -3586,7 +3654,7 @@ export const tauriBridge = {
   }): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      await invoke<void>("system_update_tray_labels", {
+      await callBackend<void>("system_update_tray_labels", {
         showLabel: labels.showLabel,
         settingsLabel: labels.settingsLabel,
         quitLabel: labels.quitLabel,
@@ -3603,7 +3671,7 @@ export const tauriBridge = {
     const safeFactor = Number.isFinite(factor)
       ? Math.max(0.5, Math.min(2.0, factor))
       : 1;
-    if (isTauriRuntime()) {
+    if (isNativeTauriRuntime()) {
       try {
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
         await getCurrentWebview().setZoom(safeFactor);
@@ -3644,7 +3712,7 @@ export const tauriBridge = {
 
   async syncSaveConfig(config: SyncConfigInput): Promise<SyncConfigView> {
     if (isTauriRuntime()) {
-      return invoke<SyncConfigView>("sync_save_config", { config });
+      return callBackend<SyncConfigView>("sync_save_config", { config });
     }
     const prev = loadBrowserSyncConfig();
     const hasWebdavPassword = config.clearWebdavPassword
@@ -3726,7 +3794,7 @@ export const tauriBridge = {
 
   async syncTestConnection(config?: SyncConfigInput): Promise<SyncTestResult> {
     if (isTauriRuntime()) {
-      return invoke<SyncTestResult>("sync_test_connection", { config: config ?? null });
+      return callBackend<SyncTestResult>("sync_test_connection", { config: config ?? null });
     }
     const stored = loadBrowserSyncConfig();
     const provider = config?.provider ?? stored.provider;
@@ -3809,7 +3877,7 @@ export const tauriBridge = {
 
   async syncRunNow(): Promise<SyncRunResult> {
     if (isTauriRuntime()) {
-      return invoke<SyncRunResult>("sync_run_now");
+      return callBackend<SyncRunResult>("sync_run_now");
     }
     const cfg = loadBrowserSyncConfig();
     const now = Date.now();
@@ -3887,7 +3955,7 @@ export const tauriBridge = {
 
   async aiPickContextFiles(maxChars?: number): Promise<LocalContextAttachment[]> {
     if (isTauriRuntime()) {
-      return invoke<LocalContextAttachment[]>("ai_pick_context_files", {
+      return callBackend<LocalContextAttachment[]>("ai_pick_context_files", {
         maxChars: maxChars ?? null,
       });
     }
@@ -3899,7 +3967,7 @@ export const tauriBridge = {
     maxChars?: number
   ): Promise<LocalContextAttachment | null> {
     if (isTauriRuntime()) {
-      return invoke<LocalContextAttachment | null>("ai_pick_context_folder", {
+      return callBackend<LocalContextAttachment | null>("ai_pick_context_folder", {
         maxFiles: maxFiles ?? null,
         maxChars: maxChars ?? null,
       });
@@ -3912,7 +3980,7 @@ export const tauriBridge = {
     maxChars?: number
   ): Promise<LocalContextAttachment> {
     if (isTauriRuntime()) {
-      return invoke<LocalContextAttachment>("ai_read_context_path", {
+      return callBackend<LocalContextAttachment>("ai_read_context_path", {
         path,
         maxChars: maxChars ?? null,
       });
@@ -3923,35 +3991,35 @@ export const tauriBridge = {
   },
 
   async overlayOpen(req: OverlayOpenRequest): Promise<string> {
-    if (!isTauriRuntime()) {
+    if (!isNativeTauriRuntime()) {
       throw new Error("当前平台不支持桌面透明置顶浮窗。");
     }
-    return invoke<string>("overlay_open", { req });
+    return callBackend<string>("overlay_open", { req });
   },
 
   async overlayGetMeta(label: string): Promise<OverlayWindowMeta | null> {
-    if (!isTauriRuntime()) return null;
-    return invoke<OverlayWindowMeta | null>("overlay_get_meta", { label });
+    if (!isNativeTauriRuntime()) return null;
+    return callBackend<OverlayWindowMeta | null>("overlay_get_meta", { label });
   },
 
   async overlayClose(pluginId: string, overlayId: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_close", { pluginId, overlayId });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_close", { pluginId, overlayId });
   },
 
   async overlayCloseAllForPlugin(pluginId: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_close_all_for_plugin", { pluginId });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_close_all_for_plugin", { pluginId });
   },
 
   async overlayCloseAll(): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_close_all");
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_close_all");
   },
 
   async overlayListForPlugin(pluginId: string): Promise<string[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<string[]>("overlay_list_for_plugin", { pluginId });
+    if (!isNativeTauriRuntime()) return [];
+    return callBackend<string[]>("overlay_list_for_plugin", { pluginId });
   },
 
   async overlaySetClickThrough(
@@ -3959,8 +4027,8 @@ export const tauriBridge = {
     overlayId: string,
     enabled: boolean
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_set_click_through", { pluginId, overlayId, enabled });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_set_click_through", { pluginId, overlayId, enabled });
   },
 
   async overlaySetHitRegions(
@@ -3968,8 +4036,8 @@ export const tauriBridge = {
     overlayId: string,
     regions: OverlayHitRegion[] | null
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_set_hit_regions", { pluginId, overlayId, regions });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_set_hit_regions", { pluginId, overlayId, regions });
   },
 
   async overlaySetAlwaysOnTop(
@@ -3977,8 +4045,8 @@ export const tauriBridge = {
     overlayId: string,
     enabled: boolean
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_set_always_on_top", { pluginId, overlayId, enabled });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_set_always_on_top", { pluginId, overlayId, enabled });
   },
 
   async overlaySetBounds(
@@ -3986,13 +4054,13 @@ export const tauriBridge = {
     overlayId: string,
     bounds: OverlayBoundsInput
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_set_bounds", { pluginId, overlayId, bounds });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_set_bounds", { pluginId, overlayId, bounds });
   },
 
   async overlayStartDragging(pluginId: string, overlayId: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_start_dragging", { pluginId, overlayId });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_start_dragging", { pluginId, overlayId });
   },
 
   async overlayUpdateParams(
@@ -4000,8 +4068,8 @@ export const tauriBridge = {
     overlayId: string,
     params: Record<string, unknown>
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_update_params", { pluginId, overlayId, params });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_update_params", { pluginId, overlayId, params });
   },
 
   async overlayBroadcastEvent(
@@ -4009,8 +4077,8 @@ export const tauriBridge = {
     payload: unknown,
     sourceWindow: string
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("overlay_broadcast_event", {
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("overlay_broadcast_event", {
       event,
       payload,
       sourceWindow,
@@ -4020,57 +4088,57 @@ export const tauriBridge = {
   async pluginWindowOpen(
     request: PluginWindowOpenRequest
   ): Promise<PluginWindowMeta> {
-    if (!isTauriRuntime()) {
-      throw new Error("当前平台不支持独立应用窗口（仅桌面端可用）。");
+    if (!isNativeTauriRuntime()) {
+      throw new Error("当前平台不支持独立应用窗口（仅原生桌面端可用）。");
     }
-    return invoke<PluginWindowMeta>("plugin_window_open", { request });
+    return callBackend<PluginWindowMeta>("plugin_window_open", { request });
   },
 
   async pluginWindowGetMeta(label: string): Promise<PluginWindowMeta | null> {
-    if (!isTauriRuntime()) return null;
-    return invoke<PluginWindowMeta | null>("plugin_window_get_meta", { label });
+    if (!isNativeTauriRuntime()) return null;
+    return callBackend<PluginWindowMeta | null>("plugin_window_get_meta", { label });
   },
 
   async pluginWindowShow(label: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("plugin_window_show", { label });
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("plugin_window_show", { label });
   },
 
   async pluginWindowFocus(pluginId: string): Promise<boolean> {
-    if (!isTauriRuntime()) return false;
-    return invoke<boolean>("plugin_window_focus", { pluginId });
+    if (!isNativeTauriRuntime()) return false;
+    return callBackend<boolean>("plugin_window_focus", { pluginId });
   },
 
   async pluginWindowClose(
     pluginId: string,
     dockBack?: boolean
   ): Promise<boolean> {
-    if (!isTauriRuntime()) return false;
-    return invoke<boolean>("plugin_window_close", {
+    if (!isNativeTauriRuntime()) return false;
+    return callBackend<boolean>("plugin_window_close", {
       pluginId,
       dockBack: dockBack ?? false,
     });
   },
 
   async pluginWindowList(): Promise<PluginWindowMeta[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<PluginWindowMeta[]>("plugin_window_list");
+    if (!isNativeTauriRuntime()) return [];
+    return callBackend<PluginWindowMeta[]>("plugin_window_list");
   },
 
   async pluginWindowSetAlwaysOnTop(
     label: string,
     alwaysOnTop: boolean
   ): Promise<boolean> {
-    if (!isTauriRuntime()) return false;
-    return invoke<boolean>("plugin_window_set_always_on_top", {
+    if (!isNativeTauriRuntime()) return false;
+    return callBackend<boolean>("plugin_window_set_always_on_top", {
       label,
       alwaysOnTop,
     });
   },
 
   async pluginWindowToggleMaximize(label: string): Promise<boolean> {
-    if (!isTauriRuntime()) return false;
-    return invoke<boolean>("plugin_window_toggle_maximize", { label });
+    if (!isNativeTauriRuntime()) return false;
+    return callBackend<boolean>("plugin_window_toggle_maximize", { label });
   },
 
   async pluginWindowBroadcastEvent(
@@ -4079,8 +4147,8 @@ export const tauriBridge = {
     sourceWindow?: string,
     pluginId?: string | null
   ): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("plugin_window_broadcast_event", {
+    if (!isNativeTauriRuntime()) return;
+    return callBackend<void>("plugin_window_broadcast_event", {
       event,
       payload: payload ?? null,
       sourceWindow: sourceWindow ?? "main",
@@ -4094,7 +4162,7 @@ export const tauriBridge = {
 
   async updaterGetInstallKind(): Promise<InstallKind> {
     if (!isTauriRuntime()) return "unknown";
-    return invoke<InstallKind>("updater_get_install_kind");
+    return callBackend<InstallKind>("updater_get_install_kind");
   },
 
   async updaterCheck(
@@ -4102,7 +4170,7 @@ export const tauriBridge = {
     customMirrorUrl?: string
   ): Promise<UpdateCheckResult> {
     if (isTauriRuntime()) {
-      return invoke<UpdateCheckResult>("updater_check", {
+      return callBackend<UpdateCheckResult>("updater_check", {
         channel: channel ?? "stable",
         customMirrorUrl: customMirrorUrl ?? null,
       });
@@ -4199,7 +4267,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持应用内下载更新，请前往 GitHub 发布页手动下载。");
     }
-    return invoke<UpdateDownloadResult>("updater_download", {
+    return callBackend<UpdateDownloadResult>("updater_download", {
       downloadId,
       downloadUrl,
       fileName,
@@ -4209,7 +4277,7 @@ export const tauriBridge = {
 
   async updaterCancelDownload(downloadId: string): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    return invoke<boolean>("updater_cancel_download", { downloadId });
+    return callBackend<boolean>("updater_cancel_download", { downloadId });
   },
 
   async updaterApplyUpdate(
@@ -4219,7 +4287,7 @@ export const tauriBridge = {
     if (!isTauriRuntime()) {
       throw new Error("浏览器预览模式不支持应用内安装更新。");
     }
-    return invoke<UpdateApplyResult>("updater_apply_update", {
+    return callBackend<UpdateApplyResult>("updater_apply_update", {
       filePath,
       installKind,
     });
@@ -4231,7 +4299,7 @@ export const tauriBridge = {
 
   async systemCollectDiagnosticLogs(maxLines = 200): Promise<DiagnosticLogsBundle> {
     if (isTauriRuntime()) {
-      return invoke<DiagnosticLogsBundle>("system_collect_diagnostic_logs", { maxLines });
+      return callBackend<DiagnosticLogsBundle>("system_collect_diagnostic_logs", { maxLines });
     }
     return {
       lines: [],
@@ -4247,7 +4315,7 @@ export const tauriBridge = {
     request: SubmitFeedbackRequest
   ): Promise<SubmitFeedbackResult> {
     if (isTauriRuntime()) {
-      return invoke<SubmitFeedbackResult>("system_submit_feedback", { request });
+      return callBackend<SubmitFeedbackResult>("system_submit_feedback", { request });
     }
     const baseUrl = (
       request.gatewayUrl || "https://market.universaloffice.cc"
@@ -4295,7 +4363,7 @@ export const tauriBridge = {
   async notificationGetPermissionStatus(): Promise<NotificationPermissionStatus> {
     if (isTauriRuntime()) {
       try {
-        return await invoke<NotificationPermissionStatus>(
+        return await callBackend<NotificationPermissionStatus>(
           "notification_get_permission_status"
         );
       } catch {
@@ -4317,7 +4385,7 @@ export const tauriBridge = {
   async notificationRequestPermission(): Promise<NotificationPermissionStatus> {
     if (isTauriRuntime()) {
       try {
-        return await invoke<NotificationPermissionStatus>(
+        return await callBackend<NotificationPermissionStatus>(
           "notification_request_permission"
         );
       } catch {
@@ -4344,7 +4412,7 @@ export const tauriBridge = {
 
   async notificationOpenExactAlarmSettings(): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke<void>("notification_open_exact_alarm_settings");
+    await callBackend<void>("notification_open_exact_alarm_settings");
   },
 
   async notificationSyncBatch(
@@ -4352,7 +4420,7 @@ export const tauriBridge = {
     reminders: LocalReminderInput[]
   ): Promise<NotificationSyncResult> {
     if (isTauriRuntime()) {
-      return invoke<NotificationSyncResult>("notification_sync_batch", {
+      return callBackend<NotificationSyncResult>("notification_sync_batch", {
         pluginId,
         reminders,
       });
@@ -4366,13 +4434,13 @@ export const tauriBridge = {
 
   async notificationCancelPlugin(pluginId: string): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke<void>("notification_cancel_plugin", { pluginId });
+    await callBackend<void>("notification_cancel_plugin", { pluginId });
   },
 
   async notificationConsumeLaunchTarget(): Promise<NotificationLaunchTarget | null> {
     if (!isTauriRuntime()) return null;
     try {
-      return await invoke<NotificationLaunchTarget | null>(
+      return await callBackend<NotificationLaunchTarget | null>(
         "notification_consume_launch_target"
       );
     } catch {

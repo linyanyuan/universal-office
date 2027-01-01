@@ -1,0 +1,40 @@
+[package]
+name = "office-compat-shell"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Universal Office lightweight single-binary compat shell for Windows 7 SP1 and legacy UOS/Linux"
+
+[features]
+default = []
+win7-thunk = ["dep:thunk-rs"]
+
+[build-dependencies]
+# Reserved for cross-platform build configuration
+
+[target.'cfg(windows)'.build-dependencies]
+thunk-rs = { version = "0.3", optional = true, default-features = false, features = ["win7", "lib"] }
+
+[dependencies]
+office-core = { path = "../../crates/office-core" }
+axum = { version = "0.7", features = ["json", "macros", "query"] }
+tokio = { workspace = true }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+mime_guess = "2"
+rand = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+url = { workspace = true }
+dirs = { workspace = true }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+tempfile = "3"

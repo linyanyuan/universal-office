@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import type {
   Disposable,
   HostContext,
@@ -36,6 +35,12 @@ import {
 } from "@/runtime/shortcutRegistry";
 import { resolveUpluginUrl } from "@/runtime/upluginUrl";
 import {
+  ensureCompatAuth,
+  listenHostEvent,
+} from "@/services/compatTransport";
+import {
+  isCompatShellRuntime,
+  isNativeTauriRuntime,
   isTauriRuntime,
   tauriBridge,
   type PluginWindowMeta,
@@ -195,6 +200,7 @@ function DetachedTitleBar({
   onClose: () => void;
 }) {
   const { t } = useT();
+  const showNativeWindowControls = isNativeTauriRuntime();
   void label;
 
   return (
@@ -233,31 +239,33 @@ function DetachedTitleBar({
           <RotateCw className={`w-3.5 h-3.5 ${reloading ? "animate-spin" : ""}`} />
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleAlwaysOnTop}
-          title={
-            alwaysOnTop
-              ? t("detachedWindow.cancelAlwaysOnTop")
-              : t("detachedWindow.alwaysOnTop")
-          }
-          aria-label={
-            alwaysOnTop
-              ? t("detachedWindow.cancelAlwaysOnTop")
-              : t("detachedWindow.alwaysOnTop")
-          }
-          className={`w-7 h-7 flex items-center justify-center rounded-[6px] transition-colors ${
-            alwaysOnTop
-              ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary ring-1 ring-inset ring-office-blue/25 dark:ring-dark-primary/35"
-              : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-light-on-surface dark:hover:text-dark-on-surface"
-          }`}
-        >
-          {alwaysOnTop ? (
-            <PinOff className="w-3.5 h-3.5" />
-          ) : (
-            <Pin className="w-3.5 h-3.5" />
-          )}
-        </button>
+        {showNativeWindowControls && (
+          <button
+            type="button"
+            onClick={onToggleAlwaysOnTop}
+            title={
+              alwaysOnTop
+                ? t("detachedWindow.cancelAlwaysOnTop")
+                : t("detachedWindow.alwaysOnTop")
+            }
+            aria-label={
+              alwaysOnTop
+                ? t("detachedWindow.cancelAlwaysOnTop")
+                : t("detachedWindow.alwaysOnTop")
+            }
+            className={`w-7 h-7 flex items-center justify-center rounded-[6px] transition-colors ${
+              alwaysOnTop
+                ? "bg-light-secondary-container dark:bg-dark-secondary-container text-office-blue dark:text-dark-primary ring-1 ring-inset ring-office-blue/25 dark:ring-dark-primary/35"
+                : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-light-on-surface dark:hover:text-dark-on-surface"
+            }`}
+          >
+            {alwaysOnTop ? (
+              <PinOff className="w-3.5 h-3.5" />
+            ) : (
+              <Pin className="w-3.5 h-3.5" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -270,41 +278,45 @@ function DetachedTitleBar({
           <span className="hidden sm:inline">{t("detachedWindow.dockBack")}</span>
         </button>
 
-        <div className="h-4 w-px bg-light-outline-variant dark:bg-dark-outline-variant mx-0.5 shrink-0" />
+        {showNativeWindowControls && (
+          <>
+            <div className="h-4 w-px bg-light-outline-variant dark:bg-dark-outline-variant mx-0.5 shrink-0" />
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={onMinimize}
-            title={t("titlebar.minimize")}
-            aria-label={t("titlebar.minimize")}
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleMaximize}
-            title={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
-            aria-label={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
-          >
-            {maximized ? (
-              <Copy className="w-3 h-3" />
-            ) : (
-              <Square className="w-3 h-3" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            title={t("titlebar.closeWindow")}
-            aria-label={t("titlebar.closeWindow")}
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error hover:text-white transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={onMinimize}
+                title={t("titlebar.minimize")}
+                aria-label={t("titlebar.minimize")}
+                className="w-7 h-7 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleMaximize}
+                title={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
+                aria-label={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
+                className="w-7 h-7 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+              >
+                {maximized ? (
+                  <Copy className="w-3 h-3" />
+                ) : (
+                  <Square className="w-3 h-3" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                title={t("titlebar.closeWindow")}
+                aria-label={t("titlebar.closeWindow")}
+                className="w-7 h-7 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error hover:text-white transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </header>
   );
@@ -415,6 +427,9 @@ export function DetachedPluginApp() {
           closed = await tauriBridge
             .pluginWindowClose(targetPluginId, dockBack)
             .catch(() => false);
+        }
+        if (!closed && isCompatShellRuntime() && typeof window !== "undefined") {
+          window.close();
         }
         if (!closed) {
           closingRef.current = false;
@@ -672,7 +687,7 @@ export function DetachedPluginApp() {
 
   // Zero-flash reveal once first frame paints
   useEffect(() => {
-    if (!isTauriRuntime() || !label) return;
+    if (!isNativeTauriRuntime() || !label) return;
     let revealed = false;
     let raf1 = 0;
     let raf2 = 0;
@@ -886,7 +901,7 @@ export function DetachedPluginApp() {
 
   // Track window maximized state
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     let active = true;
     const syncMaximized = () => {
       void tauriBridge.windowIsMaximized().then((value) => {
@@ -947,7 +962,7 @@ export function DetachedPluginApp() {
 
   // Forward Tauri 2 native file drag-and-drop events to local plugin bus
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
     let activePaths: string[] = [];
@@ -1013,7 +1028,7 @@ export function DetachedPluginApp() {
 
   // Graceful close-request hook (intercepts OS close / Alt+F4 to flush deactivate before destroy)
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     let disposed = false;
     let unlistenClose: (() => void) | null = null;
 
@@ -1055,6 +1070,9 @@ export function DetachedPluginApp() {
 
     void (async () => {
       try {
+        if (isCompatShellRuntime()) {
+          await ensureCompatAuth();
+        }
         await useSettingsStore.getState().init({ secondaryWindow: true });
         if (disposed) return;
 
@@ -1080,14 +1098,14 @@ export function DetachedPluginApp() {
           setWindowIcon(fetchedMeta.icon);
         }
 
-        const unlistenWindowEvt = await listen<{
+        const unlistenWindowEvt = await listenHostEvent<{
           event: string;
           payload: unknown;
           sourceWindow: string;
           pluginId?: string | null;
-        }>("uoffice:plugin-window-event", (evt) => {
+        }>("uoffice:plugin-window-event", (evtPayload) => {
           if (disposed) return;
-          const { event, payload, sourceWindow, pluginId: targetPid } = evt.payload;
+          const { event, payload, sourceWindow, pluginId: targetPid } = evtPayload;
           if (sourceWindow === label) return;
           if (targetPid && targetPid !== fetchedMeta.pluginId) return;
 
@@ -1135,14 +1153,14 @@ export function DetachedPluginApp() {
         }
         unlistenFns.push(unlistenWindowEvt);
 
-        const unlistenOverlayEvt = await listen<{
+        const unlistenOverlayEvt = await listenHostEvent<{
           event: string;
           payload: unknown;
           sourceWindow: string;
           pluginId?: string | null;
-        }>("uoffice:overlay-event", (evt) => {
+        }>("uoffice:overlay-event", (evtPayload) => {
           if (disposed) return;
-          const { event, payload, sourceWindow, pluginId: targetPid } = evt.payload;
+          const { event, payload, sourceWindow, pluginId: targetPid } = evtPayload;
           if (sourceWindow === label) return;
           if (targetPid && targetPid !== fetchedMeta.pluginId) return;
           emitLocal(event, payload);
@@ -1153,13 +1171,13 @@ export function DetachedPluginApp() {
         }
         unlistenFns.push(unlistenOverlayEvt);
 
-        const unlistenOverlayClosed = await listen<{
+        const unlistenOverlayClosed = await listenHostEvent<{
           label: string;
           pluginId: string;
           overlayId: string;
-        }>("uoffice:overlay-closed", (evt) => {
+        }>("uoffice:overlay-closed", (evtPayload) => {
           if (disposed) return;
-          emitLocal("overlay:closed", evt.payload);
+          emitLocal("overlay:closed", evtPayload);
         });
         if (disposed) {
           unlistenOverlayClosed();
@@ -1193,7 +1211,7 @@ export function DetachedPluginApp() {
   }, [label]);
 
   const handleToggleAlwaysOnTop = async () => {
-    if (!label || !isTauriRuntime()) return;
+    if (!label || !isNativeTauriRuntime()) return;
     const next = !alwaysOnTop;
     const applied = await tauriBridge
       .pluginWindowSetAlwaysOnTop(label, next)
@@ -1202,7 +1220,7 @@ export function DetachedPluginApp() {
   };
 
   const handleMinimize = async () => {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       await getCurrentWindow().minimize();
@@ -1212,7 +1230,7 @@ export function DetachedPluginApp() {
   };
 
   const handleToggleMaximize = async () => {
-    if (!label || !isTauriRuntime()) return;
+    if (!label || !isNativeTauriRuntime()) return;
     const next = await tauriBridge
       .pluginWindowToggleMaximize(label)
       .catch(() => maximized);

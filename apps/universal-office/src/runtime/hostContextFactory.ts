@@ -19,7 +19,12 @@ import type {
   ThemeMode,
 } from "@uoffice/plugin-sdk";
 import { resolveUpluginUrl } from "@/runtime/upluginUrl";
-import { detectClientPlatform, isTauriRuntime, tauriBridge } from "@/services/tauriBridge";
+import {
+  detectClientPlatform,
+  isNativeTauriRuntime,
+  isTauriRuntime,
+  tauriBridge,
+} from "@/services/tauriBridge";
 
 export interface HostContextCallbacks {
   getTheme(): ThemeMode;
@@ -159,7 +164,7 @@ export function createHostContext(
   const permissions = manifest.permissions ?? [];
   const platform = detectClientPlatform();
   const windowLabel = options?.windowLabel ?? "main";
-  const overlaySupported = isTauriRuntime() && platform !== "android";
+  const overlaySupported = isNativeTauriRuntime() && platform !== "android";
 
   return {
     pluginId,
@@ -516,7 +521,7 @@ export function createHostContext(
     },
 
     notifications: {
-      supported: isTauriRuntime() && platform === "android",
+      supported: isNativeTauriRuntime() && platform === "android",
       async getPermissionStatus(): Promise<NotificationPermissionStatus> {
         assertPermission(
           pluginId,

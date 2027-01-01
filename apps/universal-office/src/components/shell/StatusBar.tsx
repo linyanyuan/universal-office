@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { useT, type I18nKey } from "@/i18n";
+import { isCompatShellRuntime } from "@/services/tauriBridge";
 import { useAiStore } from "@/stores/aiStore";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -131,7 +132,11 @@ export function StatusBar() {
         <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-success" />
           <span>
-            {systemInfo.runtime === "tauri"
+            {isCompatShellRuntime()
+              ? locale === "en-US"
+                ? "Compat Desktop Shell"
+                : "兼容桌面壳"
+              : systemInfo.runtime === "tauri"
               ? t("statusbar.tauriReady")
               : t("statusbar.localReady")}
           </span>

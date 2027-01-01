@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { getCurrentLocale, translate } from "@/i18n";
+import { listenHostEvent } from "@/services/compatTransport";
 import {
   isTauriRuntime,
   tauriBridge,
@@ -116,39 +117,37 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     ) {
       listenerState = "attaching";
       const epoch = ++listenerEpoch;
-      void import("@tauri-apps/api/event")
-        .then(async ({ listen }) => {
-          const unlisten = await listen<UpdateDownloadProgress>(
-            PROGRESS_EVENT_NAME,
-            (evt) => {
-              const payload = evt.payload;
-              if (!payload) return;
-              const state = get();
-              if (!state.downloadId || payload.downloadId !== state.downloadId) {
-                return;
-              }
-              if (payload.phase === "downloading") {
-                set({ status: "downloading", progress: payload, error: null });
-              } else if (payload.phase === "verifying") {
-                set({ status: "verifying", progress: payload, error: null });
-              } else if (payload.phase === "ready") {
-                set({ progress: payload });
-              } else if (payload.phase === "cancelled") {
-                set({
-                  status: state.checkResult?.hasUpdate ? "available" : "idle",
-                  progress: null,
-                  downloadId: null,
-                  error: null,
-                });
-              } else if (payload.phase === "error") {
-                set({
-                  status: "error",
-                  progress: payload,
-                  error: payload.message || state.error,
-                });
-              }
-            }
-          );
+      void listenHostEvent<UpdateDownloadProgress>(
+        PROGRESS_EVENT_NAME,
+        (payload) => {
+          if (!payload) return;
+          const state = get();
+          if (!state.downloadId || payload.downloadId !== state.downloadId) {
+            return;
+          }
+          if (payload.phase === "downloading") {
+            set({ status: "downloading", progress: payload, error: null });
+          } else if (payload.phase === "verifying") {
+            set({ status: "verifying", progress: payload, error: null });
+          } else if (payload.phase === "ready") {
+            set({ progress: payload });
+          } else if (payload.phase === "cancelled") {
+            set({
+              status: state.checkResult?.hasUpdate ? "available" : "idle",
+              progress: null,
+              downloadId: null,
+              error: null,
+            });
+          } else if (payload.phase === "error") {
+            set({
+              status: "error",
+              progress: payload,
+              error: payload.message || state.error,
+            });
+          }
+        }
+      )
+        .then((unlisten) => {
           if (listenerRefCount === 0 || epoch !== listenerEpoch) {
             unlisten();
           } else {

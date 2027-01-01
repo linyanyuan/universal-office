@@ -1,6 +1,6 @@
 import { getCurrentLocale, translate } from "@/i18n";
 import { pluginRuntime } from "@/runtime/pluginRuntime";
-import { isTauriRuntime, tauriBridge } from "@/services/tauriBridge";
+import { isNativeTauriRuntime, tauriBridge } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -40,7 +40,7 @@ export async function detachPluginToWindow(
     params?: Record<string, unknown>;
   }
 ): Promise<void> {
-  if (!isTauriRuntime()) {
+  if (!isNativeTauriRuntime()) {
     useWorkspaceStore
       .getState()
       .addToast(
@@ -145,7 +145,7 @@ export async function detachPluginToWindow(
 export async function focusDetachedPluginWindow(
   pluginId: string
 ): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
+  if (!isNativeTauriRuntime()) return false;
   const pendingFlight = inFlightDetach.get(pluginId);
   if (pendingFlight) {
     await pendingFlight;
@@ -188,7 +188,7 @@ export async function focusDetachedPluginWindow(
  * Falls back to forcing pluginWindowClose(pluginId, true) if the window is unresponsive.
  */
 export async function dockBackPluginWindow(pluginId: string): Promise<void> {
-  if (!isTauriRuntime()) return;
+  if (!isNativeTauriRuntime()) return;
   const pendingFlight = inFlightDetach.get(pluginId);
   if (pendingFlight) {
     await pendingFlight;
@@ -223,7 +223,7 @@ export async function dispatchPluginEventOrForward(
   payload?: unknown,
   options?: { focusIfDetached?: boolean }
 ): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
+  if (!isNativeTauriRuntime()) return false;
   const pendingFlight = inFlightDetach.get(pluginId);
   if (pendingFlight) {
     await pendingFlight;
@@ -251,7 +251,7 @@ export async function reloadPluginEverywhere(pluginId: string): Promise<void> {
   const detached = useWorkspaceStore.getState().detachedPlugins[pluginId];
   const displayName = entry?.manifest.name ?? detached?.title ?? pluginId;
 
-  if (detached && isTauriRuntime()) {
+  if (detached && isNativeTauriRuntime()) {
     try {
       await tauriBridge.pluginWindowBroadcastEvent(
         "host:plugin-window-reload",

@@ -56,6 +56,7 @@ import {
 } from "@/runtime/pluginRuntime";
 import { isSafeColorLiteral } from "@/runtime/themeLoader";
 import {
+  isNativeTauriRuntime,
   tauriBridge,
   type PluginInstallPreview,
   type PreparedPublishPackage,
@@ -708,15 +709,10 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
     }
   };
 
-  const handleUopFileInputChange = async (
-    e: React.ChangeEvent<HTMLInputElement>
+  const openPreviewFromUopFileObject = async (
+    file: File,
+    mode: "import" | "dev-test" = "import"
   ) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    const mode = pendingFileInputModeRef.current;
-    pendingFileInputModeRef.current = "import";
-
     if (!file.name.toLowerCase().endsWith(".uop")) {
       addToast(t("marketplace.invalidUopExt"), "warning");
       return;
@@ -758,12 +754,18 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
     }
   };
 
-  const handleSkillMdFileInputChange = async (
+  const handleUopFileInputChange = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    const mode = pendingFileInputModeRef.current;
+    pendingFileInputModeRef.current = "import";
+    await openPreviewFromUopFileObject(file, mode);
+  };
+
+  const openPreviewFromSkillMdFileObject = async (file: File) => {
     const lower = file.name.toLowerCase();
     if (!lower.endsWith(".md") && !lower.endsWith(".markdown")) {
       addToast(t("marketplace.invalidSkillMdExt"), "warning");
@@ -794,6 +796,15 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleSkillMdFileInputChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await openPreviewFromSkillMdFileObject(file);
   };
 
   const openPreviewFromSkillMdFile = async (filePath: string) => {
@@ -1791,18 +1802,41 @@ export function PluginCenter({ isActive = true }: { isActive?: boolean }) {
         const uop = files.find((f) => f.name.toLowerCase().endsWith(".uop"));
         if (uop) {
           e.preventDefault();
+          const nativePath = (uop as File & { path?: string }).path;
+          const hasNativePath =
+            isNativeTauriRuntime() &&
+            typeof nativePath === "string" &&
+            nativePath.trim().length > 0;
           if (activeNav === "dev") {
             setDevTestTab("uop");
-            void openDevTestFromLocalUop(uop.name);
+            if (hasNativePath) {
+              void openDevTestFromLocalUop(nativePath);
+            } else {
+              void openPreviewFromUopFileObject(uop, "dev-test");
+            }
+          } else if (hasNativePath) {
+            void openPreviewFromLocalFile(nativePath);
           } else {
-            void openPreviewFromLocalFile(uop.name);
+            void openPreviewFromUopFileObject(uop, "import");
           }
           return;
         }
-        const md = files.find((f) => f.name.toLowerCase().endsWith(".md"));
+        const md = files.find((f) => {
+          const lower = f.name.toLowerCase();
+          return lower.endsWith(".md") || lower.endsWith(".markdown");
+        });
         if (md) {
           e.preventDefault();
-          void openPreviewFromSkillMdFile(md.name);
+          const nativePath = (md as File & { path?: string }).path;
+          const hasNativePath =
+            isNativeTauriRuntime() &&
+            typeof nativePath === "string" &&
+            nativePath.trim().length > 0;
+          if (hasNativePath) {
+            void openPreviewFromSkillMdFile(nativePath);
+          } else {
+            void openPreviewFromSkillMdFileObject(md);
+          }
         }
       }}
       className={`flex-1 min-w-0 flex overflow-hidden relative ${

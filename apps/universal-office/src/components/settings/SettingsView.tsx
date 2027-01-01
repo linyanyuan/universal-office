@@ -55,14 +55,15 @@ import { SyncSettingsSection } from "@/components/settings/SyncSettingsSection";
 import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey } from "@/i18n";
 import { isCliProtocol, previewResolvedEndpoints } from "@/runtime/providerPresets";
-import type {
-  AiProtocol,
-  AiProviderView,
-  CliLoginLaunchResult,
-  CliProviderStatus,
-  FetchedModelInfo,
-  LocalProviderDiscovery,
-  TestConnectionResult,
+import {
+  isCompatShellRuntime,
+  type AiProtocol,
+  type AiProviderView,
+  type CliLoginLaunchResult,
+  type CliProviderStatus,
+  type FetchedModelInfo,
+  type LocalProviderDiscovery,
+  type TestConnectionResult,
 } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -1487,6 +1488,17 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
     setRestartingApp(true);
     try {
       await restartApp();
+      if (isCompatShellRuntime()) {
+        window.setTimeout(() => {
+          setRestartingApp(false);
+          addToast(
+            locale === "en-US"
+              ? "The new window has started. You can close this page."
+              : "新窗口已启动，可关闭当前页面",
+            "info"
+          );
+        }, 2000);
+      }
     } catch (err) {
       setRestartingApp(false);
       addToast(
@@ -3554,8 +3566,13 @@ export function SettingsView({ isActive = true }: { isActive?: boolean }) {
                 <div className="pt-3.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-outline dark:text-dark-outline font-mono">
                   <span>
                     {t("settings.storage.runtimeLabel", {
-                      runtime:
-                        systemInfo.runtime === "tauri" ? "Tauri 2 Native" : "Web Preview",
+                      runtime: isCompatShellRuntime()
+                        ? locale === "en-US"
+                          ? "Compat Desktop Shell"
+                          : "兼容桌面壳"
+                        : systemInfo.runtime === "tauri"
+                        ? "Tauri 2 Native"
+                        : "Web Preview",
                     })}
                   </span>
                   <span>

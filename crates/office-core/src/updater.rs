@@ -69,10 +69,12 @@ impl UpdateChannel {
 #[serde(rename_all = "snake_case")]
 pub enum InstallKind {
     WindowsPortable,
+    WindowsWin7Portable,
     WindowsInstaller,
     MacosDmg,
     LinuxAppImage,
     LinuxPackage,
+    LinuxCompatPortable,
     AndroidApk,
     Unknown,
 }
@@ -702,14 +704,38 @@ try {
             } catch {}
         }
     }
-    if (-not [string]::IsNullOrEmpty($PSCommandPath) -and [System.IO.File]::Exists($PSCommandPath)) {
-        try { [System.IO.File]::Delete($PSCommandPath) } catch {}
+    $scriptSelf = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
+    if (-not [string]::IsNullOrEmpty($scriptSelf) -and [System.IO.File]::Exists($scriptSelf)) {
+        try { [System.IO.File]::Delete($scriptSelf) } catch {}
     }
 }
 
 if ($exitCode -ne 0) {
     exit $exitCode
 }
+"#;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const LINUX_COMPAT_RESTART_SCRIPT: &str = r#"
+i=0
+while [ "$i" -lt 50 ] && kill -0 "$1" 2>/dev/null; do
+    sleep 0.2 || sleep 1
+    i=$((i + 1))
+done
+sleep 0.4 || sleep 1
+if [ -x "$2" ]; then
+    if command -v nohup >/dev/null 2>&1; then
+        nohup "$2" >/dev/null 2>&1 </dev/null &
+    else
+        "$2" >/dev/null 2>&1 </dev/null &
+    fi
+    if [ -n "$3" ] && [ -f "$3" ]; then
+        rm -f -- "$3" 2>/dev/null || true
+    fi
+    if [ -n "$4" ] && [ -f "$4" ]; then
+        rm -f -- "$4" 2>/dev/null || true
+    fi
+fi
 "#;
 
 #[cfg(any(target_os = "windows", test))]
@@ -735,6 +761,15 @@ fn validate_windows_arg_path(path: &Path) -> AppResult<()> {
 // InstallKind Detection & Asset Matching
 // -----------------------------------------------------------------------------
 
+pub(crate) fn parse_compat_shell_kind_override(raw: Option<&str>) -> Option<InstallKind> {
+    let val = raw?.trim().to_ascii_lowercase();
+    match val.as_str() {
+        "win7_portable" | "windows_win7_portable" => Some(InstallKind::WindowsWin7Portable),
+        "linux_compat" | "linux_compat_portable" => Some(InstallKind::LinuxCompatPortable),
+        _ => None,
+    }
+}
+
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn classify_windows_install(
     exe_path: &Path,
@@ -743,6 +778,12 @@ pub(crate) fn classify_windows_install(
     has_uninstall_exe: bool,
     parent_writable: bool,
 ) -> InstallKind {
+    if let Some(file_name) = exe_path.file_name().and_then(|n| n.to_str()) {
+        let name_lower = file_name.to_ascii_lowercase();
+        if name_lower.contains("win7") || name_lower.contains("compat") {
+            return InstallKind::WindowsWin7Portable;
+        }
+    }
     if has_uninstall_exe {
         return InstallKind::WindowsInstaller;
     }
@@ -765,7 +806,26 @@ pub(crate) fn classify_windows_install(
     InstallKind::WindowsPortable
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn classify_linux_install(
+    exe_path: Option<&Path>,
+    has_appimage_env: bool,
+) -> InstallKind {
+    if has_appimage_env {
+        return InstallKind::LinuxAppImage;
+    }
+    if let Some(file_name) = exe_path
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+    {
+        if file_name.to_ascii_lowercase().contains("compat") {
+            return InstallKind::LinuxCompatPortable;
+        }
+    }
+    InstallKind::LinuxPackage
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn is_dir_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".uoffice-update-probe-{}.tmp", std::process::id()));
     match fs::OpenOptions::new()
@@ -781,7 +841,39 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
+fn current_exe_dir_is_writable() -> bool {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        std::env::current_exe()
+            .ok()
+            .map(|p| canonical_display_path(&p))
+            .and_then(|p| p.parent().map(is_dir_writable))
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        true
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn ensure_windows_portable_dir_writable(current_exe: &Path) -> AppResult<()> {
+    let writable = current_exe.parent().map(is_dir_writable).unwrap_or(false);
+    if !writable {
+        return Err(AppError::PermissionDenied(
+            "当前程序所在目录无写入权限，无法应用便携版自更新；请将程序移动到用户可写目录后重试，或手动下载新版替换。".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn detect_install_kind() -> InstallKind {
+    if let Some(override_kind) =
+        parse_compat_shell_kind_override(std::env::var("UOFFICE_COMPAT_SHELL_KIND").ok().as_deref())
+    {
+        return override_kind;
+    }
+
     #[cfg(target_os = "windows")]
     {
         let Ok(exe_raw) = std::env::current_exe() else {
@@ -815,14 +907,13 @@ pub fn detect_install_kind() -> InstallKind {
 
     #[cfg(target_os = "linux")]
     {
-        if std::env::var_os("APPIMAGE")
+        let has_appimage = std::env::var_os("APPIMAGE")
             .filter(|v| !v.is_empty())
-            .is_some()
-        {
-            InstallKind::LinuxAppImage
-        } else {
-            InstallKind::LinuxPackage
-        }
+            .is_some();
+        let exe_path = std::env::current_exe()
+            .ok()
+            .map(|p| canonical_display_path(&p));
+        classify_linux_install(exe_path.as_deref(), has_appimage)
     }
 
     #[cfg(target_os = "android")]
@@ -849,8 +940,11 @@ fn asset_matches_arch(name_lower: &str, arch: &str) -> bool {
                 || name_lower.contains("amd64"))
                 && !name_lower.contains("arm64")
                 && !name_lower.contains("aarch64")
+                && !name_lower.contains("loongarch64")
+                && !name_lower.contains("loong64")
         }
         "aarch64" => name_lower.contains("aarch64") || name_lower.contains("arm64"),
+        "loongarch64" => name_lower.contains("loongarch64") || name_lower.contains("loong64"),
         "x86" => {
             (name_lower.contains("x86") || name_lower.contains("i686") || name_lower.contains("ia32"))
                 && !name_lower.contains("x86_64")
@@ -865,14 +959,52 @@ fn asset_matches_arch(name_lower: &str, arch: &str) -> bool {
     }
 }
 
+fn is_universal_arch_hint(name_lower: &str) -> bool {
+    name_lower.contains("-universal")
+        || name_lower.contains("_universal")
+        || name_lower.contains(".universal")
+}
+
 fn asset_has_arch_hint(name_lower: &str) -> bool {
     name_lower.contains("x86_64")
         || name_lower.contains("x64")
         || name_lower.contains("amd64")
         || name_lower.contains("aarch64")
         || name_lower.contains("arm64")
-        || name_lower.contains("universal")
+        || name_lower.contains("loongarch64")
+        || name_lower.contains("loong64")
+        || is_universal_arch_hint(name_lower)
         || name_lower.contains("i686")
+}
+
+fn is_linux_compat_binary_name(name_lower: &str) -> bool {
+    !name_lower.ends_with(".deb")
+        && !name_lower.ends_with(".rpm")
+        && !name_lower.ends_with(".appimage")
+        && !name_lower.ends_with(".tar.gz")
+        && !name_lower.ends_with(".tgz")
+        && !name_lower.ends_with(".tar.xz")
+        && !name_lower.ends_with(".zip")
+        && !name_lower.ends_with(".exe")
+        && !name_lower.ends_with(".msi")
+        && !name_lower.ends_with(".dmg")
+        && !name_lower.ends_with(".apk")
+        && name_lower.contains("linux")
+        && name_lower.contains("compat")
+}
+
+fn is_allowed_linux_compat_binary_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.ends_with(".bin") {
+        return true;
+    }
+    match lower.rsplit_once('.') {
+        None => true,
+        Some((_, tail)) => tail.contains('-') || tail.contains('_'),
+    }
 }
 
 fn is_metadata_asset(name_lower: &str) -> bool {
@@ -886,6 +1018,15 @@ pub fn select_recommended_asset(
     assets: &[UpdateAssetInfo],
     install_kind: InstallKind,
     arch: &str,
+) -> Option<UpdateAssetInfo> {
+    select_recommended_asset_with_writable(assets, install_kind, arch, true)
+}
+
+pub fn select_recommended_asset_with_writable(
+    assets: &[UpdateAssetInfo],
+    install_kind: InstallKind,
+    arch: &str,
+    current_dir_writable: bool,
 ) -> Option<UpdateAssetInfo> {
     let candidates: Vec<(&UpdateAssetInfo, String)> = assets
         .iter()
@@ -908,28 +1049,119 @@ pub fn select_recommended_asset(
 
     match install_kind {
         InstallKind::WindowsPortable => pick(&|n| {
-            n.ends_with(".exe") && n.contains("portable") && asset_matches_arch(n, arch)
+            n.ends_with(".exe")
+                && n.contains("portable")
+                && !n.contains("win7")
+                && !n.contains("compat")
+                && asset_matches_arch(n, arch)
         })
         .or_else(|| {
-            pick(&|n| n.ends_with(".exe") && n.contains("portable") && !asset_has_arch_hint(n))
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("portable")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && !asset_has_arch_hint(n)
+            })
         })
         .or_else(|| {
-            pick(&|n| n.ends_with(".exe") && n.contains("setup") && asset_matches_arch(n, arch))
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("setup")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && asset_matches_arch(n, arch)
+            })
         })
-        .or_else(|| pick(&|n| n.ends_with(".msi") && asset_matches_arch(n, arch)))
         .or_else(|| {
-            pick(&|n| n.ends_with(".exe") && n.contains("setup") && !asset_has_arch_hint(n))
+            pick(&|n| {
+                n.ends_with(".msi")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && asset_matches_arch(n, arch)
+            })
         })
-        .or_else(|| pick(&|n| n.ends_with(".msi") && !asset_has_arch_hint(n))),
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("setup")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && !asset_has_arch_hint(n)
+            })
+        })
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".msi")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && !asset_has_arch_hint(n)
+            })
+        }),
+
+        InstallKind::WindowsWin7Portable => pick(&|n| {
+            n.ends_with(".exe")
+                && n.contains("win7")
+                && n.contains("compat")
+                && asset_matches_arch(n, arch)
+        })
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("win7")
+                    && n.contains("portable")
+                    && asset_matches_arch(n, arch)
+            })
+        })
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("win7")
+                    && n.contains("compat")
+                    && !asset_has_arch_hint(n)
+            })
+        })
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("win7")
+                    && n.contains("portable")
+                    && !asset_has_arch_hint(n)
+            })
+        }),
 
         InstallKind::WindowsInstaller => pick(&|n| {
-            n.ends_with(".exe") && n.contains("setup") && asset_matches_arch(n, arch)
+            n.ends_with(".exe")
+                && n.contains("setup")
+                && !n.contains("win7")
+                && !n.contains("compat")
+                && asset_matches_arch(n, arch)
         })
-        .or_else(|| pick(&|n| n.ends_with(".msi") && asset_matches_arch(n, arch)))
         .or_else(|| {
-            pick(&|n| n.ends_with(".exe") && n.contains("setup") && !asset_has_arch_hint(n))
+            pick(&|n| {
+                n.ends_with(".msi")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && asset_matches_arch(n, arch)
+            })
         })
-        .or_else(|| pick(&|n| n.ends_with(".msi") && !asset_has_arch_hint(n))),
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".exe")
+                    && n.contains("setup")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && !asset_has_arch_hint(n)
+            })
+        })
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".msi")
+                    && !n.contains("win7")
+                    && !n.contains("compat")
+                    && !asset_has_arch_hint(n)
+            })
+        }),
 
         InstallKind::MacosDmg => {
             pick(&|n| n.ends_with(".dmg") && asset_matches_arch(n, arch))
@@ -937,12 +1169,58 @@ pub fn select_recommended_asset(
         }
 
         InstallKind::LinuxAppImage => {
-            pick(&|n| n.ends_with(".appimage") && asset_matches_arch(n, arch))
+            pick(&|n| n.ends_with(".appimage") && !n.contains("compat") && asset_matches_arch(n, arch))
         }
 
-        InstallKind::LinuxPackage => pick(&|n| n.ends_with(".deb") && asset_matches_arch(n, arch))
-            .or_else(|| pick(&|n| n.ends_with(".rpm") && asset_matches_arch(n, arch)))
-            .or_else(|| pick(&|n| n.ends_with(".appimage") && asset_matches_arch(n, arch))),
+        InstallKind::LinuxPackage => pick(&|n| {
+            n.ends_with(".deb") && !n.contains("compat") && asset_matches_arch(n, arch)
+        })
+        .or_else(|| {
+            pick(&|n| n.ends_with(".rpm") && !n.contains("compat") && asset_matches_arch(n, arch))
+        })
+        .or_else(|| {
+            pick(&|n| {
+                n.ends_with(".appimage") && !n.contains("compat") && asset_matches_arch(n, arch)
+            })
+        }),
+
+        InstallKind::LinuxCompatPortable => {
+            if !current_dir_writable {
+                pick(&|n| {
+                    n.ends_with(".deb") && n.contains("compat") && asset_matches_arch(n, arch)
+                })
+                .or_else(|| {
+                    pick(&|n| {
+                        n.ends_with(".deb") && n.contains("compat") && !asset_has_arch_hint(n)
+                    })
+                })
+                .or_else(|| {
+                    pick(&|n| is_linux_compat_binary_name(n) && asset_matches_arch(n, arch))
+                })
+                .or_else(|| {
+                    pick(&|n| is_linux_compat_binary_name(n) && !asset_has_arch_hint(n))
+                })
+            } else {
+                pick(&|n| is_linux_compat_binary_name(n) && asset_matches_arch(n, arch))
+                    .or_else(|| {
+                        pick(&|n| is_linux_compat_binary_name(n) && !asset_has_arch_hint(n))
+                    })
+                    .or_else(|| {
+                        pick(&|n| {
+                            n.ends_with(".deb")
+                                && n.contains("compat")
+                                && asset_matches_arch(n, arch)
+                        })
+                    })
+                    .or_else(|| {
+                        pick(&|n| {
+                            n.ends_with(".deb")
+                                && n.contains("compat")
+                                && !asset_has_arch_hint(n)
+                        })
+                    })
+            }
+        }
 
         InstallKind::AndroidApk => pick(&|n| n.ends_with(".apk") && asset_matches_arch(n, arch))
             .or_else(|| pick(&|n| n.ends_with(".apk") && n.contains("universal")))
@@ -957,23 +1235,55 @@ fn can_apply_in_app(install_kind: InstallKind, recommended_asset: &Option<Update
         && matches!(
             install_kind,
             InstallKind::WindowsPortable
+                | InstallKind::WindowsWin7Portable
                 | InstallKind::WindowsInstaller
                 | InstallKind::MacosDmg
                 | InstallKind::LinuxAppImage
                 | InstallKind::LinuxPackage
+                | InstallKind::LinuxCompatPortable
                 | InstallKind::AndroidApk
         )
+}
+
+fn can_apply_in_app_with_writable(
+    install_kind: InstallKind,
+    recommended_asset: &Option<UpdateAssetInfo>,
+    current_dir_writable: bool,
+) -> bool {
+    let Some(asset) = recommended_asset else {
+        return false;
+    };
+    if !can_apply_in_app(install_kind, recommended_asset) {
+        return false;
+    }
+    if !current_dir_writable
+        && matches!(
+            resolve_downloaded_install_kind(install_kind, &asset.name),
+            InstallKind::LinuxCompatPortable
+        )
+    {
+        return false;
+    }
+    true
 }
 
 fn resolve_downloaded_install_kind(detected: InstallKind, safe_file_name: &str) -> InstallKind {
     let lower = safe_file_name.to_ascii_lowercase();
     if detected == InstallKind::WindowsPortable
-        && (lower.ends_with(".msi") || (lower.ends_with(".exe") && lower.contains("setup") && !lower.contains("portable")))
+        && (lower.ends_with(".msi")
+            || (lower.ends_with(".exe")
+                && lower.contains("setup")
+                && !lower.contains("portable")))
     {
         return InstallKind::WindowsInstaller;
     }
     if detected == InstallKind::LinuxPackage && lower.ends_with(".appimage") {
         return InstallKind::LinuxAppImage;
+    }
+    if detected == InstallKind::LinuxCompatPortable
+        && (lower.ends_with(".deb") || lower.ends_with(".rpm"))
+    {
+        return InstallKind::LinuxPackage;
     }
     detected
 }
@@ -1552,6 +1862,107 @@ fn resolve_release_checksums_and_records(
     (records, can_in_app_apply)
 }
 
+struct PreparedUpdateFile {
+    canonical_path: PathBuf,
+    #[allow(dead_code)]
+    ext: String,
+    #[allow(dead_code)]
+    sha256: String,
+    #[allow(dead_code)]
+    bytes: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn replace_linux_compat_binary(
+    current_exe: &Path,
+    new_binary: &Path,
+    expected_sha256: &str,
+    expected_bytes: u64,
+) -> AppResult<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = current_exe.parent().ok_or_else(|| {
+        AppError::Validation("无法确定当前可执行文件所在目录".into())
+    })?;
+    if !is_dir_writable(parent) {
+        return Err(AppError::PermissionDenied(format!(
+            "当前安装目录（{}）不可写，无法执行原地自更新。请使用系统安装包（.deb）升级，或将单文件兼容版移动到用户可写目录（如 ~/.local/bin）后再试",
+            parent.display()
+        )));
+    }
+
+    let base_name = current_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| AppError::Validation("无法解析当前可执行文件名".into()))?;
+
+    let staged_path = parent.join(format!("{base_name}.new"));
+    let backup_path = parent.join(format!("{base_name}.old"));
+
+    if staged_path.exists() || fs::symlink_metadata(&staged_path).is_ok() {
+        let _ = fs::remove_file(&staged_path);
+    }
+
+    let mut staged_guard = PartFileGuard::new(staged_path.clone());
+    {
+        let mut src = fs::File::open(new_binary)?;
+        let mut dst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged_path)?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])?;
+        }
+        dst.flush()?;
+        dst.sync_all()?;
+    }
+
+    fs::set_permissions(&staged_path, fs::Permissions::from_mode(0o755))?;
+
+    let (staged_sha256, staged_bytes, staged_magic, staged_magic_len) =
+        compute_file_digest_and_magic(&staged_path)?;
+    if staged_bytes == 0
+        || staged_bytes != expected_bytes
+        || !staged_sha256.eq_ignore_ascii_case(expected_sha256)
+        || staged_magic_len < 4
+        || staged_magic != [0x7F, b'E', b'L', b'F']
+    {
+        return Err(AppError::Validation(
+            "暂存的更新二进制二次校验失败，已中止替换".into(),
+        ));
+    }
+
+    if backup_path.exists() || fs::symlink_metadata(&backup_path).is_ok() {
+        let _ = fs::remove_file(&backup_path);
+    }
+
+    let moved_current_to_backup = if fs::hard_link(current_exe, &backup_path).is_ok() {
+        false
+    } else {
+        fs::rename(current_exe, &backup_path)?;
+        true
+    };
+
+    if let Err(err) = fs::rename(&staged_path, current_exe) {
+        if moved_current_to_backup {
+            let _ = fs::rename(&backup_path, current_exe);
+        } else {
+            let _ = fs::remove_file(&backup_path);
+        }
+        return Err(AppError::Io(format!("原子替换可执行文件失败: {err}")));
+    }
+    staged_guard.disarm();
+
+    Ok(backup_path)
+}
+
 // -----------------------------------------------------------------------------
 // AppUpdater Engine
 // -----------------------------------------------------------------------------
@@ -1631,8 +2042,17 @@ impl AppUpdater {
         };
 
         let install_kind = detect_install_kind();
-        let mut recommended =
-            select_recommended_asset(&release.assets, install_kind, std::env::consts::ARCH);
+        let current_dir_writable = if install_kind == InstallKind::LinuxCompatPortable {
+            current_exe_dir_is_writable()
+        } else {
+            true
+        };
+        let mut recommended = select_recommended_asset_with_writable(
+            &release.assets,
+            install_kind,
+            std::env::consts::ARCH,
+            current_dir_writable,
+        );
 
         let has_sha256sums = release.sha256sums_url.is_some();
         let sums_map = match release.sha256sums_url.as_deref() {
@@ -1640,13 +2060,15 @@ impl AppUpdater {
             None => None,
         };
 
-        let (checked_records, can_in_app_apply) = resolve_release_checksums_and_records(
+        let (checked_records, checksum_allows_apply) = resolve_release_checksums_and_records(
             &mut release.assets,
             &mut recommended,
             install_kind,
             has_sha256sums,
             sums_map.as_ref(),
         );
+        let can_in_app_apply = checksum_allows_apply
+            && can_apply_in_app_with_writable(install_kind, &recommended, current_dir_writable);
 
         {
             let mut checked = self
@@ -1987,7 +2409,7 @@ impl AppUpdater {
         storage: &Storage,
         file_path: &str,
         install_kind: InstallKind,
-    ) -> AppResult<(PathBuf, String)> {
+    ) -> AppResult<PreparedUpdateFile> {
         let trimmed = file_path.trim();
         if trimmed.is_empty() {
             return Err(AppError::Validation("更新包路径不能为空".into()));
@@ -2067,7 +2489,7 @@ impl AppUpdater {
 
         // Validate file extension & binary magic before launching any OS handler.
         match install_kind {
-            InstallKind::WindowsPortable => {
+            InstallKind::WindowsPortable | InstallKind::WindowsWin7Portable => {
                 if ext != "exe" {
                     return Err(AppError::Validation(
                         "Windows 便携版更新包必须为 .exe 文件".into(),
@@ -2101,6 +2523,22 @@ impl AppUpdater {
                     ));
                 }
             }
+            InstallKind::LinuxCompatPortable => {
+                let file_name = canonical_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                if !is_allowed_linux_compat_binary_filename(file_name) {
+                    return Err(AppError::Validation(
+                        "Linux 兼容版更新包必须为无扩展名或 .bin 单文件二进制".into(),
+                    ));
+                }
+                if magic_len < 4 || magic != [0x7F, b'E', b'L', b'F'] {
+                    return Err(AppError::Validation(
+                        "Linux 兼容版更新包不是有效的 ELF 可执行文件（缺少 ELF 头）".into(),
+                    ));
+                }
+            }
             InstallKind::AndroidApk => {
                 if ext != "apk" {
                     return Err(AppError::Validation(
@@ -2119,7 +2557,12 @@ impl AppUpdater {
         // Flush SQLite WAL across all open DBs before replacing or launching installer.
         storage.checkpoint_all()?;
 
-        Ok((canonical_path, ext))
+        Ok(PreparedUpdateFile {
+            canonical_path,
+            ext,
+            sha256: disk_sha256,
+            bytes: disk_bytes,
+        })
     }
 
     /// Validates a downloaded Android APK (path fence, session verification, TOCTOU SHA-256
@@ -2130,9 +2573,9 @@ impl AppUpdater {
         storage: &Storage,
         file_path: &str,
     ) -> AppResult<PathBuf> {
-        let (canonical_path, _) =
+        let prepared =
             self.verify_and_prepare_update_file(storage, file_path, InstallKind::AndroidApk)?;
-        Ok(canonical_path)
+        Ok(prepared.canonical_path)
     }
 
     pub fn apply_update(
@@ -2141,20 +2584,20 @@ impl AppUpdater {
         file_path: &str,
         install_kind: InstallKind,
     ) -> AppResult<UpdateApplyResult> {
-        let updates_dir = self.updates_dir();
-        let (canonical_path, ext) =
-            self.verify_and_prepare_update_file(storage, file_path, install_kind)?;
+        let prepared = self.verify_and_prepare_update_file(storage, file_path, install_kind)?;
 
         match install_kind {
-            InstallKind::WindowsPortable => {
+            InstallKind::WindowsPortable | InstallKind::WindowsWin7Portable => {
                 #[cfg(target_os = "windows")]
                 {
                     use std::io::Write;
                     use std::os::windows::process::CommandExt;
 
+                    let updates_dir = self.updates_dir();
                     let current_exe = canonical_display_path(&std::env::current_exe()?);
                     validate_windows_arg_path(&current_exe)?;
-                    validate_windows_arg_path(&canonical_path)?;
+                    validate_windows_arg_path(&prepared.canonical_path)?;
+                    ensure_windows_portable_dir_writable(&current_exe)?;
 
                     let pid = std::process::id();
                     let script_path = updates_dir.join(format!(
@@ -2199,7 +2642,7 @@ impl AppUpdater {
                         .arg("-CurrentExe")
                         .arg(&current_exe)
                         .arg("-NewExe")
-                        .arg(&canonical_path)
+                        .arg(&prepared.canonical_path)
                         .spawn()
                     {
                         let _ = fs::remove_file(&script_path);
@@ -2224,16 +2667,16 @@ impl AppUpdater {
             InstallKind::WindowsInstaller => {
                 #[cfg(target_os = "windows")]
                 {
-                    match ext.as_str() {
+                    match prepared.ext.as_str() {
                         "msi" => {
                             let msiexec_exe = resolve_windows_system_exe(r"System32\msiexec.exe");
                             std::process::Command::new(&msiexec_exe)
                                 .arg("/i")
-                                .arg(&canonical_path)
+                                .arg(&prepared.canonical_path)
                                 .spawn()?;
                         }
                         "exe" => {
-                            std::process::Command::new(&canonical_path).spawn()?;
+                            std::process::Command::new(&prepared.canonical_path).spawn()?;
                         }
                         _ => {
                             return Err(AppError::Validation(
@@ -2261,7 +2704,7 @@ impl AppUpdater {
                 #[cfg(target_os = "macos")]
                 {
                     std::process::Command::new("open")
-                        .arg(&canonical_path)
+                        .arg(&prepared.canonical_path)
                         .spawn()?;
                     Ok(UpdateApplyResult {
                         ok: true,
@@ -2284,21 +2727,27 @@ impl AppUpdater {
                 {
                     if install_kind == InstallKind::LinuxAppImage {
                         use std::os::unix::fs::PermissionsExt;
-                        if let Ok(meta) = fs::metadata(&canonical_path) {
+                        if let Ok(meta) = fs::metadata(&prepared.canonical_path) {
                             let mut perms = meta.permissions();
                             perms.set_mode(perms.mode() | 0o111);
-                            let _ = fs::set_permissions(&canonical_path, perms);
+                            let _ = fs::set_permissions(&prepared.canonical_path, perms);
                         }
-                        let parent = canonical_path.parent().unwrap_or(&canonical_path);
+                        let parent = prepared
+                            .canonical_path
+                            .parent()
+                            .unwrap_or(&prepared.canonical_path);
                         std::process::Command::new("xdg-open")
                             .arg(parent)
                             .spawn()?;
                     } else if std::process::Command::new("xdg-open")
-                        .arg(&canonical_path)
+                        .arg(&prepared.canonical_path)
                         .spawn()
                         .is_err()
                     {
-                        let parent = canonical_path.parent().unwrap_or(&canonical_path);
+                        let parent = prepared
+                            .canonical_path
+                            .parent()
+                            .unwrap_or(&prepared.canonical_path);
                         std::process::Command::new("xdg-open")
                             .arg(parent)
                             .spawn()?;
@@ -2314,6 +2763,54 @@ impl AppUpdater {
                 {
                     Err(AppError::Validation(
                         "当前操作系统不支持 Linux 更新包".into(),
+                    ))
+                }
+            }
+
+            InstallKind::LinuxCompatPortable => {
+                #[cfg(target_os = "linux")]
+                {
+                    use std::process::Stdio;
+
+                    let current_exe = canonical_display_path(&std::env::current_exe()?);
+                    let backup_path = replace_linux_compat_binary(
+                        &current_exe,
+                        &prepared.canonical_path,
+                        &prepared.sha256,
+                        prepared.bytes,
+                    )?;
+
+                    let pid = std::process::id();
+                    if let Err(sh_err) = std::process::Command::new("/bin/sh")
+                        .arg("-c")
+                        .arg(LINUX_COMPAT_RESTART_SCRIPT)
+                        .arg("uoffice-compat-restart")
+                        .arg(pid.to_string())
+                        .arg(&current_exe)
+                        .arg(&backup_path)
+                        .arg(&prepared.canonical_path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        let _ = fs::rename(&backup_path, &current_exe);
+                        return Err(AppError::Io(format!(
+                            "启动延迟重启脚本（/bin/sh）失败，已回滚到旧版本: {sh_err}"
+                        )));
+                    }
+
+                    Ok(UpdateApplyResult {
+                        ok: true,
+                        mode: "linux_compat_replace".to_string(),
+                        should_exit: true,
+                        message: "正在应用 Linux 兼容版更新并自动重启应用...".to_string(),
+                    })
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Err(AppError::Validation(
+                        "当前操作系统不支持 Linux 兼容版单文件替换更新".into(),
                     ))
                 }
             }
@@ -2753,7 +3250,11 @@ mod tests {
         assert!(WINDOWS_PORTABLE_APPLY_SCRIPT.contains("} finally {"));
         assert!(WINDOWS_PORTABLE_APPLY_SCRIPT.contains("[System.IO.File]::Delete($stagedExe)"));
         assert!(WINDOWS_PORTABLE_APPLY_SCRIPT.contains("[System.IO.File]::Delete($backupExe)"));
-        assert!(WINDOWS_PORTABLE_APPLY_SCRIPT.contains("[System.IO.File]::Delete($PSCommandPath)"));
+        // PowerShell 3.0+ ($PSCommandPath) with PowerShell 2.0 ($MyInvocation.MyCommand.Path) fallback
+        assert!(WINDOWS_PORTABLE_APPLY_SCRIPT.contains(
+            "$scriptSelf = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }"
+        ));
+        assert!(WINDOWS_PORTABLE_APPLY_SCRIPT.contains("[System.IO.File]::Delete($scriptSelf)"));
         // Must NOT use wildcard-vulnerable Move-Item or Remove-Item
         assert!(!WINDOWS_PORTABLE_APPLY_SCRIPT.contains("Move-Item"));
         assert!(!WINDOWS_PORTABLE_APPLY_SCRIPT.contains("Remove-Item"));
@@ -3270,5 +3771,654 @@ mod tests {
         assert!(matches!(err, AppError::Validation(_)));
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn compat_install_kinds_serialize_and_parse_override() {
+        assert_eq!(
+            serde_json::to_string(&InstallKind::WindowsWin7Portable).unwrap(),
+            "\"windows_win7_portable\""
+        );
+        assert_eq!(
+            serde_json::to_string(&InstallKind::LinuxCompatPortable).unwrap(),
+            "\"linux_compat_portable\""
+        );
+
+        assert_eq!(
+            parse_compat_shell_kind_override(Some("win7_portable")),
+            Some(InstallKind::WindowsWin7Portable)
+        );
+        assert_eq!(
+            parse_compat_shell_kind_override(Some("  WINDOWS_WIN7_PORTABLE  ")),
+            Some(InstallKind::WindowsWin7Portable)
+        );
+        assert_eq!(
+            parse_compat_shell_kind_override(Some("linux_compat")),
+            Some(InstallKind::LinuxCompatPortable)
+        );
+        assert_eq!(
+            parse_compat_shell_kind_override(Some("linux_compat_portable")),
+            Some(InstallKind::LinuxCompatPortable)
+        );
+        assert_eq!(parse_compat_shell_kind_override(Some("")), None);
+        assert_eq!(parse_compat_shell_kind_override(Some("unknown")), None);
+        assert_eq!(parse_compat_shell_kind_override(None), None);
+    }
+
+    #[test]
+    fn detects_compat_install_kinds_by_exe_name() {
+        let pf = Path::new(r"C:\Program Files");
+        let pf86 = Path::new(r"C:\Program Files (x86)");
+
+        assert_eq!(
+            classify_windows_install(
+                Path::new(r"D:\Apps\Universal-Office_0.3.8_win7-x64-compat.exe"),
+                Some(pf),
+                Some(pf86),
+                false,
+                true
+            ),
+            InstallKind::WindowsWin7Portable
+        );
+        assert_eq!(
+            classify_windows_install(
+                Path::new(r"D:\Apps\Universal-Office_0.3.8_win7-x64-portable.exe"),
+                Some(pf),
+                Some(pf86),
+                false,
+                true
+            ),
+            InstallKind::WindowsWin7Portable
+        );
+        assert_eq!(
+            classify_windows_install(
+                Path::new(r"D:\Apps\office-compat-shell.exe"),
+                Some(pf),
+                Some(pf86),
+                false,
+                true
+            ),
+            InstallKind::WindowsWin7Portable
+        );
+        // Folder name containing "win7" or "compat" must NOT misclassify a standard exe
+        assert_eq!(
+            classify_windows_install(
+                Path::new(r"D:\win7-compat\universal-office.exe"),
+                Some(pf),
+                Some(pf86),
+                false,
+                true
+            ),
+            InstallKind::WindowsPortable
+        );
+
+        // Linux detection
+        assert_eq!(
+            classify_linux_install(
+                Some(Path::new("/home/user/.local/bin/Universal-Office_0.3.8_linux-amd64-compat")),
+                false
+            ),
+            InstallKind::LinuxCompatPortable
+        );
+        assert_eq!(
+            classify_linux_install(
+                Some(Path::new("/home/user/.local/bin/office-compat-shell")),
+                false
+            ),
+            InstallKind::LinuxCompatPortable
+        );
+        assert_eq!(
+            classify_linux_install(Some(Path::new("/usr/bin/universal-office")), false),
+            InstallKind::LinuxPackage
+        );
+        assert_eq!(
+            classify_linux_install(
+                Some(Path::new("/tmp/compat/universal-office")),
+                false
+            ),
+            InstallKind::LinuxPackage
+        );
+        assert_eq!(
+            classify_linux_install(
+                Some(Path::new("/tmp/.mount_uoffice/usr/bin/universal-office")),
+                true
+            ),
+            InstallKind::LinuxAppImage
+        );
+    }
+
+    #[test]
+    fn select_recommended_asset_isolates_compat_and_supports_loongarch64() {
+        let mk = |name: &str| UpdateAssetInfo {
+            name: name.to_string(),
+            download_url: format!(
+                "https://github.com/linyanyuan/universal-office/releases/download/v0.3.8/{name}"
+            ),
+            size: 1024,
+            sha256: None,
+        };
+
+        // Put compat assets BEFORE standard assets to prove exclusion works regardless of ordering.
+        let mixed_assets = vec![
+            mk("SHA256SUMS.txt"),
+            mk("Universal-Office_0.3.8_win7-x64-compat.exe"),
+            mk("Universal-Office_0.3.8_win7-x64-portable.exe"),
+            mk("Universal-Office_0.3.8_win7-x64-full.zip"),
+            mk("Universal-Office_0.3.8_win7-x64-bundle.exe"),
+            mk("Universal-Office_0.3.8_x64-compat-setup.exe"),
+            mk("Universal-Office_0.3.8_x64-compat.msi"),
+            mk("Universal-Office_0.3.8_x64-portable.exe"),
+            mk("Universal-Office_0.3.8_x64-setup.exe"),
+            mk("Universal-Office_0.3.8_x64_en-US.msi"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat.deb"),
+            mk("Universal-Office_0.3.8_linux-arm64-compat.deb"),
+            mk("Universal-Office_0.3.8_linux-loongarch64-compat.deb"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat.tar.gz"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat"),
+            mk("Universal-Office_0.3.8_linux-arm64-compat"),
+            mk("Universal-Office_0.3.8_linux-loongarch64-compat"),
+            mk("Universal-Office_0.3.8_amd64.deb"),
+            mk("Universal-Office_0.3.8_arm64.deb"),
+            mk("Universal-Office_0.3.8_loongarch64.deb"),
+            mk("Universal-Office_0.3.8-1.x86_64.rpm"),
+        ];
+
+        // Legacy v0.3.6 WindowsPortable matcher (no !contains("win7")) must NEVER match win7-x64-compat.exe
+        let new_win7_name = "Universal-Office_0.3.8_win7-x64-compat.exe".to_ascii_lowercase();
+        assert!(!(new_win7_name.ends_with(".exe") && new_win7_name.contains("portable")));
+
+        // WindowsPortable MUST skip win7/compat assets and pick standard x64-portable.exe
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::WindowsPortable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_x64-portable.exe".to_string())
+        );
+
+        // WindowsInstaller MUST skip compat setup/msi and pick standard x64-setup.exe
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::WindowsInstaller, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_x64-setup.exe".to_string())
+        );
+
+        // Even when standard portable is absent, WindowsPortable must NOT pick win7-x64-compat.exe or win7-x64-portable.exe
+        let only_win7_and_setup = vec![
+            mk("Universal-Office_0.3.8_win7-x64-compat.exe"),
+            mk("Universal-Office_0.3.8_win7-x64-portable.exe"),
+            mk("Universal-Office_0.3.8_x64-compat-setup.exe"),
+            mk("Universal-Office_0.3.8_x64-setup.exe"),
+        ];
+        assert_eq!(
+            select_recommended_asset(&only_win7_and_setup, InstallKind::WindowsPortable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_x64-setup.exe".to_string())
+        );
+
+        // WindowsWin7Portable prefers win7-x64-compat.exe over legacy win7-x64-portable.exe regardless of order
+        let legacy_before_new = vec![
+            mk("Universal-Office_0.3.8_win7-x64-portable.exe"),
+            mk("Universal-Office_0.3.8_win7-x64-compat.exe"),
+        ];
+        assert_eq!(
+            select_recommended_asset(&legacy_before_new, InstallKind::WindowsWin7Portable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_win7-x64-compat.exe".to_string())
+        );
+
+        // WindowsWin7Portable falls back to legacy win7-x64-portable.exe when compat is absent
+        let only_legacy_win7 = vec![
+            mk("Universal-Office_0.3.8_x64-portable.exe"),
+            mk("Universal-Office_0.3.8_win7-x64-portable.exe"),
+        ];
+        assert_eq!(
+            select_recommended_asset(&only_legacy_win7, InstallKind::WindowsWin7Portable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_win7-x64-portable.exe".to_string())
+        );
+
+        // WindowsWin7Portable supports arch-less fallback for compat first, then portable
+        let archless_win7_compat = vec![
+            mk("Universal-Office_0.3.8_x64-portable.exe"),
+            mk("Universal-Office_0.3.8_win7-portable.exe"),
+            mk("Universal-Office_0.3.8_win7-compat.exe"),
+        ];
+        assert_eq!(
+            select_recommended_asset(&archless_win7_compat, InstallKind::WindowsWin7Portable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_win7-compat.exe".to_string())
+        );
+        let archless_win7_portable = vec![
+            mk("Universal-Office_0.3.8_x64-portable.exe"),
+            mk("Universal-Office_0.3.8_win7-portable.exe"),
+        ];
+        assert_eq!(
+            select_recommended_asset(&archless_win7_portable, InstallKind::WindowsWin7Portable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_win7-portable.exe".to_string())
+        );
+
+        // WindowsWin7Portable MUST NEVER fall back to Win10 portable/setup/msi or win7 bundle/zip
+        let no_win7_portable = vec![
+            mk("Universal-Office_0.3.8_x64-portable.exe"),
+            mk("Universal-Office_0.3.8_x64-setup.exe"),
+            mk("Universal-Office_0.3.8_x64_en-US.msi"),
+            mk("Universal-Office_0.3.8_win7-x64-full.zip"),
+            mk("Universal-Office_0.3.8_win7-x64-bundle.exe"),
+        ];
+        assert!(select_recommended_asset(
+            &no_win7_portable,
+            InstallKind::WindowsWin7Portable,
+            "x86_64"
+        )
+        .is_none());
+
+        // LinuxPackage MUST skip compat .deb and pick standard .deb across x86_64 / aarch64 / loongarch64
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::LinuxPackage, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_amd64.deb".to_string())
+        );
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::LinuxPackage, "aarch64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_arm64.deb".to_string())
+        );
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::LinuxPackage, "loongarch64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_loongarch64.deb".to_string())
+        );
+
+        // LinuxCompatPortable picks single-file binary across x86_64 / aarch64 / loongarch64 (ignoring .deb/.tar.gz)
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::LinuxCompatPortable, "x86_64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-amd64-compat".to_string())
+        );
+        assert_eq!(
+            select_recommended_asset(&mixed_assets, InstallKind::LinuxCompatPortable, "aarch64")
+                .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-arm64-compat".to_string())
+        );
+        assert_eq!(
+            select_recommended_asset(
+                &mixed_assets,
+                InstallKind::LinuxCompatPortable,
+                "loongarch64"
+            )
+            .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-loongarch64-compat".to_string())
+        );
+
+        // loong64 alias also matches loongarch64
+        let loong64_alias = vec![mk("Universal-Office_0.3.8_linux-loong64-compat")];
+        assert_eq!(
+            select_recommended_asset(
+                &loong64_alias,
+                InstallKind::LinuxCompatPortable,
+                "loongarch64"
+            )
+            .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-loong64-compat".to_string())
+        );
+
+        // LinuxCompatPortable falls back to compat .deb when single binary is absent, but never standard .deb
+        let compat_deb_fallback = vec![
+            mk("Universal-Office_0.3.8_amd64.deb"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat.deb"),
+        ];
+        assert_eq!(
+            select_recommended_asset(
+                &compat_deb_fallback,
+                InstallKind::LinuxCompatPortable,
+                "x86_64"
+            )
+            .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-amd64-compat.deb".to_string())
+        );
+
+        let only_standard_deb = vec![mk("Universal-Office_0.3.8_amd64.deb")];
+        assert!(select_recommended_asset(
+            &only_standard_deb,
+            InstallKind::LinuxCompatPortable,
+            "x86_64"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn can_apply_and_resolve_downloaded_install_kind_for_compat() {
+        let asset = Some(UpdateAssetInfo {
+            name: "Universal-Office_0.3.8_win7-x64-portable.exe".into(),
+            download_url: "https://github.com/linyanyuan/universal-office/releases/download/v0.3.8/a".into(),
+            size: 1,
+            sha256: None,
+        });
+        assert!(can_apply_in_app(InstallKind::WindowsWin7Portable, &asset));
+        assert!(can_apply_in_app(InstallKind::LinuxCompatPortable, &asset));
+        assert!(!can_apply_in_app(InstallKind::WindowsWin7Portable, &None));
+        assert!(!can_apply_in_app(InstallKind::LinuxCompatPortable, &None));
+
+        assert_eq!(
+            resolve_downloaded_install_kind(
+                InstallKind::WindowsWin7Portable,
+                "Universal-Office_0.3.8_win7-x64-compat.exe"
+            ),
+            InstallKind::WindowsWin7Portable
+        );
+        assert_eq!(
+            resolve_downloaded_install_kind(
+                InstallKind::WindowsWin7Portable,
+                "Universal-Office_0.3.8_win7-x64-portable.exe"
+            ),
+            InstallKind::WindowsWin7Portable
+        );
+        assert_eq!(
+            resolve_downloaded_install_kind(
+                InstallKind::LinuxCompatPortable,
+                "Universal-Office_0.3.8_linux-amd64-compat"
+            ),
+            InstallKind::LinuxCompatPortable
+        );
+        assert_eq!(
+            resolve_downloaded_install_kind(
+                InstallKind::LinuxCompatPortable,
+                "Universal-Office_0.3.8_linux-amd64-compat.bin"
+            ),
+            InstallKind::LinuxCompatPortable
+        );
+        assert_eq!(
+            resolve_downloaded_install_kind(
+                InstallKind::LinuxCompatPortable,
+                "Universal-Office_0.3.8_linux-amd64-compat.deb"
+            ),
+            InstallKind::LinuxPackage
+        );
+    }
+
+    #[test]
+    fn verify_and_prepare_enforces_compat_security_and_magic_checks() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "uoffice-updater-compat-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let updates_dir = tmp_dir.join("updates");
+        fs::create_dir_all(&updates_dir).unwrap();
+        let storage = Storage::new(&tmp_dir).unwrap();
+        let updater = AppUpdater::new(tmp_dir.clone());
+
+        // 1. Valid Win7 portable .exe (MZ magic + verified hash) passes preparation
+        let win7_exe = updates_dir.join("Universal-Office_0.3.8_win7-x64-portable.exe");
+        let mz_bytes = b"MZwin7-compat-binary";
+        fs::write(&win7_exe, mz_bytes).unwrap();
+        let win7_canon = canonical_display_path(&win7_exe);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&win7_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::WindowsWin7Portable,
+                sha256_actual: hex::encode(Sha256::digest(mz_bytes)),
+                bytes: mz_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        let prepared = updater
+            .verify_and_prepare_update_file(
+                &storage,
+                &win7_canon.to_string_lossy(),
+                InstallKind::WindowsWin7Portable,
+            )
+            .expect("valid verified win7 portable exe should pass");
+        assert_eq!(prepared.ext, "exe");
+
+        // 2. Non-MZ .exe rejected for WindowsWin7Portable
+        let bad_win7 = updates_dir.join("Universal-Office_0.3.8_win7-bad.exe");
+        let bad_bytes = b"not-a-pe-binary";
+        fs::write(&bad_win7, bad_bytes).unwrap();
+        let bad_win7_canon = canonical_display_path(&bad_win7);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&bad_win7_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::WindowsWin7Portable,
+                sha256_actual: hex::encode(Sha256::digest(bad_bytes)),
+                bytes: bad_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        assert!(matches!(
+            updater.verify_and_prepare_update_file(
+                &storage,
+                &bad_win7_canon.to_string_lossy(),
+                InstallKind::WindowsWin7Portable,
+            ),
+            Err(AppError::Validation(_))
+        ));
+
+        // 3. Valid LinuxCompatPortable single-file ELF (no extension + version dots) passes
+        let linux_elf = updates_dir.join("Universal-Office_0.3.8_linux-amd64-compat");
+        let elf_bytes = b"\x7fELF\x02\x01\x01\x00dummy-linux-compat-binary";
+        fs::write(&linux_elf, elf_bytes).unwrap();
+        let linux_canon = canonical_display_path(&linux_elf);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&linux_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::LinuxCompatPortable,
+                sha256_actual: hex::encode(Sha256::digest(elf_bytes)),
+                bytes: elf_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        assert!(updater
+            .verify_and_prepare_update_file(
+                &storage,
+                &linux_canon.to_string_lossy(),
+                InstallKind::LinuxCompatPortable,
+            )
+            .is_ok());
+
+        // 4. Valid LinuxCompatPortable .bin ELF passes
+        let linux_bin = updates_dir.join("Universal-Office_0.3.8_linux-loongarch64-compat.bin");
+        fs::write(&linux_bin, elf_bytes).unwrap();
+        let linux_bin_canon = canonical_display_path(&linux_bin);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&linux_bin_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::LinuxCompatPortable,
+                sha256_actual: hex::encode(Sha256::digest(elf_bytes)),
+                bytes: elf_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        assert!(updater
+            .verify_and_prepare_update_file(
+                &storage,
+                &linux_bin_canon.to_string_lossy(),
+                InstallKind::LinuxCompatPortable,
+            )
+            .is_ok());
+
+        // 5. Non-ELF payload rejected for LinuxCompatPortable
+        let bad_linux = updates_dir.join("Universal-Office_0.3.8_linux-arm64-compat");
+        let sh_bytes = b"#!/bin/sh\necho pwned\n";
+        fs::write(&bad_linux, sh_bytes).unwrap();
+        let bad_linux_canon = canonical_display_path(&bad_linux);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&bad_linux_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::LinuxCompatPortable,
+                sha256_actual: hex::encode(Sha256::digest(sh_bytes)),
+                bytes: sh_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        assert!(matches!(
+            updater.verify_and_prepare_update_file(
+                &storage,
+                &bad_linux_canon.to_string_lossy(),
+                InstallKind::LinuxCompatPortable,
+            ),
+            Err(AppError::Validation(_))
+        ));
+
+        // 6. Disallowed extension (.deb / .sh) rejected for LinuxCompatPortable even with ELF magic
+        let bad_ext_linux = updates_dir.join("Universal-Office_0.3.8_linux-amd64-compat.sh");
+        fs::write(&bad_ext_linux, elf_bytes).unwrap();
+        let bad_ext_canon = canonical_display_path(&bad_ext_linux);
+        updater.verified_downloads.lock().unwrap().insert(
+            normalize_for_compare(&bad_ext_canon),
+            VerifiedDownloadRecord {
+                install_kind: InstallKind::LinuxCompatPortable,
+                sha256_actual: hex::encode(Sha256::digest(elf_bytes)),
+                bytes: elf_bytes.len() as u64,
+                sha256_verified: true,
+            },
+        );
+        assert!(matches!(
+            updater.verify_and_prepare_update_file(
+                &storage,
+                &bad_ext_canon.to_string_lossy(),
+                InstallKind::LinuxCompatPortable,
+            ),
+            Err(AppError::Validation(_))
+        ));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn linux_compat_readonly_dir_prefers_compat_deb_and_guards_in_app_apply() {
+        let mk = |name: &str| UpdateAssetInfo {
+            name: name.to_string(),
+            download_url: format!(
+                "https://github.com/linyanyuan/universal-office/releases/download/v0.3.8/{name}"
+            ),
+            size: 1024,
+            sha256: None,
+        };
+
+        // Single binary appears BEFORE compat .deb to ensure priority is strictly driven by writability.
+        let both_assets = vec![
+            mk("Universal-Office_0.3.8_amd64.deb"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat.deb"),
+            mk("Universal-Office_0.3.8_linux-arm64-compat"),
+            mk("Universal-Office_0.3.8_linux-arm64-compat.deb"),
+            mk("Universal-Office_0.3.8_linux-loongarch64-compat"),
+            mk("Universal-Office_0.3.8_linux-loongarch64-compat.deb"),
+        ];
+
+        // Read-only install dir (/opt/universal-office-compat) MUST prefer compat .deb
+        let rec_amd64 = select_recommended_asset_with_writable(
+            &both_assets,
+            InstallKind::LinuxCompatPortable,
+            "x86_64",
+            false,
+        );
+        assert_eq!(
+            rec_amd64.as_ref().map(|a| a.name.as_str()),
+            Some("Universal-Office_0.3.8_linux-amd64-compat.deb")
+        );
+        // .deb routes via LinuxPackage (xdg-open), so in-app apply stays enabled even when install dir is read-only
+        assert!(can_apply_in_app_with_writable(
+            InstallKind::LinuxCompatPortable,
+            &rec_amd64,
+            false
+        ));
+        assert_eq!(
+            resolve_downloaded_install_kind(
+                InstallKind::LinuxCompatPortable,
+                &rec_amd64.unwrap().name
+            ),
+            InstallKind::LinuxPackage
+        );
+
+        assert_eq!(
+            select_recommended_asset_with_writable(
+                &both_assets,
+                InstallKind::LinuxCompatPortable,
+                "aarch64",
+                false,
+            )
+            .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-arm64-compat.deb".to_string())
+        );
+        assert_eq!(
+            select_recommended_asset_with_writable(
+                &both_assets,
+                InstallKind::LinuxCompatPortable,
+                "loongarch64",
+                false,
+            )
+            .map(|a| a.name),
+            Some("Universal-Office_0.3.8_linux-loongarch64-compat.deb".to_string())
+        );
+
+        // Writable install dir still prefers single-file binary
+        let rec_writable = select_recommended_asset_with_writable(
+            &both_assets,
+            InstallKind::LinuxCompatPortable,
+            "x86_64",
+            true,
+        );
+        assert_eq!(
+            rec_writable.as_ref().map(|a| a.name.as_str()),
+            Some("Universal-Office_0.3.8_linux-amd64-compat")
+        );
+        assert!(can_apply_in_app_with_writable(
+            InstallKind::LinuxCompatPortable,
+            &rec_writable,
+            true
+        ));
+
+        // Read-only dir when NO compat .deb exists falls back to single binary,
+        // and can_apply_in_app_with_writable returns false to avoid downloading 18MB only to fail PermissionDenied
+        let only_single_bin = vec![
+            mk("Universal-Office_0.3.8_amd64.deb"),
+            mk("Universal-Office_0.3.8_linux-amd64-compat"),
+        ];
+        let rec_fallback = select_recommended_asset_with_writable(
+            &only_single_bin,
+            InstallKind::LinuxCompatPortable,
+            "x86_64",
+            false,
+        );
+        assert_eq!(
+            rec_fallback.as_ref().map(|a| a.name.as_str()),
+            Some("Universal-Office_0.3.8_linux-amd64-compat")
+        );
+        assert!(!can_apply_in_app_with_writable(
+            InstallKind::LinuxCompatPortable,
+            &rec_fallback,
+            false
+        ));
+    }
+
+    #[test]
+    fn windows_portable_dir_writable_precheck_guards_unwritable_dir() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "uoffice-win-writable-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let ok_exe = tmp_dir.join("Universal-Office_0.3.8_win7-x64-compat.exe");
+        assert!(ensure_windows_portable_dir_writable(&ok_exe).is_ok());
+
+        let missing_parent_exe = tmp_dir
+            .join("nonexistent-unwritable-dir")
+            .join("Universal-Office_0.3.8_win7-x64-compat.exe");
+        let err = ensure_windows_portable_dir_writable(&missing_parent_exe).unwrap_err();
+        assert!(matches!(err, AppError::PermissionDenied(_)));
+        assert!(err.to_string().contains("无写入权限"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn linux_compat_restart_script_is_parameterized_and_portable() {
+        assert!(LINUX_COMPAT_RESTART_SCRIPT.contains(r#"kill -0 "$1""#));
+        assert!(LINUX_COMPAT_RESTART_SCRIPT.contains("sleep 0.4 || sleep 1"));
+        assert!(LINUX_COMPAT_RESTART_SCRIPT.contains(r#"[ -x "$2" ]"#));
+        assert!(LINUX_COMPAT_RESTART_SCRIPT.contains(r#"rm -f -- "$3""#));
+        assert!(LINUX_COMPAT_RESTART_SCRIPT.contains(r#"rm -f -- "$4""#));
     }
 }

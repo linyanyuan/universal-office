@@ -32,7 +32,7 @@ import {
   focusDetachedPluginWindow,
   reloadPluginEverywhere,
 } from "@/runtime/pluginWindowActions";
-import { tauriBridge } from "@/services/tauriBridge";
+import { isNativeTauriRuntime, tauriBridge } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -62,7 +62,10 @@ export function TitleBar() {
     y: number;
   } | null>(null);
 
+  const showNativeWindowControls = isNativeTauriRuntime();
+
   useEffect(() => {
+    if (!showNativeWindowControls) return;
     let active = true;
     const syncMaximized = () => {
       void tauriBridge.windowIsMaximized().then((value) => {
@@ -81,7 +84,7 @@ export function TitleBar() {
       if (timer) clearTimeout(timer);
       window.removeEventListener("resize", onResize);
     };
-  }, []);
+  }, [showNativeWindowControls]);
 
   const handleToggleMaximize = async () => {
     const next = await tauriBridge.windowToggleMaximize();
@@ -112,7 +115,7 @@ export function TitleBar() {
 
     const sections: ShellContextMenuSection[] = [];
 
-    if (isPlugin && pluginId) {
+    if (isPlugin && pluginId && showNativeWindowControls) {
       sections.push({
         id: "window-actions",
         items: isDetached
@@ -213,6 +216,7 @@ export function TitleBar() {
     menuTab,
     detachedPlugins,
     openTabs,
+    showNativeWindowControls,
     t,
     togglePinTab,
     closeTab,
@@ -391,42 +395,46 @@ export function TitleBar() {
           )}
         </button>
 
-        <div className="h-4 w-px bg-light-outline-variant dark:bg-dark-outline-variant mx-0.5 shrink-0" />
+        {showNativeWindowControls && (
+          <>
+            <div className="h-4 w-px bg-light-outline-variant dark:bg-dark-outline-variant mx-0.5 shrink-0" />
 
-        {/* Desktop Window Controls */}
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => void tauriBridge.windowMinimize()}
-            aria-label={t("titlebar.minimize")}
-            title={t("titlebar.minimize")}
-            className="w-8 h-8 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleToggleMaximize()}
-            aria-label={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
-            title={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
-            className="w-8 h-8 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
-          >
-            {maximized ? (
-              <Copy className="w-3 h-3" />
-            ) : (
-              <Square className="w-3 h-3" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => void tauriBridge.windowClose()}
-            aria-label={t("titlebar.closeWindow")}
-            title={t("titlebar.closeWindow")}
-            className="w-8 h-8 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error hover:text-white transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            {/* Desktop Window Controls */}
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void tauriBridge.windowMinimize()}
+                aria-label={t("titlebar.minimize")}
+                title={t("titlebar.minimize")}
+                className="w-8 h-8 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleMaximize()}
+                aria-label={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
+                title={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
+                className="w-8 h-8 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+              >
+                {maximized ? (
+                  <Copy className="w-3 h-3" />
+                ) : (
+                  <Square className="w-3 h-3" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void tauriBridge.windowClose()}
+                aria-label={t("titlebar.closeWindow")}
+                title={t("titlebar.closeWindow")}
+                className="w-8 h-8 flex items-center justify-center rounded-[6px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error hover:text-white transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       <ShellContextMenu

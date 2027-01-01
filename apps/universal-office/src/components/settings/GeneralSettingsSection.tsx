@@ -16,11 +16,13 @@ import {
 import { PluginIcon } from "@/components/shell/PluginIcon";
 import { useIsAndroid, useLayoutMode } from "@/hooks/useLayoutMode";
 import { useT, type I18nKey, type LocalePreference } from "@/i18n";
-import type {
-  CloseBehavior,
-  InstallKind,
-  UpdateChannel,
-  UpdateNotifyMode,
+import {
+  isCompatShellRuntime,
+  isNativeTauriRuntime,
+  type CloseBehavior,
+  type InstallKind,
+  type UpdateChannel,
+  type UpdateNotifyMode,
 } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import {
@@ -389,17 +391,19 @@ export function GeneralSettingsSection({ isActive = true }: { isActive?: boolean
   const installKindLabel = useMemo(() => {
     const keyMap: Record<InstallKind, I18nKey> = {
       windows_portable: "updater.installKind.windows_portable",
+      windows_win7_portable: "updater.installKind.windows_win7_portable",
       windows_installer: "updater.installKind.windows_installer",
       macos_dmg: "updater.installKind.macos_dmg",
       linux_app_image: "updater.installKind.linux_app_image",
       linux_package: "updater.installKind.linux_package",
+      linux_compat_portable: "updater.installKind.linux_compat_portable",
       android_apk: "updater.installKind.android_apk",
       unknown: "updater.installKind.unknown",
     };
     if (effectiveInstallKind === "unknown") {
       return systemInfo.platform;
     }
-    return t(keyMap[effectiveInstallKind]);
+    return t(keyMap[effectiveInstallKind] ?? "updater.installKind.unknown");
   }, [effectiveInstallKind, systemInfo.platform, t]);
 
   const lastCheckedLabel = useMemo(() => {
@@ -479,14 +483,20 @@ export function GeneralSettingsSection({ isActive = true }: { isActive?: boolean
     </button>
   );
 
-  const runtimeLabel =
-    systemInfo.runtime === "tauri"
-      ? locale === "en-US"
-        ? "Tauri 2 Native"
-        : "Tauri 2 原生"
-      : locale === "en-US"
-      ? "Web Preview"
-      : "浏览器预览";
+  const isCompatShell = isCompatShellRuntime();
+  const isNativeDesktop = isNativeTauriRuntime();
+
+  const runtimeLabel = isCompatShell
+    ? locale === "en-US"
+      ? "Compat Desktop Shell"
+      : "兼容桌面壳"
+    : systemInfo.runtime === "tauri"
+    ? locale === "en-US"
+      ? "Tauri 2 Native"
+      : "Tauri 2 原生"
+    : locale === "en-US"
+    ? "Web Preview"
+    : "浏览器预览";
 
   const updaterChannelDisabled =
     updaterStatus === "downloading" ||
@@ -926,66 +936,70 @@ export function GeneralSettingsSection({ isActive = true }: { isActive?: boolean
               </div>
 
               {/* Close Main Window Behavior */}
-              <div className="p-4 flex flex-col gap-2.5">
-                <div className="min-w-0">
-                  <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
-                    {t("settings.general.closeBehaviorLabel")}
+              {isNativeDesktop && (
+                <div className="p-4 flex flex-col gap-2.5">
+                  <div className="min-w-0">
+                    <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                      {t("settings.general.closeBehaviorLabel")}
+                    </div>
+                    <p className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 leading-snug">
+                      {t("settings.general.closeBehaviorDesc")}
+                    </p>
                   </div>
-                  <p className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 leading-snug">
-                    {t("settings.general.closeBehaviorDesc")}
-                  </p>
+                  <div
+                    role="radiogroup"
+                    aria-label={t("settings.general.closeBehaviorLabel")}
+                    className="grid grid-cols-2 p-1 rounded-xl gap-1 bg-light-surface-container dark:bg-dark-surface-container"
+                  >
+                    {closeBehaviorOptions.map((opt) => {
+                      const active = preferences.closeBehavior === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => updatePreferences({ closeBehavior: opt.value })}
+                          className={`min-h-[36px] px-2.5 py-1.5 rounded-[10px] uo-m-sub transition-all truncate ${
+                            active
+                              ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-semibold shadow-xs ring-1 ring-light-outline-variant/60 dark:ring-dark-outline-variant/60"
+                              : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium active:text-light-on-surface dark:active:text-dark-on-surface"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div
-                  role="radiogroup"
-                  aria-label={t("settings.general.closeBehaviorLabel")}
-                  className="grid grid-cols-2 p-1 rounded-xl gap-1 bg-light-surface-container dark:bg-dark-surface-container"
-                >
-                  {closeBehaviorOptions.map((opt) => {
-                    const active = preferences.closeBehavior === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        onClick={() => updatePreferences({ closeBehavior: opt.value })}
-                        className={`min-h-[36px] px-2.5 py-1.5 rounded-[10px] uo-m-sub transition-all truncate ${
-                          active
-                            ? "bg-[var(--uo-mobile-surface)] text-light-on-surface dark:text-dark-on-surface font-semibold shadow-xs ring-1 ring-light-outline-variant/60 dark:ring-dark-outline-variant/60"
-                            : "text-light-on-surface-variant dark:text-dark-on-surface-variant font-medium active:text-light-on-surface dark:active:text-dark-on-surface"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              )}
 
               {/* Reset Window Size & Position */}
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
-                    {t("settings.general.resetWindowLabel")}
+              {isNativeDesktop && (
+                <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="uo-m-title font-medium text-light-on-surface dark:text-dark-on-surface">
+                      {t("settings.general.resetWindowLabel")}
+                    </div>
+                    <p className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 leading-snug">
+                      {t("settings.general.resetWindowDesc")}
+                    </p>
                   </div>
-                  <p className="uo-m-meta text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 leading-snug">
-                    {t("settings.general.resetWindowDesc")}
-                  </p>
+                  <button
+                    type="button"
+                    disabled={resettingWindow}
+                    onClick={() => void handleResetWindow()}
+                    className="h-9 px-3 rounded-xl uo-m-sub font-medium shrink-0 border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container-high disabled:opacity-45 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {resettingWindow ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{t("settings.general.resetWindowBtn")}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={resettingWindow}
-                  onClick={() => void handleResetWindow()}
-                  className="h-9 px-3 rounded-xl uo-m-sub font-medium shrink-0 border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface active:bg-light-surface-container dark:active:bg-dark-surface-container-high disabled:opacity-45 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  {resettingWindow ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{t("settings.general.resetWindowBtn")}</span>
-                </button>
-              </div>
+              )}
             </div>
           </section>
         )}
@@ -1287,18 +1301,20 @@ export function GeneralSettingsSection({ isActive = true }: { isActive?: boolean
             </SettingsRow>
 
             {/* When Closing Main Window */}
-            <SettingsRow
-              title={t("settings.general.closeBehaviorLabel")}
-              description={t("settings.general.closeBehaviorDesc")}
-            >
-              <SettingsPillSelect<CloseBehavior>
-                value={preferences.closeBehavior}
-                onChange={(closeBehavior) => updatePreferences({ closeBehavior })}
-                options={closeBehaviorOptions}
-                ariaLabel={t("settings.general.closeBehaviorLabel")}
-                minWidth={168}
-              />
-            </SettingsRow>
+            {isNativeDesktop && (
+              <SettingsRow
+                title={t("settings.general.closeBehaviorLabel")}
+                description={t("settings.general.closeBehaviorDesc")}
+              >
+                <SettingsPillSelect<CloseBehavior>
+                  value={preferences.closeBehavior}
+                  onChange={(closeBehavior) => updatePreferences({ closeBehavior })}
+                  options={closeBehaviorOptions}
+                  ariaLabel={t("settings.general.closeBehaviorLabel")}
+                  minWidth={168}
+                />
+              </SettingsRow>
+            )}
           </>
         )}
       </div>
@@ -1489,8 +1505,8 @@ export function GeneralSettingsSection({ isActive = true }: { isActive?: boolean
         rightAction={resetDefaultsButton}
       >
         <div>
-          {/* Reset Window Size & Position (Desktop only) */}
-          {!isAndroid && (
+          {/* Reset Window Size & Position (Native Desktop only) */}
+          {!isAndroid && isNativeDesktop && (
             <SettingsRow
               title={t("settings.general.resetWindowLabel")}
               description={t("settings.general.resetWindowDesc")}

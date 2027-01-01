@@ -295,10 +295,12 @@ export const zhCN = {
   "updater.catImprove": "优化",
   "updater.catFix": "修复",
   "updater.installKind.windows_portable": "Windows 便携版",
+  "updater.installKind.windows_win7_portable": "Windows 7 兼容便携版",
   "updater.installKind.windows_installer": "Windows 安装版",
   "updater.installKind.macos_dmg": "macOS",
   "updater.installKind.linux_app_image": "Linux AppImage",
   "updater.installKind.linux_package": "Linux 安装包",
+  "updater.installKind.linux_compat_portable": "Linux / 统信兼容便携版",
   "updater.installKind.android_apk": "Android APK",
   "updater.installKind.unknown": "通用版本",
 

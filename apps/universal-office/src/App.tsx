@@ -41,7 +41,16 @@ import {
   resolveEffectiveActionRingTrigger,
   resolveEffectiveShortcut,
 } from "@/runtime/shortcutRegistry";
-import { isTauriRuntime, tauriBridge } from "@/services/tauriBridge";
+import {
+  ensureCompatAuth,
+  listenHostEvent,
+} from "@/services/compatTransport";
+import {
+  isCompatShellRuntime,
+  isNativeTauriRuntime,
+  isTauriRuntime,
+  tauriBridge,
+} from "@/services/tauriBridge";
 import { useAiStore } from "@/stores/aiStore";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -255,6 +264,11 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
+    if (isCompatShellRuntime()) {
+      void ensureCompatAuth().catch((err) => {
+        console.error("[App] Compat auth handshake error:", err);
+      });
+    }
 
     // 1. Bind HostContext callbacks to Zustand stores & runtimes
     registerDetachedFocusHandler((pluginId) =>
@@ -384,14 +398,14 @@ export function App() {
     let unlistenPluginWindowClosed: (() => void) | null = null;
     let unlistenPluginWindowEvt: (() => void) | null = null;
     if (isTauriRuntime()) {
-      void import("@tauri-apps/api/event").then(async ({ listen }) => {
-        const u1 = await listen<{
+      void Promise.all([
+        listenHostEvent<{
           event: string;
           payload: unknown;
           sourceWindow: string;
           pluginId?: string | null;
-        }>("uoffice:overlay-event", (evt) => {
-          const { event, payload, sourceWindow } = evt.payload;
+        }>("uoffice:overlay-event", (evtPayload) => {
+          const { event, payload, sourceWindow } = evtPayload;
           if (sourceWindow === "main") return;
           if (event === "host:overlay-toast") {
             const msg = String((payload as { message?: string } | null)?.message ?? "");
@@ -425,20 +439,20 @@ export function App() {
             return;
           }
           pluginRuntime.emitEvent(event, payload);
-        });
-        const u2 = await listen<{
+        }),
+        listenHostEvent<{
           label: string;
           pluginId: string;
           overlayId: string;
-        }>("uoffice:overlay-closed", (evt) => {
-          pluginRuntime.emitEvent("overlay:closed", evt.payload);
-        });
-        const u3 = await listen<{
+        }>("uoffice:overlay-closed", (evtPayload) => {
+          pluginRuntime.emitEvent("overlay:closed", evtPayload);
+        }),
+        listenHostEvent<{
           label: string;
           pluginId: string;
           dockBack: boolean;
-        }>("uoffice:plugin-window-closed", async (evt) => {
-          const { pluginId, dockBack } = evt.payload;
+        }>("uoffice:plugin-window-closed", async (evtPayload) => {
+          const { pluginId, dockBack } = evtPayload;
           if (!pluginId) return;
           const ws = useWorkspaceStore.getState();
           const hasPlaceholderTab = ws.openTabs.some(
@@ -473,15 +487,15 @@ export function App() {
           if (dockBack) {
             void tauriBridge.systemFocusMainWindow();
           }
-        });
-        const u4 = await listen<{
+        }),
+        listenHostEvent<{
           event: string;
           payload: unknown;
           sourceWindow: string;
           pluginId?: string | null;
-        }>("uoffice:plugin-window-event", (evt) => {
+        }>("uoffice:plugin-window-event", (evtPayload) => {
           const { event, payload, sourceWindow, pluginId: sourcePluginId } =
-            evt.payload;
+            evtPayload;
           if (sourceWindow === "main") return;
           if (event === "host:plugin-window-open-ai") {
             const p = payload as {
@@ -537,7 +551,8 @@ export function App() {
             });
             return;
           }
-        });
+        }),
+      ]).then(([u1, u2, u3, u4]) => {
         if (cancelled) {
           u1();
           u2();
@@ -555,7 +570,7 @@ export function App() {
     let bootReady = false;
     let launchCheckInFlight = false;
     const consumePendingNotificationLaunch = async () => {
-      if (cancelled || !bootReady || launchCheckInFlight || !isTauriRuntime()) return;
+      if (cancelled || !bootReady || launchCheckInFlight || !isNativeTauriRuntime()) return;
       launchCheckInFlight = true;
       try {
         const target = await tauriBridge
@@ -581,6 +596,9 @@ export function App() {
     // 3. Bootstrap settings, AI sessions & plugins
     const boot = async () => {
       try {
+        if (isCompatShellRuntime()) {
+          await ensureCompatAuth();
+        }
         await Promise.all([
           useSettingsStore.getState().init(),
           useAiStore.getState().hydrateSessions(),
@@ -660,7 +678,7 @@ export function App() {
 
   // Reveal the native desktop window only after the initial themed frame has painted
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isNativeTauriRuntime()) return;
     let revealed = false;
     let raf1 = 0;
     let raf2 = 0;
@@ -735,7 +753,7 @@ export function App() {
 
   // Bridge Tauri 2 native drag-and-drop events to plugins in logical CSS viewport pixels
   useEffect(() => {
-    if (!isTauriRuntime() || isAndroid) return;
+    if (!isNativeTauriRuntime() || isAndroid) return;
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
     let activePaths: string[] = [];
@@ -874,7 +892,7 @@ export function App() {
     };
   }, []);
 
-  // Listen for native system tray "Settings" menu event
+  // Listen for native system tray "Settings" & dev plugin hot-reload events
   useEffect(() => {
     if (!isTauriRuntime() || isAndroid) return;
     let disposed = false;
@@ -882,24 +900,24 @@ export function App() {
 
     void (async () => {
       try {
-        const { listen } = await import("@tauri-apps/api/event");
-        if (disposed) return;
-        const unlisten = await listen("uoffice:tray-open-settings", () => {
-          if (!disposed) {
-            useWorkspaceStore.getState().openSystemView("settings");
-          }
-        });
-        const unlistenDev = await listen<{
-          pluginId: string;
-          dirPath: string;
-          timestamp: number;
-        }>("uoffice:plugin-dev-changed", (event) => {
-          if (!disposed && event.payload?.pluginId) {
-            void usePluginStore
-              .getState()
-              .handleDevDirChanged(event.payload.pluginId);
-          }
-        });
+        const [unlisten, unlistenDev] = await Promise.all([
+          listenHostEvent("uoffice:tray-open-settings", () => {
+            if (!disposed) {
+              useWorkspaceStore.getState().openSystemView("settings");
+            }
+          }),
+          listenHostEvent<{
+            pluginId: string;
+            dirPath: string;
+            timestamp: number;
+          }>("uoffice:plugin-dev-changed", (payload) => {
+            if (!disposed && payload?.pluginId) {
+              void usePluginStore
+                .getState()
+                .handleDevDirChanged(payload.pluginId);
+            }
+          }),
+        ]);
         const combinedUnlisten = () => {
           unlisten();
           unlistenDev();
@@ -922,6 +940,38 @@ export function App() {
       }
     };
   }, [isAndroid]);
+
+  // Listen for compat shell single-instance focus event
+  useEffect(() => {
+    if (!isCompatShellRuntime()) return;
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        const unlisten = await listenHostEvent("uoffice:compat-focus", () => {
+          if (!disposed) {
+            window.focus();
+          }
+        });
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      } catch (err) {
+        console.warn("[App] Failed to bind compat focus listener:", err);
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      if (unlistenFn) {
+        unlistenFn();
+        unlistenFn = null;
+      }
+    };
+  }, []);
 
   // Sync layout mode attribute onto <html> for scoped mobile CSS tokens
   useEffect(() => {

@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "npm run dev --workspace=@uoffice/app",
     "build": "npm run build --workspace=@uoffice/app",
+    "build:compat-legacy": "npm run build:compat-legacy --workspace=@uoffice/app",
     "typecheck": "npm run typecheck --workspace=@uoffice/plugin-sdk && npm run typecheck --workspace=@uoffice/app",
     "tauri:dev": "npm run tauri:dev --workspace=@uoffice/app",
     "tauri:build": "npm run tauri:build --workspace=@uoffice/app",

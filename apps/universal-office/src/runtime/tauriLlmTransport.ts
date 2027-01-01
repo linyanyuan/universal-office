@@ -1133,6 +1133,7 @@ export function createTauriLlmStreamFn(
               body,
             },
             (ev: AiStreamEvent) => {
+              if (aborted) return;
               const kind = (ev.type ?? ev.event ?? "").toLowerCase();
               if (kind === "error") {
                 const errCode =
@@ -1153,7 +1154,8 @@ export function createTauriLlmStreamFn(
               if (typeof payload === "string" && payload.length > 0) {
                 processChunk(payload);
               }
-            }
+            },
+            signal
           );
           if (streamError) {
             throw new Error(streamError);

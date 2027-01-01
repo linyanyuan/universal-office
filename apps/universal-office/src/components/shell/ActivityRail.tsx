@@ -20,6 +20,7 @@ import {
   focusDetachedPluginWindow,
   reloadPluginEverywhere,
 } from "@/runtime/pluginWindowActions";
+import { isNativeTauriRuntime } from "@/services/tauriBridge";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isUpdateUnskipped, useUpdaterStore } from "@/stores/updaterStore";
@@ -254,12 +255,15 @@ export function ActivityRail() {
     [contextMenu, railPlugins]
   );
 
+  const canDetachPluginWindow = isNativeTauriRuntime();
+
   const menuSections = useMemo<ShellContextMenuSection[]>(() => {
     if (!menuPlugin) return [];
     const isDetached = Boolean(detachedPlugins[menuPlugin.id]);
+    const sections: ShellContextMenuSection[] = [];
 
-    return [
-      {
+    if (canDetachPluginWindow) {
+      sections.push({
         id: "window-actions",
         items: isDetached
           ? [
@@ -294,22 +298,25 @@ export function ActivityRail() {
                 },
               },
             ],
-      },
-      {
-        id: "plugin-actions",
-        items: [
-          {
-            id: "reload-app",
-            label: t("titlebar.tabMenu.reloadApp"),
-            icon: <RotateCw className="w-3.5 h-3.5" />,
-            onSelect: () => {
-              void reloadPluginEverywhere(menuPlugin.id);
-            },
+      });
+    }
+
+    sections.push({
+      id: "plugin-actions",
+      items: [
+        {
+          id: "reload-app",
+          label: t("titlebar.tabMenu.reloadApp"),
+          icon: <RotateCw className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            void reloadPluginEverywhere(menuPlugin.id);
           },
-        ],
-      },
-    ];
-  }, [menuPlugin, detachedPlugins, t]);
+        },
+      ],
+    });
+
+    return sections;
+  }, [menuPlugin, detachedPlugins, canDetachPluginWindow, t]);
 
   return (
     <aside className="w-[48px] shrink-0 flex flex-col items-center justify-between py-gutter-sm border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container/60 dark:bg-dark-surface-container-lowest select-none">

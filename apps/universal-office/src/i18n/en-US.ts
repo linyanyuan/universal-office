@@ -297,10 +297,12 @@ export const enUS: Record<I18nKey, string> = {
   "updater.catImprove": "Improved",
   "updater.catFix": "Fixed",
   "updater.installKind.windows_portable": "Windows Portable",
+  "updater.installKind.windows_win7_portable": "Windows 7 Compat Portable",
   "updater.installKind.windows_installer": "Windows Installer",
   "updater.installKind.macos_dmg": "macOS",
   "updater.installKind.linux_app_image": "Linux AppImage",
   "updater.installKind.linux_package": "Linux Package",
+  "updater.installKind.linux_compat_portable": "Linux / UOS Compat Portable",
   "updater.installKind.android_apk": "Android APK",
   "updater.installKind.unknown": "Standard Build",
 

@@ -1,4 +1,4 @@
-import { detectClientPlatform } from "@/services/tauriBridge";
+import { detectClientPlatform, isCompatShellRuntime } from "@/services/tauriBridge";
 
 function usesLocalhostUpluginScheme(): boolean {
   if (typeof navigator !== "undefined") {
@@ -17,6 +17,9 @@ function usesLocalhostUpluginScheme(): boolean {
  */
 export function resolveUpluginUrl(pluginId: string, relPath: string): string {
   const clean = relPath.replace(/^\/+/, "");
+  if (isCompatShellRuntime()) {
+    return `/uplugin/${pluginId}/${clean}`;
+  }
   if (usesLocalhostUpluginScheme()) {
     const protocol =
       typeof window !== "undefined" && window.location.protocol === "https:"

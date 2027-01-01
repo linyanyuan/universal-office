@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/office-core",
     "apps/universal-office/src-tauri",
+    "apps/office-compat-shell",
 ]
 
 [workspace.package]
